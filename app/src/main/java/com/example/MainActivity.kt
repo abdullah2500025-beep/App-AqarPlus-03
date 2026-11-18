@@ -1,0 +1,835 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Assessment
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.data.local.ExpenseCategory
+import com.example.data.local.PropertyEntity
+import com.example.data.local.TenantEntity
+import com.example.data.local.UnitEntity
+import com.example.ui.MainViewModel
+import com.example.ui.components.BadgedTopBarIconButton
+import com.example.ui.components.DashboardAlertsDrawerSheet
+import com.example.ui.components.EmeraldBottomBar
+import com.example.ui.components.EmeraldTopBar
+import com.example.ui.components.NavRoutes
+import com.example.ui.components.NotificationsSheet
+import com.example.ui.components.QuickAddActionSheet
+import com.example.ui.screens.AboutSupportScreen
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.BackupScreen
+import com.example.ui.screens.CalendarTasksScreen
+import com.example.ui.screens.CommunicationTemplatesScreen
+import com.example.ui.screens.CompanyInfoScreen
+import com.example.ui.screens.ContractsArchiveScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.ExpectedCollectionsScreen
+import com.example.ui.screens.ExpenseFormSheet
+import com.example.ui.screens.FinancialsScreen
+import com.example.ui.screens.MarketingScreen
+import com.example.ui.screens.MoreScreen
+import com.example.ui.screens.PaymentFormSheet
+import com.example.ui.screens.PropertiesScreen
+import com.example.ui.screens.PropertyFormSheet
+import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TaskFormSheet
+import com.example.ui.screens.TenantDetailScreen
+import com.example.ui.screens.TenantFormSheet
+import com.example.ui.screens.TenantsScreen
+import com.example.ui.screens.UnitDetailScreen
+import com.example.ui.screens.UnitFormSheet
+import com.example.ui.screens.UserAccountScreen
+import com.example.ui.theme.AppColors
+import com.example.ui.theme.AppThemePreset
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ThemeProvider
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            EmeraldEstateRoot()
+        }
+    }
+}
+
+@Composable
+fun EmeraldEstateRoot(viewModel: MainViewModel = viewModel()) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val themePreset = AppThemePreset.fromKey(uiState.settings.themeKey)
+    val themeMode = ThemeMode.fromKey(uiState.settings.themeMode)
+
+    ThemeProvider(
+        themeMode = themeMode,
+        useDynamicColor = uiState.settings.useDynamicColor,
+        themePreset = themePreset,
+        languageCode = uiState.settings.languageCode,
+        appFontKey = uiState.settings.appFontKey,
+        customFontPath = uiState.settings.customFontPath,
+        onThemeModeChange = { mode -> viewModel.updateThemeMode(mode.name) },
+        onDynamicColorChange = { enabled -> viewModel.updateUseDynamicColor(enabled) },
+        onPresetChange = { preset -> viewModel.updateTheme(preset.name) }
+    ) {
+        EmeraldEstateApp(viewModel = viewModel)
+    }
+}
+
+@Composable
+private fun EmeraldEstateApp(viewModel: MainViewModel) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = AppColors.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        viewModel.toastMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    if (!uiState.isReady) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.canvasBg),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = colors.primary)
+        }
+        return
+    }
+
+    if (!uiState.isUnlocked) {
+        AuthScreen(
+            settings = uiState.settings,
+            userAccounts = uiState.userAccounts,
+            pinError = uiState.pinError,
+            onClearPinError = viewModel::clearPinError,
+            onVerifyPin = viewModel::verifyPin,
+            onUnlockWithoutPin = viewModel::unlockWithoutPin,
+            onSwitchUser = viewModel::switchActiveUser,
+            onCompleteOnboarding = viewModel::completeOnboarding
+        )
+        return
+    }
+
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: NavRoutes.DASHBOARD
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+    var showQuickAddSheet by remember { mutableStateOf(false) }
+    var showNotificationsSheet by remember { mutableStateOf(false) }
+
+    var editingProperty by remember { mutableStateOf<PropertyEntity?>(null) }
+    var showPropertyForm by remember { mutableStateOf(false) }
+
+    var unitTargetPropertyId by remember { mutableStateOf<Long?>(null) }
+    var editingUnit by remember { mutableStateOf<UnitEntity?>(null) }
+    var showUnitForm by remember { mutableStateOf(false) }
+
+    var editingTenant by remember { mutableStateOf<TenantEntity?>(null) }
+    var preselectedUnitIdForTenant by remember { mutableStateOf<Long?>(null) }
+    var showTenantForm by remember { mutableStateOf(false) }
+
+    var preselectedTenantIdForPayment by remember { mutableStateOf<Long?>(null) }
+    var showPaymentForm by remember { mutableStateOf(false) }
+    var preselectedUnitIdForExpense by remember { mutableStateOf<Long?>(null) }
+    var defaultExpenseCategory by remember { mutableStateOf(ExpenseCategory.MAINTENANCE) }
+    var showExpenseForm by remember { mutableStateOf(false) }
+    var showTaskForm by remember { mutableStateOf(false) }
+
+    val primaryTabs = setOf(
+        NavRoutes.DASHBOARD,
+        NavRoutes.PROPERTIES,
+        NavRoutes.FINANCIALS,
+        NavRoutes.MORE
+    )
+    val isPrimaryTab = currentRoute in primaryTabs
+
+    fun navigateTab(route: String) {
+        if (currentRoute != route) {
+            navController.navigate(route) {
+                popUpTo(NavRoutes.DASHBOARD) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    fun navigateSubScreen(route: String) {
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    val topBarTitle = when {
+        currentRoute == NavRoutes.DASHBOARD -> uiState.settings.officeName.ifBlank { "Aqar Plus" }
+        currentRoute == NavRoutes.PROPERTIES -> "العقارات والوحدات"
+        currentRoute == NavRoutes.FINANCIALS -> "السندات والمالية"
+        currentRoute == NavRoutes.MORE -> "المزيد والإدارة"
+        currentRoute == NavRoutes.TENANTS -> "المستأجرون والعقود"
+        currentRoute == NavRoutes.SETTINGS -> "إعدادات التطبيق"
+        currentRoute == NavRoutes.COMPANY_INFO -> "معلومات الشركة كاملة"
+        currentRoute == NavRoutes.EXPECTED_COLLECTIONS -> "المتوقع تحصيله"
+        currentRoute == NavRoutes.CONTRACTS_ARCHIVE -> "الأرشيف والعقود"
+        currentRoute == NavRoutes.REPORTS -> "التقارير والتحليلات"
+        currentRoute == NavRoutes.BACKUP -> "النسخ الاحتياطي والاستعادة"
+        currentRoute == NavRoutes.MARKETING -> "التسويق والمهتمين"
+        currentRoute == NavRoutes.CALENDAR_TASKS -> "التقويم والمهام"
+        currentRoute == NavRoutes.COMMUNICATION_TEMPLATES -> "قوالب التواصل"
+        currentRoute == NavRoutes.USER_ACCOUNT -> "تسجيل مستخدم والحسابات"
+        currentRoute == NavRoutes.ABOUT_APP -> "حول التطبيق والدعم"
+        currentRoute.startsWith("tenant_detail") -> "ملف المستأجر"
+        currentRoute.startsWith("unit_detail") -> "تفاصيل الوحدة"
+        else -> "Aqar Plus"
+    }
+
+    val topBarSubtitle = when (currentRoute) {
+        NavRoutes.DASHBOARD -> if (uiState.settings.ownerName.isNotBlank()) "مرحباً، ${uiState.settings.ownerName}" else "لوحة التحكم التنفيذية"
+        NavRoutes.PROPERTIES -> "${uiState.properties.size} عقارات • ${uiState.units.size} وحدة"
+        NavRoutes.FINANCIALS -> "إدارة الإيرادات والصيانات"
+        NavRoutes.MORE -> "الإعدادات، الأرشيف، التقارير والنسخ الاحتياطي"
+        else -> null
+    }
+
+    val drawerBadgeCount = uiState.metrics.overduePaymentsCount + uiState.metrics.vacantUnits
+    val notificationsBadgeCount = uiState.metrics.overduePaymentsCount +
+        uiState.metrics.expiringSoonContractsCount +
+        uiState.metrics.vacantUnits
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = currentRoute == NavRoutes.DASHBOARD,
+        drawerContent = {
+            DashboardAlertsDrawerSheet(
+                uiState = uiState,
+                onCloseDrawer = { scope.launch { drawerState.close() } },
+                onMarkPaymentPaid = viewModel::markPaymentPaid,
+                onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
+                onAssignTenantToUnit = { unit ->
+                    editingTenant = null
+                    preselectedUnitIdForTenant = unit.id
+                    showTenantForm = true
+                },
+                    onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
+                    onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) }
+                )
+            }
+        ) {
+            Scaffold(
+                containerColor = colors.canvasBg,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                topBar = {
+                    Box(
+                        modifier = Modifier
+                            .background(colors.surface)
+                            .statusBarsPadding()
+                    ) {
+                        if (!isPrimaryTab) {
+                            Surface(color = colors.surface) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = { navController.popBackStack() },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                contentDescription = "رجوع",
+                                                tint = colors.textPrimary
+                                            )
+                                        }
+                                        Text(
+                                            text = topBarTitle,
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            color = colors.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (currentRoute == NavRoutes.SETTINGS) {
+                                            BadgedTopBarIconButton(
+                                                icon = Icons.Rounded.CalendarMonth,
+                                                contentDescription = "التقويم والمهام",
+                                                badgeCount = uiState.tasks.count { !it.isCompleted },
+                                                tint = colors.primary,
+                                                badgeColor = colors.primary,
+                                                testTag = "settings_calendar_tasks_button",
+                                                onClick = { navigateSubScreen(NavRoutes.CALENDAR_TASKS) }
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = colors.border)
+                                }
+                            }
+                    } else {
+                        EmeraldTopBar(
+                            title = topBarTitle,
+                            subtitle = topBarSubtitle,
+                            leadingAction = if (currentRoute == NavRoutes.DASHBOARD) {
+                                {
+                                    BadgedTopBarIconButton(
+                                        icon = Icons.Rounded.Menu,
+                                        contentDescription = "المتأخرات والشواغر",
+                                        badgeCount = drawerBadgeCount,
+                                        badgeColor = colors.tertiary,
+                                        testTag = "dashboard_alerts_menu_button",
+                                        onClick = { scope.launch { drawerState.open() } }
+                                    )
+                                }
+                            } else null,
+                            trailingActions = {
+                                when (currentRoute) {
+                                    NavRoutes.DASHBOARD -> {
+                                        BadgedTopBarIconButton(
+                                            icon = Icons.Rounded.Notifications,
+                                            contentDescription = "الإشعارات",
+                                            badgeCount = notificationsBadgeCount,
+                                            badgeColor = colors.error,
+                                            testTag = "dashboard_notifications_button",
+                                            onClick = { showNotificationsSheet = true }
+                                        )
+                                    }
+                                    NavRoutes.PROPERTIES -> {
+                                        BadgedTopBarIconButton(
+                                            icon = Icons.Rounded.People,
+                                            contentDescription = "المستأجرين",
+                                            badgeCount = uiState.metrics.activeTenantsCount,
+                                            tint = colors.primary,
+                                            badgeColor = colors.primary,
+                                            testTag = "properties_tenants_button",
+                                            onClick = { navigateSubScreen(NavRoutes.TENANTS) }
+                                        )
+                                    }
+                                    NavRoutes.FINANCIALS -> {
+                                        BadgedTopBarIconButton(
+                                            icon = Icons.Rounded.Assessment,
+                                            contentDescription = "التقارير",
+                                            tint = colors.primary,
+                                            testTag = "financials_reports_button",
+                                            onClick = { navigateSubScreen(NavRoutes.REPORTS) }
+                                        )
+                                    }
+                                    NavRoutes.MORE -> {
+                                        BadgedTopBarIconButton(
+                                            icon = Icons.Rounded.PersonAdd,
+                                            contentDescription = "تسجيل مستخدم",
+                                            badgeCount = uiState.userAccounts.size,
+                                            tint = colors.primary,
+                                            badgeColor = colors.primary,
+                                            testTag = "more_register_user_button",
+                                            onClick = { navigateSubScreen(NavRoutes.USER_ACCOUNT) }
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            },
+            bottomBar = {
+                if (isPrimaryTab) {
+                    EmeraldBottomBar(
+                        currentRoute = currentRoute,
+                        onNavigate = ::navigateTab,
+                        onCenterFabClick = { showQuickAddSheet = true }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = NavRoutes.DASHBOARD,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 840.dp)
+                ) {
+                    composable(NavRoutes.DASHBOARD) {
+                        DashboardScreen(
+                            uiState = uiState,
+                            onAddTenantClick = {
+                                editingTenant = null
+                                preselectedUnitIdForTenant = null
+                                showTenantForm = true
+                            },
+                            onAddPaymentClick = {
+                                preselectedTenantIdForPayment = null
+                                showPaymentForm = true
+                            },
+                            onAddMaintenanceClick = {
+                                preselectedUnitIdForExpense = null
+                                defaultExpenseCategory = ExpenseCategory.MAINTENANCE
+                                showExpenseForm = true
+                            },
+                            onAddTaskClick = {
+                                showTaskForm = true
+                            },
+                            onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
+                            onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
+                            onExportPdf = { viewModel.exportAndSharePdf(viaWhatsApp = false) },
+                            onExportExcel = { viewModel.exportAndShareExcel(viaWhatsApp = false) }
+                        )
+                    }
+
+                    composable(NavRoutes.PROPERTIES) {
+                        PropertiesScreen(
+                            uiState = uiState,
+                            onAddProperty = {
+                                editingProperty = null
+                                showPropertyForm = true
+                            },
+                            onEditProperty = { prop ->
+                                editingProperty = prop
+                                showPropertyForm = true
+                            },
+                            onDeleteProperty = viewModel::deleteProperty,
+                            onAddUnit = { prop ->
+                                unitTargetPropertyId = prop.id
+                                editingUnit = null
+                                showUnitForm = true
+                            },
+                            onEditUnit = { unit ->
+                                unitTargetPropertyId = unit.propertyId
+                                editingUnit = unit
+                                showUnitForm = true
+                            },
+                            onDeleteUnit = viewModel::deleteUnit,
+                            onAssignTenantToUnit = { unit ->
+                                editingTenant = null
+                                preselectedUnitIdForTenant = unit.id
+                                showTenantForm = true
+                            },
+                            onOpenUnitDetail = { unit ->
+                                navigateSubScreen(NavRoutes.unitDetail(unit.id))
+                            }
+                        )
+                    }
+
+                    composable(NavRoutes.FINANCIALS) {
+                        FinancialsScreen(
+                            uiState = uiState,
+                            onAddPaymentClick = {
+                                preselectedTenantIdForPayment = null
+                                showPaymentForm = true
+                            },
+                            onAddExpenseClick = {
+                                preselectedUnitIdForExpense = null
+                                showExpenseForm = true
+                            },
+                            onMarkPaid = viewModel::markPaymentPaid,
+                            onDeletePayment = viewModel::deletePayment,
+                            onMarkExpensePaid = viewModel::markExpensePaid,
+                            onDeleteExpense = viewModel::deleteExpense,
+                            onExportPdf = { viaWa -> viewModel.exportAndSharePdf(viaWa) },
+                            onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
+                            onExportSingleReceiptPdf = { payment, viaWa ->
+                                viewModel.exportSingleReceiptPdf(payment, viaWa)
+                            }
+                        )
+                    }
+
+                    composable(NavRoutes.MORE) {
+                        MoreScreen(
+                            uiState = uiState,
+                            onOpenSettings = { navigateSubScreen(NavRoutes.SETTINGS) },
+                            onOpenCompanyInfo = { navigateSubScreen(NavRoutes.COMPANY_INFO) },
+                            onOpenExpectedCollections = { navigateSubScreen(NavRoutes.EXPECTED_COLLECTIONS) },
+                            onOpenTenants = { navigateSubScreen(NavRoutes.TENANTS) },
+                            onOpenContractsArchive = { navigateSubScreen(NavRoutes.CONTRACTS_ARCHIVE) },
+                            onOpenReports = { navigateSubScreen(NavRoutes.REPORTS) },
+                            onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
+                            onOpenCommunicationTemplates = { navigateSubScreen(NavRoutes.COMMUNICATION_TEMPLATES) },
+                            onOpenCalendarTasks = { navigateSubScreen(NavRoutes.CALENDAR_TASKS) },
+                            onOpenBackup = { navigateSubScreen(NavRoutes.BACKUP) },
+                            onOpenUserAccounts = { navigateSubScreen(NavRoutes.USER_ACCOUNT) },
+                            onOpenAboutApp = { navigateSubScreen(NavRoutes.ABOUT_APP) },
+                            onLockApp = viewModel::lockApp
+                        )
+                    }
+
+                    composable(NavRoutes.TENANTS) {
+                        TenantsScreen(
+                            uiState = uiState,
+                            onAddTenantClick = {
+                                editingTenant = null
+                                preselectedUnitIdForTenant = null
+                                showTenantForm = true
+                            },
+                            onOpenTenantDetail = { tenant ->
+                                navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = NavRoutes.TENANT_DETAIL,
+                        arguments = listOf(navArgument("tenantId") { type = NavType.LongType })
+                    ) { backStack ->
+                        val tenantId = backStack.arguments?.getLong("tenantId") ?: -1L
+                        TenantDetailScreen(
+                            tenantId = tenantId,
+                            uiState = uiState,
+                            onCopyDocumentUri = viewModel::copyDocumentUri,
+                            onUpdateTenant = { updated -> viewModel.saveTenant(updated, emptyList(), false) },
+                            onEditTenant = { tenant ->
+                                editingTenant = tenant
+                                preselectedUnitIdForTenant = null
+                                showTenantForm = true
+                            },
+                            onRenewContract = viewModel::renewTenantContract,
+                            onVacateUnitWithReason = viewModel::vacateTenantUnit,
+                            onDeleteTenant = viewModel::deleteTenant,
+                            onMarkPaymentPaid = viewModel::markPaymentPaid,
+                            onExportSingleReceiptPdf = { payment, viaWa ->
+                                viewModel.exportSingleReceiptPdf(payment, viaWa)
+                            },
+                            onAddPaymentForTenant = { tenant ->
+                                preselectedTenantIdForPayment = tenant.id
+                                showPaymentForm = true
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = NavRoutes.UNIT_DETAIL,
+                        arguments = listOf(navArgument("unitId") { type = NavType.LongType })
+                    ) { backStack ->
+                        val unitId = backStack.arguments?.getLong("unitId") ?: -1L
+                        UnitDetailScreen(
+                            unitId = unitId,
+                            uiState = uiState,
+                            onEditUnit = { unit ->
+                                unitTargetPropertyId = unit.propertyId
+                                editingUnit = unit
+                                showUnitForm = true
+                            },
+                            onDeleteUnit = viewModel::deleteUnit,
+                            onAssignTenantToUnit = { unit ->
+                                editingTenant = null
+                                preselectedUnitIdForTenant = unit.id
+                                showTenantForm = true
+                            },
+                            onOpenTenantDetail = { tenant ->
+                                navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
+                            },
+                            onAddExpenseForUnit = { unit ->
+                                preselectedUnitIdForExpense = unit.id
+                                showExpenseForm = true
+                            },
+                            onMarkExpensePaid = viewModel::markExpensePaid,
+                            onDeleteExpense = viewModel::deleteExpense,
+                            onMarkPaymentPaid = viewModel::markPaymentPaid,
+                            onExportSingleReceiptPdf = { payment, viaWa ->
+                                viewModel.exportSingleReceiptPdf(payment, viaWa)
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(NavRoutes.SETTINGS) {
+                        SettingsScreen(
+                            settings = uiState.settings,
+                            onSavePreferences = viewModel::updateAppPreferences,
+                            onSelectFont = viewModel::updateFontPreference,
+                            onImportCustomFont = viewModel::importCustomFontUri,
+                            onRemoveCustomFont = viewModel::removeCustomFont,
+                            onUpdatePinSecurity = viewModel::updatePinSecurity,
+                            onLockNow = viewModel::lockApp,
+                            onLoadDemoData = viewModel::loadDemoData,
+                            onClearAllData = viewModel::clearAllData
+                        )
+                    }
+
+                    composable(NavRoutes.COMPANY_INFO) {
+                        CompanyInfoScreen(
+                            settings = uiState.settings,
+                            onSaveCompanyInfo = viewModel::updateCompanyInfo,
+                            onSaveLeadRoutingSettings = viewModel::updateLeadRoutingSettings,
+                            onSaveReceiptAndReportPrefs = viewModel::updateReceiptAndReportPreferences,
+                            onUploadLogo = viewModel::uploadCompanyLogo,
+                            onRemoveLogo = viewModel::removeCompanyLogo
+                        )
+                    }
+
+                    composable(NavRoutes.EXPECTED_COLLECTIONS) {
+                        ExpectedCollectionsScreen(
+                            uiState = uiState,
+                            onMarkPaid = viewModel::markPaymentPaid,
+                            onAddPaymentClick = {
+                                preselectedTenantIdForPayment = null
+                                showPaymentForm = true
+                            }
+                        )
+                    }
+
+                    composable(NavRoutes.CONTRACTS_ARCHIVE) {
+                        ContractsArchiveScreen(
+                            uiState = uiState,
+                            onOpenTenantDetail = { tenant ->
+                                navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
+                            },
+                            onRenewContract = viewModel::renewTenantContract,
+                            onTerminateContract = viewModel::terminateContractWithPenalty
+                        )
+                    }
+
+                    composable(NavRoutes.REPORTS) {
+                        ReportsScreen(
+                            uiState = uiState,
+                            onExportPdf = { viaWa, viaEmail -> viewModel.exportAndSharePdf(viaWa, viaEmail) },
+                            onExportContractsPdf = { viaWa, viaEmail -> viewModel.exportContractsSummaryPdf(viaWa, viaEmail) },
+                            onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) }
+                        )
+                    }
+
+                    composable(NavRoutes.BACKUP) {
+                        BackupScreen(
+                            uiState = uiState,
+                            onExportBackupToUri = viewModel::exportBackupToUri,
+                            onShareBackupToGoogleDrive = viewModel::shareBackupToGoogleDrive,
+                            onRestoreBackupFromUri = viewModel::restoreBackupFromUri
+                        )
+                    }
+
+                    composable(NavRoutes.MARKETING) {
+                        MarketingScreen(
+                            uiState = uiState,
+                            onCopyDocumentUri = viewModel::copyDocumentUri,
+                            onSaveOffer = viewModel::saveMarketingOffer,
+                            onDeleteOffer = viewModel::deleteMarketingOffer,
+                            onConvertLeadToTenant = { tenant, drafts ->
+                                viewModel.saveTenant(tenant, drafts, true)
+                                navigateSubScreen(NavRoutes.TENANTS)
+                            },
+                            onOpenCompanyInfo = { navigateSubScreen(NavRoutes.COMPANY_INFO) }
+                        )
+                    }
+
+                    composable(NavRoutes.CALENDAR_TASKS) {
+                        CalendarTasksScreen(
+                            uiState = uiState,
+                            onSaveTask = viewModel::saveTask,
+                            onToggleTask = viewModel::toggleTaskCompleted,
+                            onDeleteTask = viewModel::deleteTask
+                        )
+                    }
+
+                    composable(NavRoutes.COMMUNICATION_TEMPLATES) {
+                        CommunicationTemplatesScreen(
+                            uiState = uiState,
+                            onSaveTemplate = viewModel::saveCommunicationTemplate,
+                            onDeleteTemplate = viewModel::deleteCommunicationTemplate
+                        )
+                    }
+
+                    composable(NavRoutes.USER_ACCOUNT) {
+                        UserAccountScreen(
+                            uiState = uiState,
+                            onSaveUserAccount = viewModel::saveUserAccount,
+                            onSwitchActiveUser = viewModel::switchActiveUser,
+                            onDeleteUserAccount = viewModel::deleteUserAccount
+                        )
+                    }
+
+                    composable(NavRoutes.ABOUT_APP) {
+                        AboutSupportScreen(
+                            uiState = uiState,
+                            onOpenUserAccounts = { navigateSubScreen(NavRoutes.USER_ACCOUNT) },
+                            onDeleteAllConfirmed = viewModel::deleteAllDataAndAccounts,
+                            onLogout = viewModel::logout
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNotificationsSheet) {
+        NotificationsSheet(
+            uiState = uiState,
+            onDismiss = { showNotificationsSheet = false },
+            onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
+            onOpenArchive = { navigateSubScreen(NavRoutes.CONTRACTS_ARCHIVE) },
+            onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) }
+        )
+    }
+
+    if (showQuickAddSheet) {
+        QuickAddActionSheet(
+            onDismiss = { showQuickAddSheet = false },
+            onAddProperty = {
+                editingProperty = null
+                showPropertyForm = true
+            },
+            onAddTenant = {
+                editingTenant = null
+                preselectedUnitIdForTenant = null
+                showTenantForm = true
+            },
+            onAddPayment = {
+                preselectedTenantIdForPayment = null
+                showPaymentForm = true
+            },
+            onAddExpense = {
+                preselectedUnitIdForExpense = null
+                defaultExpenseCategory = ExpenseCategory.MAINTENANCE
+                showExpenseForm = true
+            },
+            onAddTask = {
+                showTaskForm = true
+            }
+        )
+    }
+
+    if (showPropertyForm) {
+        PropertyFormSheet(
+            existing = editingProperty,
+            onDismiss = { showPropertyForm = false },
+            onSave = { prop ->
+                viewModel.saveProperty(prop)
+                showPropertyForm = false
+            }
+        )
+    }
+
+    if (showUnitForm && unitTargetPropertyId != null) {
+        UnitFormSheet(
+            propertyId = unitTargetPropertyId!!,
+            existing = editingUnit,
+            onDismiss = { showUnitForm = false },
+            onSave = { unit ->
+                viewModel.saveUnit(unit)
+                showUnitForm = false
+            }
+        )
+    }
+
+    if (showTenantForm) {
+        val existingCustom = editingTenant?.let { t ->
+            uiState.customSchedules.filter { it.tenantId == t.id }
+        } ?: emptyList()
+
+        TenantFormSheet(
+            existing = editingTenant,
+            preselectedUnitId = preselectedUnitIdForTenant,
+            existingCustomItems = existingCustom,
+            properties = uiState.properties,
+            units = uiState.units,
+            onCopyDocumentUri = viewModel::copyDocumentUri,
+            onDismiss = { showTenantForm = false },
+            onSave = { tenant, customDrafts, generateInitial ->
+                viewModel.saveTenant(tenant, customDrafts, generateInitial)
+                showTenantForm = false
+            }
+        )
+    }
+
+    if (showPaymentForm) {
+        PaymentFormSheet(
+            tenants = uiState.tenants,
+            units = uiState.units,
+            properties = uiState.properties,
+            preselectedTenantId = preselectedTenantIdForPayment,
+            onDismiss = {
+                showPaymentForm = false
+                preselectedTenantIdForPayment = null
+            },
+            onSave = { payment ->
+                viewModel.savePayment(payment)
+                showPaymentForm = false
+                preselectedTenantIdForPayment = null
+            }
+        )
+    }
+
+    if (showExpenseForm) {
+        ExpenseFormSheet(
+            preselectedUnitId = preselectedUnitIdForExpense,
+            defaultCategory = defaultExpenseCategory,
+            properties = uiState.properties,
+            units = uiState.units,
+            onDismiss = {
+                showExpenseForm = false
+                preselectedUnitIdForExpense = null
+            },
+            onSave = { expense ->
+                viewModel.saveExpense(expense)
+                showExpenseForm = false
+                preselectedUnitIdForExpense = null
+            }
+        )
+    }
+
+    if (showTaskForm) {
+        TaskFormSheet(
+            onDismiss = { showTaskForm = false },
+            onSave = { task ->
+                viewModel.saveTask(task)
+                showTaskForm = false
+            }
+        )
+    }
+}

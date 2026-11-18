@@ -1,0 +1,421 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "emerald_estate_settings")
+
+data class CurrencyOption(
+    val code: String,
+    val symbol: String,
+    val arabicName: String,
+    val altSymbols: List<String> = listOf(symbol, code)
+)
+
+data class CountryOption(
+    val code: String,
+    val arabicName: String,
+    val defaultCurrencyCode: String
+)
+
+enum class AppLanguageOption(val code: String, val label: String) {
+    ARABIC("ar", "العربية"),
+    ENGLISH("en", "English");
+
+    companion object {
+        fun fromCode(code: String): AppLanguageOption = entries.find { it.code == code } ?: ARABIC
+    }
+}
+
+enum class DateFormatOption(val key: String, val pattern: String, val exampleArabic: String) {
+    YYYY_MM_DD("YYYY_MM_DD", "yyyy/MM/dd", "2026/11/18 (سنة/شهر/يوم)"),
+    DD_MM_YYYY("DD_MM_YYYY", "dd/MM/yyyy", "18/11/2026 (يوم/شهر/سنة)"),
+    DD_MMM_YYYY("DD_MMM_YYYY", "dd MMM yyyy", "18 نوفمبر 2026");
+
+    companion object {
+        fun fromKey(key: String): DateFormatOption = entries.find { it.key == key } ?: YYYY_MM_DD
+    }
+}
+
+enum class NumberFormatOption(val key: String, val arabicLabel: String) {
+    LATIN("LATIN", "أرقام إنجليزية (1,234.50)"),
+    ARABIC_EASTERN("ARABIC_EASTERN", "أرقام عربية مشرقية (١٬٢٣٤٫٥٠)");
+
+    companion object {
+        fun fromKey(key: String): NumberFormatOption = entries.find { it.key == key } ?: LATIN
+    }
+}
+
+enum class AppFontOption(val key: String, val arabicName: String, val description: String) {
+    CAIRO("CAIRO", "القاهرة (Cairo)", "خط هندسي عصري واضح للعناوين والأرقام"),
+    TAJAWAL("TAJAWAL", "تجول (Tajawal)", "خط سلس وأنيق للقراءة والبيانات"),
+    ALMARAI("ALMARAI", "المراعي (Almarai)", "خط واجهات عالية الوضوح والترتيب"),
+    READEX_PRO("READEX_PRO", "ريدكس برو (Readex Pro)", "خط حديث متوازن بين العربي والإنجليزي"),
+    AMIRI("AMIRI", "أميري (Amiri)", "خط كلاسيكي مستوحى من خط النسخ للعقود"),
+    SYSTEM("SYSTEM", "خط النظام الافتراضي", "استخدام الخط الافتراضي للنظام"),
+    CUSTOM("CUSTOM", "خط مخصص (ملف خارجي)", "استخدام ملف خط TTF / OTF مضاف من الجهاز");
+
+    companion object {
+        fun fromKey(key: String): AppFontOption = entries.find { it.key == key } ?: CAIRO
+    }
+}
+
+val AvailableCurrencies = listOf(
+    CurrencyOption("SAR", "ر.س", "ريال سعودي", listOf("ر.س", "﷼", "SAR")),
+    CurrencyOption("AED", "د.إ", "درهم إماراتي", listOf("د.إ", "AED")),
+    CurrencyOption("KWD", "د.ك", "دينار كويتي", listOf("د.ك", "KWD")),
+    CurrencyOption("QAR", "ر.ق", "ريال قطري", listOf("ر.ق", "QAR")),
+    CurrencyOption("OMR", "ر.ع", "ريال عماني", listOf("ر.ع", "OMR")),
+    CurrencyOption("BHD", "د.ب", "دينار بحريني", listOf("د.ب", "BHD")),
+    CurrencyOption("EGP", "ج.م", "جنيه مصري", listOf("ج.م", "EGP")),
+    CurrencyOption("JOD", "د.أ", "دينار أردني", listOf("د.أ", "JOD")),
+    CurrencyOption("USD", "$", "دولار أمريكي", listOf("$", "USD")),
+    CurrencyOption("EUR", "€", "يورو", listOf("€", "EUR")),
+    CurrencyOption("GBP", "£", "جنيه إسترليني", listOf("£", "GBP")),
+    CurrencyOption("TRY", "₺", "ليرة تركية", listOf("₺", "TRY"))
+)
+
+val AvailableCountries = listOf(
+    CountryOption("SA", "المملكة العربية السعودية", "SAR"),
+    CountryOption("AE", "الإمارات العربية المتحدة", "AED"),
+    CountryOption("KW", "دولة الكويت", "KWD"),
+    CountryOption("QA", "دولة قطر", "QAR"),
+    CountryOption("OM", "سلطنة عمان", "OMR"),
+    CountryOption("BH", "مملكة البحرين", "BHD"),
+    CountryOption("EG", "جمهورية مصر العربية", "EGP"),
+    CountryOption("JO", "المملكة الأردنية الهاشمية", "JOD"),
+    CountryOption("OTHER", "دولة أخرى", "USD")
+)
+
+data class CompanySettings(
+    val officeName: String = "Aqar Plus | عقار بلس",
+    val ownerName: String = "",
+    val companyPhone: String = "",
+    val companyEmail: String = "",
+    val companyAddress: String = "",
+    val countryCode: String = "SA",
+    val currencyCode: String = "SAR",
+    val currencySymbol: String = "ر.س",
+    val crNumber: String = "",
+    val vatNumber: String = "",
+    val taxRatePercent: Double = 15.0,
+    val receiptFooterNote: String = "شكراً لتعاملكم معنا • هذا السند صادر إلكترونياً",
+    val logoPath: String = "",
+    val pinEnabled: Boolean = false,
+    val pinCode: String = "",
+    val hasCompletedOnboarding: Boolean = false,
+    val themeKey: String = "EMERALD_ESTATE",
+    val themeMode: String = "LIGHT",
+    val useDynamicColor: Boolean = false,
+    val languageCode: String = "ar",
+    val dateFormatPattern: String = "YYYY_MM_DD",
+    val numberFormatMode: String = "LATIN",
+    val lastBackupMillis: Long = 0L,
+    val leadRecipientPhone: String = "",
+    val leadGroupLink: String = "",
+    val receiptTemplateStyle: String = "CLASSIC_EMERALD",
+    val receiptShowLogo: Boolean = true,
+    val receiptShowTaxInfo: Boolean = true,
+    val receiptShowTenantPhone: Boolean = true,
+    val receiptShowUnitDetails: Boolean = true,
+    val receiptShowNotes: Boolean = true,
+    val reportShowSummaryCards: Boolean = true,
+    val reportShowExpensesSection: Boolean = true,
+    val reportShowContractsSection: Boolean = true,
+    val appFontKey: String = "CAIRO",
+    val customFontPath: String = "",
+    val customFontName: String = ""
+)
+
+class SettingsDataStore(private val context: Context) {
+
+    private object Keys {
+        val OFFICE_NAME = stringPreferencesKey("office_name")
+        val OWNER_NAME = stringPreferencesKey("owner_name")
+        val COMPANY_PHONE = stringPreferencesKey("company_phone")
+        val COMPANY_EMAIL = stringPreferencesKey("company_email")
+        val COMPANY_ADDRESS = stringPreferencesKey("company_address")
+        val COUNTRY_CODE = stringPreferencesKey("country_code")
+        val CURRENCY_CODE = stringPreferencesKey("currency_code")
+        val CURRENCY_SYMBOL = stringPreferencesKey("currency_symbol")
+        val CR_NUMBER = stringPreferencesKey("cr_number")
+        val VAT_NUMBER = stringPreferencesKey("vat_number")
+        val TAX_RATE_PERCENT = doublePreferencesKey("tax_rate_percent")
+        val RECEIPT_FOOTER_NOTE = stringPreferencesKey("receipt_footer_note")
+        val LOGO_PATH = stringPreferencesKey("logo_path")
+        val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
+        val PIN_CODE = stringPreferencesKey("pin_code")
+        val ONBOARDED = booleanPreferencesKey("has_completed_onboarding")
+        val THEME_KEY = stringPreferencesKey("app_theme_key")
+        val THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val LANGUAGE_CODE = stringPreferencesKey("language_code")
+        val DATE_FORMAT = stringPreferencesKey("date_format_pattern")
+        val NUMBER_FORMAT = stringPreferencesKey("number_format_mode")
+        val LAST_BACKUP_MILLIS = longPreferencesKey("last_backup_millis")
+        val LEAD_RECIPIENT_PHONE = stringPreferencesKey("lead_recipient_phone")
+        val LEAD_GROUP_LINK = stringPreferencesKey("lead_group_link")
+        val RECEIPT_TEMPLATE_STYLE = stringPreferencesKey("receipt_template_style")
+        val RECEIPT_SHOW_LOGO = booleanPreferencesKey("receipt_show_logo")
+        val RECEIPT_SHOW_TAX_INFO = booleanPreferencesKey("receipt_show_tax_info")
+        val RECEIPT_SHOW_TENANT_PHONE = booleanPreferencesKey("receipt_show_tenant_phone")
+        val RECEIPT_SHOW_UNIT_DETAILS = booleanPreferencesKey("receipt_show_unit_details")
+        val RECEIPT_SHOW_NOTES = booleanPreferencesKey("receipt_show_notes")
+        val REPORT_SHOW_SUMMARY_CARDS = booleanPreferencesKey("report_show_summary_cards")
+        val REPORT_SHOW_EXPENSES_SECTION = booleanPreferencesKey("report_show_expenses_section")
+        val REPORT_SHOW_CONTRACTS_SECTION = booleanPreferencesKey("report_show_contracts_section")
+        val APP_FONT_KEY = stringPreferencesKey("app_font_key")
+        val CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
+        val CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_name")
+    }
+
+    val settingsFlow: Flow<CompanySettings> = context.settingsDataStore.data.map { prefs ->
+        val rawThemeKey = prefs[Keys.THEME_KEY] ?: "EMERALD_ESTATE"
+        val defaultMode = if (rawThemeKey == "EMERALD_NIGHT" || rawThemeKey == "OBSIDIAN_GOLD") "DARK" else "LIGHT"
+        CompanySettings(
+            officeName = prefs[Keys.OFFICE_NAME] ?: "Aqar Plus | عقار بلس",
+            ownerName = prefs[Keys.OWNER_NAME] ?: "",
+            companyPhone = prefs[Keys.COMPANY_PHONE] ?: "",
+            companyEmail = prefs[Keys.COMPANY_EMAIL] ?: "",
+            companyAddress = prefs[Keys.COMPANY_ADDRESS] ?: "",
+            countryCode = prefs[Keys.COUNTRY_CODE] ?: "SA",
+            currencyCode = prefs[Keys.CURRENCY_CODE] ?: "SAR",
+            currencySymbol = prefs[Keys.CURRENCY_SYMBOL] ?: "ر.س",
+            crNumber = prefs[Keys.CR_NUMBER] ?: "",
+            vatNumber = prefs[Keys.VAT_NUMBER] ?: "",
+            taxRatePercent = prefs[Keys.TAX_RATE_PERCENT] ?: 15.0,
+            receiptFooterNote = prefs[Keys.RECEIPT_FOOTER_NOTE]
+                ?: "شكراً لتعاملكم معنا • هذا السند صادر إلكترونياً",
+            logoPath = prefs[Keys.LOGO_PATH] ?: "",
+            pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
+            pinCode = prefs[Keys.PIN_CODE] ?: "",
+            hasCompletedOnboarding = prefs[Keys.ONBOARDED] ?: false,
+            themeKey = rawThemeKey,
+            themeMode = prefs[Keys.THEME_MODE] ?: defaultMode,
+            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
+            languageCode = prefs[Keys.LANGUAGE_CODE] ?: "ar",
+            dateFormatPattern = prefs[Keys.DATE_FORMAT] ?: "YYYY_MM_DD",
+            numberFormatMode = prefs[Keys.NUMBER_FORMAT] ?: "LATIN",
+            lastBackupMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L,
+            leadRecipientPhone = prefs[Keys.LEAD_RECIPIENT_PHONE] ?: "",
+            leadGroupLink = prefs[Keys.LEAD_GROUP_LINK] ?: "",
+            receiptTemplateStyle = prefs[Keys.RECEIPT_TEMPLATE_STYLE] ?: "CLASSIC_EMERALD",
+            receiptShowLogo = prefs[Keys.RECEIPT_SHOW_LOGO] ?: true,
+            receiptShowTaxInfo = prefs[Keys.RECEIPT_SHOW_TAX_INFO] ?: true,
+            receiptShowTenantPhone = prefs[Keys.RECEIPT_SHOW_TENANT_PHONE] ?: true,
+            receiptShowUnitDetails = prefs[Keys.RECEIPT_SHOW_UNIT_DETAILS] ?: true,
+            receiptShowNotes = prefs[Keys.RECEIPT_SHOW_NOTES] ?: true,
+            reportShowSummaryCards = prefs[Keys.REPORT_SHOW_SUMMARY_CARDS] ?: true,
+            reportShowExpensesSection = prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] ?: true,
+            reportShowContractsSection = prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] ?: true,
+            appFontKey = prefs[Keys.APP_FONT_KEY] ?: "CAIRO",
+            customFontPath = prefs[Keys.CUSTOM_FONT_PATH] ?: "",
+            customFontName = prefs[Keys.CUSTOM_FONT_NAME] ?: ""
+        )
+    }
+
+    suspend fun updateCompanyInfo(
+        officeName: String,
+        ownerName: String,
+        companyPhone: String,
+        companyEmail: String,
+        companyAddress: String,
+        countryCode: String,
+        currencyCode: String,
+        currencySymbol: String,
+        crNumber: String,
+        vatNumber: String,
+        taxRatePercent: Double,
+        receiptFooterNote: String
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.OFFICE_NAME] = officeName.trim()
+            prefs[Keys.OWNER_NAME] = ownerName.trim()
+            prefs[Keys.COMPANY_PHONE] = companyPhone.trim()
+            prefs[Keys.COMPANY_EMAIL] = companyEmail.trim()
+            prefs[Keys.COMPANY_ADDRESS] = companyAddress.trim()
+            prefs[Keys.COUNTRY_CODE] = countryCode
+            prefs[Keys.CURRENCY_CODE] = currencyCode
+            prefs[Keys.CURRENCY_SYMBOL] = currencySymbol
+            prefs[Keys.CR_NUMBER] = crNumber.trim()
+            prefs[Keys.VAT_NUMBER] = vatNumber.trim()
+            prefs[Keys.TAX_RATE_PERCENT] = taxRatePercent
+            prefs[Keys.RECEIPT_FOOTER_NOTE] = receiptFooterNote.trim()
+        }
+    }
+
+    suspend fun updateAppPreferences(
+        languageCode: String,
+        dateFormatPattern: String,
+        numberFormatMode: String,
+        countryCode: String,
+        currencyCode: String,
+        currencySymbol: String
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LANGUAGE_CODE] = languageCode
+            prefs[Keys.DATE_FORMAT] = dateFormatPattern
+            prefs[Keys.NUMBER_FORMAT] = numberFormatMode
+            prefs[Keys.COUNTRY_CODE] = countryCode
+            prefs[Keys.CURRENCY_CODE] = currencyCode
+            prefs[Keys.CURRENCY_SYMBOL] = currencySymbol
+        }
+    }
+
+    suspend fun updateLeadRoutingSettings(
+        recipientPhone: String,
+        groupLink: String
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LEAD_RECIPIENT_PHONE] = recipientPhone.trim()
+            prefs[Keys.LEAD_GROUP_LINK] = groupLink.trim()
+        }
+    }
+
+    suspend fun updateLogoPath(path: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LOGO_PATH] = path
+        }
+    }
+
+    suspend fun updatePinSecurity(enabled: Boolean, pinCode: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PIN_ENABLED] = enabled
+            prefs[Keys.PIN_CODE] = pinCode
+        }
+    }
+
+    suspend fun updateTheme(themeKey: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.THEME_KEY] = themeKey
+        }
+    }
+
+    suspend fun updateThemeMode(themeMode: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = themeMode
+        }
+    }
+
+    suspend fun updateUseDynamicColor(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.USE_DYNAMIC_COLOR] = enabled
+        }
+    }
+
+    suspend fun updateLastBackupMillis(millis: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LAST_BACKUP_MILLIS] = millis
+        }
+    }
+
+    suspend fun restoreFromBackup(settings: CompanySettings) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.OFFICE_NAME] = settings.officeName
+            prefs[Keys.OWNER_NAME] = settings.ownerName
+            prefs[Keys.COMPANY_PHONE] = settings.companyPhone
+            prefs[Keys.COMPANY_EMAIL] = settings.companyEmail
+            prefs[Keys.COMPANY_ADDRESS] = settings.companyAddress
+            prefs[Keys.COUNTRY_CODE] = settings.countryCode
+            prefs[Keys.CURRENCY_CODE] = settings.currencyCode
+            prefs[Keys.CURRENCY_SYMBOL] = settings.currencySymbol
+            prefs[Keys.CR_NUMBER] = settings.crNumber
+            prefs[Keys.VAT_NUMBER] = settings.vatNumber
+            prefs[Keys.TAX_RATE_PERCENT] = settings.taxRatePercent
+            prefs[Keys.RECEIPT_FOOTER_NOTE] = settings.receiptFooterNote
+            prefs[Keys.THEME_KEY] = settings.themeKey
+            prefs[Keys.THEME_MODE] = settings.themeMode
+            prefs[Keys.USE_DYNAMIC_COLOR] = settings.useDynamicColor
+            prefs[Keys.LANGUAGE_CODE] = settings.languageCode
+            prefs[Keys.DATE_FORMAT] = settings.dateFormatPattern
+            prefs[Keys.NUMBER_FORMAT] = settings.numberFormatMode
+            prefs[Keys.LEAD_RECIPIENT_PHONE] = settings.leadRecipientPhone
+            prefs[Keys.LEAD_GROUP_LINK] = settings.leadGroupLink
+            prefs[Keys.RECEIPT_TEMPLATE_STYLE] = settings.receiptTemplateStyle
+            prefs[Keys.RECEIPT_SHOW_LOGO] = settings.receiptShowLogo
+            prefs[Keys.RECEIPT_SHOW_TAX_INFO] = settings.receiptShowTaxInfo
+            prefs[Keys.RECEIPT_SHOW_TENANT_PHONE] = settings.receiptShowTenantPhone
+            prefs[Keys.RECEIPT_SHOW_UNIT_DETAILS] = settings.receiptShowUnitDetails
+            prefs[Keys.RECEIPT_SHOW_NOTES] = settings.receiptShowNotes
+            prefs[Keys.REPORT_SHOW_SUMMARY_CARDS] = settings.reportShowSummaryCards
+            prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] = settings.reportShowExpensesSection
+            prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = settings.reportShowContractsSection
+            prefs[Keys.APP_FONT_KEY] = settings.appFontKey
+            if (settings.customFontName.isNotBlank()) prefs[Keys.CUSTOM_FONT_NAME] = settings.customFontName
+        }
+    }
+
+    suspend fun updateFontPreference(
+        appFontKey: String,
+        customFontPath: String? = null,
+        customFontName: String? = null
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.APP_FONT_KEY] = appFontKey
+            if (customFontPath != null) prefs[Keys.CUSTOM_FONT_PATH] = customFontPath
+            if (customFontName != null) prefs[Keys.CUSTOM_FONT_NAME] = customFontName
+        }
+    }
+
+    suspend fun updateReceiptAndReportPreferences(
+        receiptTemplateStyle: String,
+        receiptShowLogo: Boolean,
+        receiptShowTaxInfo: Boolean,
+        receiptShowTenantPhone: Boolean,
+        receiptShowUnitDetails: Boolean,
+        receiptShowNotes: Boolean,
+        reportShowSummaryCards: Boolean,
+        reportShowExpensesSection: Boolean,
+        reportShowContractsSection: Boolean
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RECEIPT_TEMPLATE_STYLE] = receiptTemplateStyle
+            prefs[Keys.RECEIPT_SHOW_LOGO] = receiptShowLogo
+            prefs[Keys.RECEIPT_SHOW_TAX_INFO] = receiptShowTaxInfo
+            prefs[Keys.RECEIPT_SHOW_TENANT_PHONE] = receiptShowTenantPhone
+            prefs[Keys.RECEIPT_SHOW_UNIT_DETAILS] = receiptShowUnitDetails
+            prefs[Keys.RECEIPT_SHOW_NOTES] = receiptShowNotes
+            prefs[Keys.REPORT_SHOW_SUMMARY_CARDS] = reportShowSummaryCards
+            prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] = reportShowExpensesSection
+            prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = reportShowContractsSection
+        }
+    }
+
+    suspend fun updateOwnerName(ownerName: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.OWNER_NAME] = ownerName.trim()
+        }
+    }
+
+    suspend fun clearAllSettings() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.clear()
+        }
+    }
+
+    suspend fun completeOnboarding(
+        ownerName: String,
+        officeName: String,
+        pinEnabled: Boolean,
+        pinCode: String
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            if (ownerName.isNotBlank()) prefs[Keys.OWNER_NAME] = ownerName.trim()
+            if (officeName.isNotBlank()) prefs[Keys.OFFICE_NAME] = officeName.trim()
+            prefs[Keys.PIN_ENABLED] = pinEnabled
+            if (pinEnabled && pinCode.length == 4) {
+                prefs[Keys.PIN_CODE] = pinCode
+            }
+            prefs[Keys.ONBOARDED] = true
+        }
+    }
+}

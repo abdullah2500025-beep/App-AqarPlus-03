@@ -1,0 +1,6 @@
+{
+  "name": "Aqar Plus",
+  "description": "Aqar Plus — تطبيق متكامل لإدارة العقارات والوحدات والمستأجرين والسندات المالية والتقارير.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

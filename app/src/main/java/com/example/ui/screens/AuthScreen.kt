@@ -46,12 +46,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -60,6 +64,7 @@ import com.example.data.local.CompanySettings
 import com.example.data.local.UserAccountEntity
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.StatusPill
+import com.example.ui.components.safeRequestFocus
 import com.example.ui.theme.AppColors
 
 @Composable
@@ -223,6 +228,12 @@ private fun OnboardingSetupContent(
     onCompleteOnboarding: (String, String, Boolean, String, Boolean) -> Unit
 ) {
     val colors = AppColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val ownerFocus = remember { FocusRequester() }
+    val officeFocus = remember { FocusRequester() }
+    val pinFocus = remember { FocusRequester() }
+
     var ownerName by remember { mutableStateOf("") }
     var officeName by remember { mutableStateOf(defaultOfficeName) }
     var enablePin by remember { mutableStateOf(false) }
@@ -300,6 +311,9 @@ private fun OnboardingSetupContent(
                     label = "اسم المالك أو المشرف",
                     placeholder = "مثال: محمد العبدالله",
                     leadingIcon = Icons.Rounded.Person,
+                    imeAction = ImeAction.Next,
+                    focusRequester = ownerFocus,
+                    nextFocusRequester = officeFocus,
                     testTag = "onboarding_owner_input"
                 )
 
@@ -309,6 +323,19 @@ private fun OnboardingSetupContent(
                     label = "اسم المكتب أو المؤسسة العقارية",
                     placeholder = "Aqar Plus | عقار بلس",
                     leadingIcon = Icons.Rounded.Business,
+                    imeAction = if (enablePin) ImeAction.Next else ImeAction.Done,
+                    focusRequester = officeFocus,
+                    onImeAction = {
+                        if (enablePin) {
+                            safeRequestFocus(true to pinFocus) {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                            }
+                        } else {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                        }
+                    },
                     testTag = "onboarding_office_input"
                 )
 
@@ -385,6 +412,8 @@ private fun OnboardingSetupContent(
                             required = true,
                             leadingIcon = Icons.Rounded.Lock,
                             keyboardType = KeyboardType.NumberPassword,
+                            imeAction = ImeAction.Done,
+                            focusRequester = pinFocus,
                             testTag = "onboarding_pin_input"
                         )
                         if (pinError != null) {

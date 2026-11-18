@@ -1,18 +1,24 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -23,9 +29,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActionScope
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -71,6 +81,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,17 +93,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import com.example.R
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.PaymentEntity
@@ -403,6 +426,56 @@ fun PaymentStatusPill(statusName: String, label: String) {
     }
 }
 
+fun safeRequestFocus(
+    vararg targets: Pair<Boolean, FocusRequester>,
+    fallback: () -> Unit = {}
+) {
+    for ((isVisible, requester) in targets) {
+        if (isVisible) {
+            try {
+                requester.requestFocus()
+                return
+            } catch (_: IllegalStateException) {
+                // Target not attached in composition; continue to next target.
+            }
+        }
+    }
+    fallback()
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EmeraldFormBottomSheet(
+    onDismiss: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(12.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = AppColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        modifier = Modifier.statusBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(scrollState)
+                .padding(contentPadding),
+            verticalArrangement = verticalArrangement,
+            content = content
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EmeraldTextField(
     value: String,
@@ -412,13 +485,71 @@ fun EmeraldTextField(
     required: Boolean = false,
     leadingIcon: ImageVector? = null,
     keyboardType: KeyboardType = KeyboardType.Text,
+    imeAction: ImeAction = ImeAction.Next,
+    onImeAction: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
+    nextFocusRequester: FocusRequester? = null,
     singleLine: Boolean = true,
     readOnly: Boolean = false,
     modifier: Modifier = Modifier,
     testTag: String = ""
 ) {
     val colors = AppColors.current
-    Column(modifier = modifier.fillMaxWidth()) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val density = LocalDensity.current
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    var isFocused by remember { mutableStateOf(false) }
+    var lastBroughtImeBottom by remember { mutableIntStateOf(-1) }
+    var fieldSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(isFocused, imeBottom) {
+        if (isFocused) {
+            if (imeBottom < lastBroughtImeBottom) {
+                lastBroughtImeBottom = imeBottom
+            }
+            if (lastBroughtImeBottom == -1 || imeBottom > lastBroughtImeBottom) {
+                lastBroughtImeBottom = imeBottom
+                delay(60)
+                val extraBottomPx = with(density) { 24.dp.toPx() }
+                val targetRect = if (fieldSize.width > 0 && fieldSize.height > 0) {
+                    Rect(0f, 0f, fieldSize.width.toFloat(), fieldSize.height.toFloat() + extraBottomPx)
+                } else {
+                    null
+                }
+                bringIntoViewRequester.bringIntoView(targetRect)
+            }
+        } else {
+            lastBroughtImeBottom = -1
+        }
+    }
+
+    val effectiveImeAction = if (readOnly) ImeAction.None else imeAction
+    val handleNext: KeyboardActionScope.() -> Unit = {
+        when {
+            onImeAction != null -> onImeAction()
+            nextFocusRequester != null -> safeRequestFocus(true to nextFocusRequester) {
+                focusManager.moveFocus(FocusDirection.Next)
+            }
+            else -> focusManager.moveFocus(FocusDirection.Next)
+        }
+    }
+    val handleDone: KeyboardActionScope.() -> Unit = {
+        if (onImeAction != null) {
+            onImeAction()
+        } else {
+            keyboardController?.hide()
+            focusManager.clearFocus()
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { fieldSize = it }
+            .bringIntoViewRequester(bringIntoViewRequester)
+    ) {
         Row(
             modifier = Modifier.padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -456,7 +587,17 @@ fun EmeraldTextField(
             },
             singleLine = singleLine,
             readOnly = readOnly,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = keyboardType,
+                imeAction = effectiveImeAction
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = handleNext,
+                onDone = handleDone,
+                onSearch = handleDone,
+                onGo = handleDone,
+                onSend = handleDone
+            ),
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = colors.surface,
@@ -468,6 +609,8 @@ fun EmeraldTextField(
             ),
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .onFocusChanged { isFocused = it.isFocused }
                 .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
         )
     }
@@ -659,18 +802,11 @@ fun QuickAddActionSheet(
     onAddTask: () -> Unit = {}
 ) {
     val colors = AppColors.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
             Text(
                 text = "إضافة سريعة",
                 style = MaterialTheme.typography.headlineMedium,
@@ -735,7 +871,6 @@ fun QuickAddActionSheet(
                     onAddProperty()
                 }
             )
-        }
     }
 }
 
@@ -1073,18 +1208,11 @@ fun NotificationsSheet(
     val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
     val pendingExpenses = uiState.expenses.filter { it.statusEnum == ExpenseStatus.PENDING }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Notifications, contentDescription = null, tint = colors.primary)
                 Spacer(modifier = Modifier.width(8.dp))
@@ -1148,7 +1276,6 @@ fun NotificationsSheet(
                     )
                 }
             }
-        }
     }
 }
 

@@ -105,6 +105,19 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.theme.AppColors
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import com.example.ui.components.EmeraldFormBottomSheet
+import com.example.ui.components.safeRequestFocus
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import java.util.Calendar
@@ -178,6 +191,8 @@ fun TenantsScreen(
                 border = BorderStroke(1.dp, colors.border),
                 modifier = Modifier.weight(1f)
             ) {
+                val searchFocusManager = LocalFocusManager.current
+                val searchKeyboard = LocalSoftwareKeyboardController.current
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -188,6 +203,13 @@ fun TenantsScreen(
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted)
                     },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            searchKeyboard?.hide()
+                            searchFocusManager.clearFocus()
+                        }
+                    ),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
@@ -423,7 +445,7 @@ private fun TenantCard(
 }
 
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun TenantFormSheet(
     existing: TenantEntity?,
@@ -518,15 +540,25 @@ fun TenantFormSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+    val fullNameFocus = remember { FocusRequester() }
+    val primaryPhoneFocus = remember { FocusRequester() }
+    val secondaryPhoneFocus = remember { FocusRequester() }
+    val nationalIdFocus = remember { FocusRequester() }
+    val ejarFocus = remember { FocusRequester() }
+    val electricityMeterFocus = remember { FocusRequester() }
+    val waterMeterFocus = remember { FocusRequester() }
+    val rentFocus = remember { FocusRequester() }
+    val brokerageFocus = remember { FocusRequester() }
+    val earlyCancelFocus = remember { FocusRequester() }
+    val securityDepositFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
             Text(
                 text = if (existing == null) "تسجيل مستأجر وعقد جديد" else "تعديل بيانات المستأجر",
                 style = MaterialTheme.typography.headlineMedium,
@@ -540,6 +572,9 @@ fun TenantFormSheet(
                 placeholder = "الاسم الثلاثي أو الرباعي",
                 required = true,
                 leadingIcon = Icons.Rounded.Person,
+                imeAction = ImeAction.Next,
+                focusRequester = fullNameFocus,
+                nextFocusRequester = primaryPhoneFocus,
                 testTag = "tenant_name_input"
             )
 
@@ -552,6 +587,9 @@ fun TenantFormSheet(
                     required = true,
                     keyboardType = KeyboardType.Phone,
                     leadingIcon = Icons.Rounded.Phone,
+                    imeAction = ImeAction.Next,
+                    focusRequester = primaryPhoneFocus,
+                    nextFocusRequester = secondaryPhoneFocus,
                     modifier = Modifier.weight(1f),
                     testTag = "tenant_primary_phone_input"
                 )
@@ -562,6 +600,9 @@ fun TenantFormSheet(
                     placeholder = "05XXXXXXXX",
                     keyboardType = KeyboardType.Phone,
                     leadingIcon = Icons.Rounded.PhoneInTalk,
+                    imeAction = ImeAction.Next,
+                    focusRequester = secondaryPhoneFocus,
+                    nextFocusRequester = nationalIdFocus,
                     modifier = Modifier.weight(1f),
                     testTag = "tenant_secondary_phone_input"
                 )
@@ -573,7 +614,10 @@ fun TenantFormSheet(
                 label = "رقم الهوية الوطنية / الإقامة",
                 placeholder = "10XXXXXXXX",
                 keyboardType = KeyboardType.Number,
-                leadingIcon = Icons.Rounded.Badge
+                leadingIcon = Icons.Rounded.Badge,
+                imeAction = ImeAction.Next,
+                focusRequester = nationalIdFocus,
+                nextFocusRequester = ejarFocus
             )
 
             OptionalDatePickerField(
@@ -610,6 +654,15 @@ fun TenantFormSheet(
                 label = "رقم عقد منصة إيجار (اختياري)",
                 placeholder = "مثال: EJ-102938475",
                 leadingIcon = Icons.Rounded.VerifiedUser,
+                imeAction = ImeAction.Next,
+                focusRequester = ejarFocus,
+                onImeAction = {
+                    safeRequestFocus(
+                        !includesElectricity to electricityMeterFocus,
+                        !includesWater to waterMeterFocus,
+                        true to rentFocus
+                    )
+                },
                 testTag = "tenant_ejar_contract_input"
             )
 
@@ -754,6 +807,14 @@ fun TenantFormSheet(
                             label = "رقم عداد الكهرباء",
                             placeholder = "مثال: ELEC-40192837",
                             leadingIcon = Icons.Rounded.Speed,
+                            imeAction = ImeAction.Next,
+                            focusRequester = electricityMeterFocus,
+                            onImeAction = {
+                                safeRequestFocus(
+                                    !includesWater to waterMeterFocus,
+                                    true to rentFocus
+                                )
+                            },
                             testTag = "tenant_electricity_meter_input"
                         )
                     }
@@ -776,6 +837,9 @@ fun TenantFormSheet(
                             label = "رقم عداد المياه",
                             placeholder = "مثال: WAT-883201",
                             leadingIcon = Icons.Rounded.Speed,
+                            imeAction = ImeAction.Next,
+                            focusRequester = waterMeterFocus,
+                            nextFocusRequester = rentFocus,
                             testTag = "tenant_water_meter_input"
                         )
                     }
@@ -790,6 +854,9 @@ fun TenantFormSheet(
                 required = true,
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Handshake,
+                imeAction = ImeAction.Next,
+                focusRequester = rentFocus,
+                nextFocusRequester = brokerageFocus,
                 testTag = "tenant_rent_input"
             )
 
@@ -833,6 +900,9 @@ fun TenantFormSheet(
                             }
                         }
 
+                        val customLabelRequesters = remember(customDrafts.size) { List(customDrafts.size) { FocusRequester() } }
+                        val customAmountRequesters = remember(customDrafts.size) { List(customDrafts.size) { FocusRequester() } }
+
                         customDrafts.forEachIndexed { idx, draft ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -853,22 +923,37 @@ fun TenantFormSheet(
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedTextField(
+                                        EmeraldTextField(
                                             value = draft.label,
                                             onValueChange = { customDrafts[idx] = draft.copy(label = it) },
-                                            label = { Text("البيان") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
+                                            label = "البيان",
+                                            imeAction = ImeAction.Next,
+                                            focusRequester = customLabelRequesters[idx],
+                                            nextFocusRequester = customAmountRequesters[idx],
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "tenant_custom_label_$idx"
                                         )
-                                        OutlinedTextField(
+                                        EmeraldTextField(
                                             value = if (draft.amount > 0) draft.amount.toInt().toString() else "",
                                             onValueChange = { txt ->
                                                 customDrafts[idx] = draft.copy(amount = txt.toDoubleOrNull() ?: 0.0)
                                             },
-                                            label = { Text("المبلغ") },
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
+                                            label = "المبلغ",
+                                            keyboardType = KeyboardType.Decimal,
+                                            imeAction = ImeAction.Next,
+                                            focusRequester = customAmountRequesters[idx],
+                                            onImeAction = {
+                                                if (idx < customDrafts.lastIndex) {
+                                                    safeRequestFocus(
+                                                        true to customLabelRequesters[idx + 1],
+                                                        true to brokerageFocus
+                                                    )
+                                                } else {
+                                                    safeRequestFocus(true to brokerageFocus)
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "tenant_custom_amount_$idx"
                                         )
                                     }
                                     DatePickerField(
@@ -892,6 +977,9 @@ fun TenantFormSheet(
                     placeholder = "0",
                     keyboardType = KeyboardType.Decimal,
                     leadingIcon = Icons.Rounded.Handshake,
+                    imeAction = ImeAction.Next,
+                    focusRequester = brokerageFocus,
+                    nextFocusRequester = earlyCancelFocus,
                     modifier = Modifier.weight(1f),
                     testTag = "tenant_brokerage_fee_input"
                 )
@@ -902,6 +990,9 @@ fun TenantFormSheet(
                     placeholder = "0",
                     keyboardType = KeyboardType.Decimal,
                     leadingIcon = Icons.Rounded.Gavel,
+                    imeAction = ImeAction.Next,
+                    focusRequester = earlyCancelFocus,
+                    nextFocusRequester = securityDepositFocus,
                     modifier = Modifier.weight(1f),
                     testTag = "tenant_cancellation_fee_input"
                 )
@@ -913,6 +1004,9 @@ fun TenantFormSheet(
                 placeholder = "0",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Security,
+                imeAction = ImeAction.Next,
+                focusRequester = securityDepositFocus,
+                nextFocusRequester = notesFocus,
                 testTag = "tenant_security_deposit_input"
             )
 
@@ -946,7 +1040,10 @@ fun TenantFormSheet(
                 label = "ملاحظات العقد والمستأجر",
                 placeholder = "أي شروط إضافية أو ملاحظات...",
                 leadingIcon = Icons.Rounded.Notes,
-                singleLine = false
+                imeAction = ImeAction.Done,
+                focusRequester = notesFocus,
+                singleLine = false,
+                testTag = "tenant_notes_input"
             )
 
             if (errorMsg != null) {
@@ -1015,7 +1112,6 @@ fun TenantFormSheet(
             ) {
                 Text("حفظ بيانات المستأجر", color = Color.White, style = MaterialTheme.typography.titleMedium)
             }
-        }
     }
 
     datePickerTarget?.let { target ->

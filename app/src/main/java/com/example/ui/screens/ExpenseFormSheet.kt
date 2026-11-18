@@ -2,14 +2,12 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.AttachMoney
@@ -24,7 +22,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,7 +30,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ExpenseCategory
@@ -43,6 +42,7 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.UnitEntity
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
+import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.theme.AppColors
 
@@ -81,19 +81,16 @@ fun ExpenseFormSheet(
     val availableUnits = remember(selectedProperty, units) {
         if (selectedProperty == null) emptyList() else units.filter { it.propertyId == selectedProperty!!.id }
     }
+    val titleFocus = remember { FocusRequester() }
+    val amountFocus = remember { FocusRequester() }
+    val vendorFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
             Text(
                 text = if (existing == null) "تسجيل صيانة أو مصروف جديد" else "تعديل سجل المصروف",
                 style = MaterialTheme.typography.headlineMedium,
@@ -107,6 +104,9 @@ fun ExpenseFormSheet(
                 placeholder = "مثال: صيانة مكيف أو فاتورة كهرباء",
                 required = true,
                 leadingIcon = Icons.Rounded.Build,
+                imeAction = ImeAction.Next,
+                focusRequester = titleFocus,
+                nextFocusRequester = amountFocus,
                 testTag = "expense_title_input"
             )
 
@@ -153,6 +153,9 @@ fun ExpenseFormSheet(
                     required = true,
                     keyboardType = KeyboardType.Decimal,
                     leadingIcon = Icons.Rounded.AttachMoney,
+                    imeAction = ImeAction.Next,
+                    focusRequester = amountFocus,
+                    nextFocusRequester = vendorFocus,
                     modifier = Modifier.weight(1f),
                     testTag = "expense_amount_input"
                 )
@@ -169,7 +172,11 @@ fun ExpenseFormSheet(
                 onValueChange = { vendorName = it },
                 label = "اسم الفني / المورد",
                 placeholder = "مثال: شركة الصيانة الحديثة",
-                leadingIcon = Icons.Rounded.Engineering
+                leadingIcon = Icons.Rounded.Engineering,
+                imeAction = ImeAction.Next,
+                focusRequester = vendorFocus,
+                nextFocusRequester = notesFocus,
+                testTag = "expense_vendor_input"
             )
 
             Text("الحالة", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
@@ -192,7 +199,10 @@ fun ExpenseFormSheet(
                 onValueChange = { notes = it },
                 label = "ملاحظات",
                 placeholder = "تفاصيل إضافية أو رقم الفاتورة",
-                leadingIcon = Icons.Rounded.Notes
+                leadingIcon = Icons.Rounded.Notes,
+                imeAction = ImeAction.Done,
+                focusRequester = notesFocus,
+                testTag = "expense_notes_input"
             )
 
             if (errorMsg != null) {
@@ -237,7 +247,6 @@ fun ExpenseFormSheet(
                     style = MaterialTheme.typography.titleMedium
                 )
             }
-        }
     }
 
     if (showDatePicker) {

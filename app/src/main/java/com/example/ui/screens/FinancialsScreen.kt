@@ -76,6 +76,9 @@ import com.example.data.local.UnitEntity
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.input.ImeAction
+import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PaymentStatusPill
@@ -656,15 +659,11 @@ private fun ReceiptPreviewSheet(
     val headerTextColor = if (settings.receiptTemplateStyle == "MODERN_MINIMAL") colors.textPrimary else Color.White
     val headerSubColor = if (settings.receiptTemplateStyle == "MODERN_MINIMAL") colors.textMuted else Color.White.copy(alpha = 0.85f)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = headerBg,
@@ -774,7 +773,6 @@ private fun ReceiptPreviewSheet(
                     Text("إرسال واتساب", color = colors.primary)
                 }
             }
-        }
     }
 }
 
@@ -814,16 +812,15 @@ fun PaymentFormSheet(
     var notes by remember { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val manualNameFocus = remember { FocusRequester() }
+    val amountFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
             Text("تسجيل سند قبض / دفعة مالية", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
 
             if (tenants.isNotEmpty()) {
@@ -858,7 +855,11 @@ fun PaymentFormSheet(
                     label = "اسم الدافع / المستأجر",
                     placeholder = "أدخل الاسم",
                     required = true,
-                    leadingIcon = Icons.Rounded.Person
+                    leadingIcon = Icons.Rounded.Person,
+                    imeAction = ImeAction.Next,
+                    focusRequester = manualNameFocus,
+                    nextFocusRequester = amountFocus,
+                    testTag = "payment_manual_name_input"
                 )
             }
 
@@ -889,6 +890,9 @@ fun PaymentFormSheet(
                 required = true,
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Payments,
+                imeAction = ImeAction.Next,
+                focusRequester = amountFocus,
+                nextFocusRequester = notesFocus,
                 testTag = "payment_amount_input"
             )
 
@@ -921,7 +925,10 @@ fun PaymentFormSheet(
                 value = notes,
                 onValueChange = { notes = it },
                 label = "ملاحظات",
-                placeholder = "تفاصيل إضافية (اختياري)"
+                placeholder = "تفاصيل إضافية (اختياري)",
+                imeAction = ImeAction.Done,
+                focusRequester = notesFocus,
+                testTag = "payment_notes_input"
             )
 
             if (errorMsg != null) {
@@ -966,7 +973,6 @@ fun PaymentFormSheet(
             ) {
                 Text("حفظ السند", color = Color.White, style = MaterialTheme.typography.titleMedium)
             }
-        }
     }
 
     if (showDatePicker) {

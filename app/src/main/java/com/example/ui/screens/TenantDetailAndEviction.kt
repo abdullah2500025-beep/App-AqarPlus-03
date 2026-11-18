@@ -20,14 +20,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
@@ -93,10 +96,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.data.local.PaymentCycle
 import com.example.data.local.PaymentEntity
@@ -1182,10 +1187,20 @@ fun TenantDetailScreen(
 
         AlertDialog(
             onDismissRequest = { showRenewDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 280.dp, max = 560.dp)
+                .imePadding(),
             containerColor = colors.surface,
             title = { Text("تجديد عقد الإيجار", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text("حدد تاريخ انتهاء العقد الجديد وقيمة الإيجار المعتمدة.", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
@@ -1216,7 +1231,9 @@ fun TenantDetailScreen(
                         value = newRentText,
                         onValueChange = { newRentText = it },
                         label = "قيمة الإيجار الجديدة ($currency)",
-                        keyboardType = KeyboardType.Decimal
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                        testTag = "renew_rent_input"
                     )
                 }
             },
@@ -1262,10 +1279,20 @@ fun TenantDetailScreen(
 
         AlertDialog(
             onDismissRequest = { showVacateDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 280.dp, max = 560.dp)
+                .imePadding(),
             containerColor = colors.surface,
             title = { Text("إخلاء الوحدة السكنية", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         "سيتم إنهاء عقد المستأجر وتحرير الوحدة لتصبح شاغرة في النظام مع حفظ سبب الإخلاء في الأرشيف.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -1295,6 +1322,7 @@ fun TenantDetailScreen(
                         placeholder = "اكتب سبب الإخلاء بالتفصيل...",
                         required = true,
                         singleLine = false,
+                        imeAction = ImeAction.Done,
                         testTag = "vacate_reason_input"
                     )
                     if (tenant.earlyCancellationFee > 0.0) {
@@ -1352,17 +1380,29 @@ fun TenantDetailScreen(
         var draftNotes by remember(tenant.notes) { mutableStateOf(tenant.notes) }
         AlertDialog(
             onDismissRequest = { showNotesDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 280.dp, max = 560.dp)
+                .imePadding(),
             containerColor = colors.surface,
             title = { Text("ملاحظات المستأجر والعقد", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
-                EmeraldTextField(
-                    value = draftNotes,
-                    onValueChange = { draftNotes = it },
-                    label = "نص الملاحظات",
-                    placeholder = "اكتب الملاحظات، التنبيهات، أو الشروط الإضافية...",
-                    singleLine = false,
-                    testTag = "tenant_notes_dialog_input"
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    EmeraldTextField(
+                        value = draftNotes,
+                        onValueChange = { draftNotes = it },
+                        label = "نص الملاحظات",
+                        placeholder = "اكتب الملاحظات، التنبيهات، أو الشروط الإضافية...",
+                        singleLine = false,
+                        imeAction = ImeAction.Done,
+                        testTag = "tenant_notes_dialog_input"
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {

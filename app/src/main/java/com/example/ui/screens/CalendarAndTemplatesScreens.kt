@@ -80,8 +80,11 @@ import com.example.data.local.TaskEventEntity
 import com.example.data.local.TemplateCategory
 import com.example.data.local.TenantEntity
 import com.example.ui.MainUiState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.input.ImeAction
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
+import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
@@ -654,16 +657,14 @@ fun TaskFormSheet(
     var notes by remember { mutableStateOf("") }
     var syncWithGoogleCalendar by remember { mutableStateOf(true) }
     var showDatePicker by remember { mutableStateOf(false) }
+    val titleFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             Text("إضافة مهمة / موعد جديد", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
 
             EmeraldTextField(
@@ -672,6 +673,9 @@ fun TaskFormSheet(
                 label = "عنوان المهمة أو الموعد",
                 placeholder = "مثال: معاينة شقة 201 أو متابعة سداد",
                 required = true,
+                imeAction = ImeAction.Next,
+                focusRequester = titleFocus,
+                nextFocusRequester = notesFocus,
                 testTag = "task_title_input"
             )
 
@@ -695,7 +699,10 @@ fun TaskFormSheet(
                 onValueChange = { notes = it },
                 label = "ملاحظات",
                 placeholder = "تفاصيل إضافية...",
-                singleLine = false
+                imeAction = ImeAction.Done,
+                focusRequester = notesFocus,
+                singleLine = false,
+                testTag = "task_notes_input"
             )
 
             Surface(
@@ -791,7 +798,6 @@ fun TaskFormSheet(
                     color = colors.onPrimary
                 )
             }
-        }
     }
 
     if (showDatePicker) {
@@ -1018,19 +1024,17 @@ private fun TemplateFormSheet(
     onSave: (CommunicationTemplateEntity) -> Unit
 ) {
     val colors = AppColors.current
+    val titleFocus = remember { FocusRequester() }
+    val bodyFocus = remember { FocusRequester() }
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var category by remember { mutableStateOf(existing?.categoryEnum ?: TemplateCategory.CUSTOM) }
     var body by remember { mutableStateOf(existing?.body ?: "السلام عليكم {الاسم}، ") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             Text(
                 text = if (existing == null) "إضافة قالب تواصل جديد" else "تعديل قالب التواصل",
                 style = MaterialTheme.typography.headlineMedium,
@@ -1042,7 +1046,10 @@ private fun TemplateFormSheet(
                 onValueChange = { title = it },
                 label = "عنوان القالب",
                 placeholder = "مثال: إشعار سداد شهري",
-                required = true
+                required = true,
+                imeAction = ImeAction.Next,
+                focusRequester = titleFocus,
+                nextFocusRequester = bodyFocus
             )
 
             EmeraldDropdownSelector(
@@ -1066,6 +1073,8 @@ private fun TemplateFormSheet(
                 label = "نص الرسالة",
                 placeholder = "اكتب نص القالب...",
                 required = true,
+                imeAction = ImeAction.Done,
+                focusRequester = bodyFocus,
                 singleLine = false
             )
 
@@ -1089,6 +1098,5 @@ private fun TemplateFormSheet(
             ) {
                 Text("حفظ القالب", color = colors.onPrimary)
             }
-        }
     }
 }

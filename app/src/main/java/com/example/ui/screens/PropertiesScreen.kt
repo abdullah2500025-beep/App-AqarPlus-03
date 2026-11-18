@@ -88,6 +88,13 @@ import com.example.data.local.UnitStatus
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.WhatsAppIcon
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
@@ -157,6 +164,8 @@ fun PropertiesScreen(
                 border = BorderStroke(1.dp, colors.border),
                 modifier = Modifier.weight(1f)
             ) {
+                val searchFocusManager = LocalFocusManager.current
+                val searchKeyboard = LocalSoftwareKeyboardController.current
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -167,6 +176,13 @@ fun PropertiesScreen(
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted)
                     },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            searchKeyboard?.hide()
+                            searchFocusManager.clearFocus()
+                        }
+                    ),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
@@ -962,21 +978,21 @@ fun PropertyFormSheet(
     onSave: (PropertyEntity) -> Unit
 ) {
     val colors = AppColors.current
+    val nameFocus = remember { FocusRequester() }
+    val locationFocus = remember { FocusRequester() }
+    val unitsCountFocus = remember { FocusRequester() }
+
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var location by remember { mutableStateOf(existing?.location ?: "") }
     var selectedType by remember { mutableStateOf(existing?.typeEnum ?: PropertyType.APARTMENT_BUILDING) }
     var unitsCountText by remember { mutableStateOf(existing?.expectedUnitsCount?.toString() ?: "4") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
             Text(
                 text = if (existing == null) "إضافة عقار جديد" else "تعديل بيانات العقار",
                 style = MaterialTheme.typography.headlineMedium,
@@ -990,6 +1006,9 @@ fun PropertyFormSheet(
                 placeholder = "مثال: برج النخيل السكني",
                 required = true,
                 leadingIcon = Icons.Rounded.Apartment,
+                imeAction = ImeAction.Next,
+                focusRequester = nameFocus,
+                nextFocusRequester = locationFocus,
                 testTag = "property_name_input"
             )
 
@@ -999,6 +1018,9 @@ fun PropertyFormSheet(
                 label = "الموقع / العنوان",
                 placeholder = "المدينة - الحي",
                 leadingIcon = Icons.Rounded.LocationOn,
+                imeAction = ImeAction.Next,
+                focusRequester = locationFocus,
+                nextFocusRequester = unitsCountFocus,
                 testTag = "property_location_input"
             )
 
@@ -1018,6 +1040,8 @@ fun PropertyFormSheet(
                 placeholder = "4",
                 keyboardType = KeyboardType.Number,
                 leadingIcon = Icons.Rounded.MeetingRoom,
+                imeAction = ImeAction.Done,
+                focusRequester = unitsCountFocus,
                 testTag = "property_units_count_input"
             )
 
@@ -1051,7 +1075,6 @@ fun PropertyFormSheet(
             ) {
                 Text("حفظ العقار", color = Color.White, style = MaterialTheme.typography.titleMedium)
             }
-        }
     }
 }
 
@@ -1064,6 +1087,10 @@ fun UnitFormSheet(
     onSave: (UnitEntity) -> Unit
 ) {
     val colors = AppColors.current
+    val unitNumberFocus = remember { FocusRequester() }
+    val floorFocus = remember { FocusRequester() }
+    val rentFocus = remember { FocusRequester() }
+
     var unitNumber by remember { mutableStateOf(existing?.unitNumber ?: "") }
     var floor by remember { mutableStateOf(existing?.floor ?: "الأول") }
     var status by remember { mutableStateOf(existing?.statusEnum ?: UnitStatus.VACANT) }
@@ -1071,15 +1098,11 @@ fun UnitFormSheet(
     var rentBasis by remember { mutableStateOf(existing?.rentBasisEnum ?: RentBasis.ANNUAL) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
             Text(
                 text = if (existing == null) "إضافة وحدة / شقة جديدة" else "تعديل تفاصيل الوحدة",
                 style = MaterialTheme.typography.headlineMedium,
@@ -1093,6 +1116,9 @@ fun UnitFormSheet(
                 placeholder = "مثال: 101 أو فيلا 3",
                 required = true,
                 leadingIcon = Icons.Rounded.MeetingRoom,
+                imeAction = ImeAction.Next,
+                focusRequester = unitNumberFocus,
+                nextFocusRequester = floorFocus,
                 testTag = "unit_number_input"
             )
 
@@ -1102,6 +1128,9 @@ fun UnitFormSheet(
                 label = "الدور",
                 placeholder = "الأرضي / الأول / الثاني",
                 leadingIcon = Icons.Rounded.Layers,
+                imeAction = ImeAction.Next,
+                focusRequester = floorFocus,
+                nextFocusRequester = rentFocus,
                 testTag = "unit_floor_input"
             )
 
@@ -1132,6 +1161,8 @@ fun UnitFormSheet(
                 required = true,
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Payments,
+                imeAction = ImeAction.Done,
+                focusRequester = rentFocus,
                 testTag = "unit_rent_input"
             )
 
@@ -1167,6 +1198,5 @@ fun UnitFormSheet(
             ) {
                 Text("حفظ الوحدة", color = Color.White, style = MaterialTheme.typography.titleMedium)
             }
-        }
     }
 }

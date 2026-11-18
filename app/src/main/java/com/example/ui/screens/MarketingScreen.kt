@@ -93,10 +93,15 @@ import com.example.data.local.UnitStatus
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.input.ImeAction
+import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
+import com.example.ui.components.safeRequestFocus
 import com.example.ui.theme.AppColors
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
@@ -422,15 +427,15 @@ private fun MarketingOfferFormSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    val titleFocus = remember { FocusRequester() }
+    val rentFocus = remember { FocusRequester() }
+    val messageFocus = remember { FocusRequester() }
+
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             Text(
                 text = if (existing == null) "إنشاء قالب عرض وحدة للإيجار" else "تعديل قالب العرض",
                 style = MaterialTheme.typography.headlineMedium,
@@ -467,7 +472,10 @@ private fun MarketingOfferFormSheet(
                 onValueChange = { title = it },
                 label = "عنوان العرض",
                 placeholder = "مثال: شقة فاخرة للإيجار - برج النخيل",
-                required = true
+                required = true,
+                imeAction = ImeAction.Next,
+                focusRequester = titleFocus,
+                nextFocusRequester = rentFocus
             )
 
             EmeraldTextField(
@@ -475,7 +483,10 @@ private fun MarketingOfferFormSheet(
                 onValueChange = { rentText = it },
                 label = "السعر المطلوب للإيجار ($currency)",
                 placeholder = "3500",
-                keyboardType = KeyboardType.Decimal
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Next,
+                focusRequester = rentFocus,
+                nextFocusRequester = messageFocus
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -514,6 +525,8 @@ private fun MarketingOfferFormSheet(
                 onValueChange = { message = it },
                 label = "رسالة العرض الجاهزة للواتساب",
                 placeholder = "اكتب تفاصيل الوحدة والمميزات والسعر...",
+                imeAction = ImeAction.Done,
+                focusRequester = messageFocus,
                 singleLine = false
             )
 
@@ -541,7 +554,6 @@ private fun MarketingOfferFormSheet(
             ) {
                 Text("حفظ قالب العرض", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
             }
-        }
     }
 }
 
@@ -630,7 +642,20 @@ private fun NewLeadSubmissionTab(
         }
     }
 
+    val leadListState = rememberLazyListState()
+    val leadNameFocus = remember { FocusRequester() }
+    val primaryPhoneFocus = remember { FocusRequester() }
+    val secondaryPhoneFocus = remember { FocusRequester() }
+    val nationalIdFocus = remember { FocusRequester() }
+    val rentFocus = remember { FocusRequester() }
+    val brokerageFocus = remember { FocusRequester() }
+    val customNoteFocus = remember { FocusRequester() }
+    val securityFocus = remember { FocusRequester() }
+    val earlyCancelFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
+
     LazyColumn(
+        state = leadListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -729,6 +754,9 @@ private fun NewLeadSubmissionTab(
                         placeholder = "الاسم الثلاثي أو الرباعي",
                         required = true,
                         leadingIcon = Icons.Rounded.Person,
+                        imeAction = ImeAction.Next,
+                        focusRequester = leadNameFocus,
+                        nextFocusRequester = primaryPhoneFocus,
                         testTag = "lead_name_input"
                     )
 
@@ -741,6 +769,9 @@ private fun NewLeadSubmissionTab(
                             required = true,
                             keyboardType = KeyboardType.Phone,
                             leadingIcon = Icons.Rounded.Phone,
+                            imeAction = ImeAction.Next,
+                            focusRequester = primaryPhoneFocus,
+                            nextFocusRequester = secondaryPhoneFocus,
                             modifier = Modifier.weight(1f),
                             testTag = "lead_primary_phone_input"
                         )
@@ -751,6 +782,9 @@ private fun NewLeadSubmissionTab(
                             placeholder = "05XXXXXXXX",
                             keyboardType = KeyboardType.Phone,
                             leadingIcon = Icons.Rounded.PhoneInTalk,
+                            imeAction = ImeAction.Next,
+                            focusRequester = secondaryPhoneFocus,
+                            nextFocusRequester = nationalIdFocus,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -763,6 +797,9 @@ private fun NewLeadSubmissionTab(
                             placeholder = "10XXXXXXXX",
                             keyboardType = KeyboardType.Number,
                             leadingIcon = Icons.Rounded.Badge,
+                            imeAction = ImeAction.Next,
+                            focusRequester = nationalIdFocus,
+                            nextFocusRequester = rentFocus,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedButton(
@@ -801,6 +838,9 @@ private fun NewLeadSubmissionTab(
                             placeholder = "3500",
                             keyboardType = KeyboardType.Decimal,
                             leadingIcon = Icons.Rounded.Handshake,
+                            imeAction = ImeAction.Next,
+                            focusRequester = rentFocus,
+                            nextFocusRequester = brokerageFocus,
                             modifier = Modifier.weight(1f)
                         )
                         EmeraldTextField(
@@ -810,6 +850,14 @@ private fun NewLeadSubmissionTab(
                             placeholder = "0",
                             keyboardType = KeyboardType.Decimal,
                             leadingIcon = Icons.Rounded.Handshake,
+                            imeAction = ImeAction.Next,
+                            focusRequester = brokerageFocus,
+                            onImeAction = {
+                                safeRequestFocus(
+                                    (paymentCycle == PaymentCycle.CUSTOM) to customNoteFocus,
+                                    true to securityFocus
+                                )
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -828,7 +876,10 @@ private fun NewLeadSubmissionTab(
                             value = customScheduleNote,
                             onValueChange = { customScheduleNote = it },
                             label = "تفاصيل الدفعة المخصصة",
-                            placeholder = "مثال: 3 دفعات كل 4 أشهر"
+                            placeholder = "مثال: 3 دفعات كل 4 أشهر",
+                            imeAction = ImeAction.Next,
+                            focusRequester = customNoteFocus,
+                            nextFocusRequester = securityFocus
                         )
                     }
 
@@ -840,6 +891,9 @@ private fun NewLeadSubmissionTab(
                             placeholder = "0",
                             keyboardType = KeyboardType.Decimal,
                             leadingIcon = Icons.Rounded.Security,
+                            imeAction = ImeAction.Next,
+                            focusRequester = securityFocus,
+                            nextFocusRequester = earlyCancelFocus,
                             modifier = Modifier.weight(1f)
                         )
                         EmeraldTextField(
@@ -849,6 +903,9 @@ private fun NewLeadSubmissionTab(
                             placeholder = "0",
                             keyboardType = KeyboardType.Decimal,
                             leadingIcon = Icons.Rounded.Gavel,
+                            imeAction = ImeAction.Next,
+                            focusRequester = earlyCancelFocus,
+                            nextFocusRequester = notesFocus,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -859,7 +916,10 @@ private fun NewLeadSubmissionTab(
                         label = "الملاحظات",
                         placeholder = "أي شروط إضافية أو ملاحظات حول المهتم...",
                         leadingIcon = Icons.Rounded.Notes,
-                        singleLine = false
+                        imeAction = ImeAction.Done,
+                        focusRequester = notesFocus,
+                        singleLine = false,
+                        testTag = "lead_notes_input"
                     )
 
                     if (errorMsg != null) {

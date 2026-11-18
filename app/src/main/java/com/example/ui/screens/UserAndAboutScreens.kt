@@ -16,11 +16,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,12 +56,10 @@ import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -79,13 +81,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.UserRole
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDropdownSelector
+import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
@@ -112,7 +117,9 @@ fun UserAccountScreen(
 
     val currentUser = uiState.userAccounts.find { it.isCurrent } ?: uiState.userAccounts.firstOrNull()
 
+    val listState = rememberLazyListState()
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -273,7 +280,6 @@ fun UserAccountScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UserAccountFormSheet(
     existing: UserAccountEntity?,
@@ -288,15 +294,16 @@ private fun UserAccountFormSheet(
     var pinCode by remember { mutableStateOf(existing?.pinCode ?: "") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    val fullNameFocus = remember { FocusRequester() }
+    val phoneFocus = remember { FocusRequester() }
+    val emailFocus = remember { FocusRequester() }
+    val pinFocus = remember { FocusRequester() }
+
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             Text(
                 text = if (existing == null) "تسجيل مستخدم جديد" else "تعديل بيانات المستخدم",
                 style = MaterialTheme.typography.headlineMedium,
@@ -310,6 +317,9 @@ private fun UserAccountFormSheet(
                 placeholder = "مثال: عبدالله عبدالحميد",
                 required = true,
                 leadingIcon = Icons.Rounded.Person,
+                imeAction = ImeAction.Next,
+                focusRequester = fullNameFocus,
+                nextFocusRequester = phoneFocus,
                 testTag = "user_full_name_input"
             )
 
@@ -321,6 +331,9 @@ private fun UserAccountFormSheet(
                 required = true,
                 keyboardType = KeyboardType.Phone,
                 leadingIcon = Icons.Rounded.Phone,
+                imeAction = ImeAction.Next,
+                focusRequester = phoneFocus,
+                nextFocusRequester = emailFocus,
                 testTag = "user_phone_input"
             )
 
@@ -330,7 +343,11 @@ private fun UserAccountFormSheet(
                 label = "البريد الإلكتروني (اختياري)",
                 placeholder = "name@domain.com",
                 keyboardType = KeyboardType.Email,
-                leadingIcon = Icons.Rounded.Email
+                leadingIcon = Icons.Rounded.Email,
+                imeAction = ImeAction.Next,
+                focusRequester = emailFocus,
+                nextFocusRequester = pinFocus,
+                testTag = "user_email_input"
             )
 
             EmeraldDropdownSelector(
@@ -348,7 +365,10 @@ private fun UserAccountFormSheet(
                 label = "رمز مرور خاص (4 أرقام - اختياري)",
                 placeholder = "••••",
                 keyboardType = KeyboardType.NumberPassword,
-                leadingIcon = Icons.Rounded.Lock
+                leadingIcon = Icons.Rounded.Lock,
+                imeAction = ImeAction.Done,
+                focusRequester = pinFocus,
+                testTag = "user_pin_input"
             )
 
             if (errorMsg != null) {
@@ -384,7 +404,6 @@ private fun UserAccountFormSheet(
             ) {
                 Text("حفظ وتفعيل الحساب", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
             }
-        }
     }
 }
 
@@ -410,7 +429,9 @@ fun AboutSupportScreen(
     var enteredVerifyCode by remember { mutableStateOf("") }
     var wipeCodeError by remember { mutableStateOf<String?>(null) }
 
+    val listState = rememberLazyListState()
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -656,19 +677,36 @@ fun AboutSupportScreen(
         var reviewNote by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showRatingDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 280.dp, max = 560.dp)
+                .imePadding(),
             containerColor = colors.surface,
             title = { Text("تقييم تطبيق Aqar Plus", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text("ما مدى رضاك عن التطبيق؟", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
                         (1..5).forEach { star ->
-                            IconButton(onClick = { selectedStars = star }) {
+                            IconButton(
+                                onClick = { selectedStars = star },
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(
                                     imageVector = if (star <= selectedStars) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                     contentDescription = "$star نجوم",
                                     tint = if (star <= selectedStars) Color(0xFFF59E0B) else colors.textMuted,
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(30.dp)
                                 )
                             }
                         }
@@ -678,7 +716,9 @@ fun AboutSupportScreen(
                         onValueChange = { reviewNote = it },
                         label = "ملاحظاتك (اختياري)",
                         placeholder = "اكتب رأيك أو تجربتك...",
-                        singleLine = false
+                        singleLine = false,
+                        imeAction = ImeAction.Done,
+                        testTag = "rating_review_note_input"
                     )
                 }
             },
@@ -702,17 +742,29 @@ fun AboutSupportScreen(
         var suggestionText by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showSuggestionDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 280.dp, max = 560.dp)
+                .imePadding(),
             containerColor = colors.surface,
             title = { Text("إرسال مقترح تطوير", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text("سيتم إرسال مقترحك مباشرة عبر واتساب إلى $DEVELOPER_NAME ($DEVELOPER_PHONE).", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     EmeraldTextField(
                         value = suggestionText,
                         onValueChange = { suggestionText = it },
                         label = "نص المقترح",
                         placeholder = "اكتب الميزة أو التطوير الذي تقترحه...",
-                        singleLine = false
+                        singleLine = false,
+                        imeAction = ImeAction.Done,
+                        testTag = "suggestion_text_input"
                     )
                 }
             },
@@ -813,10 +865,21 @@ fun AboutSupportScreen(
     if (showWipeCodeDialog) {
         AlertDialog(
             onDismissRequest = { showWipeCodeDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 280.dp, max = 560.dp)
+                .imePadding(),
             containerColor = colors.surface,
             title = { Text("تأكيد الحذف بالرمز السريع", style = MaterialTheme.typography.headlineMedium, color = colors.error) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text("أدخل رمز التأكيد السريع الظاهر أدناه لإتمام حذف جميع البيانات والحسابات:", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -842,6 +905,7 @@ fun AboutSupportScreen(
                         label = "أدخل الرمز المكون من 4 أرقام",
                         placeholder = quickVerifyCode,
                         keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done,
                         testTag = "wipe_quick_code_input"
                     )
                     if (wipeCodeError != null) {

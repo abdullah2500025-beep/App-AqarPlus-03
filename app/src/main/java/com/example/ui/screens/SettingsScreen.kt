@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -68,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -148,7 +150,10 @@ fun SettingsScreen(
     var pinError by remember { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
+    val listState = rememberLazyListState()
+
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -374,6 +379,7 @@ fun SettingsScreen(
                             label = "رمز العملة المخصص",
                             placeholder = "مثال: ﷼ أو SAR أو $",
                             leadingIcon = Icons.Rounded.CurrencyExchange,
+                            imeAction = ImeAction.Done,
                             testTag = "settings_custom_currency_symbol_input"
                         )
                         val previewSymbol = currencySymbolText.trim().ifBlank { selectedCurrency.symbol }
@@ -593,7 +599,9 @@ fun SettingsScreen(
                                 label = "رمز الحماية (4 أرقام)",
                                 placeholder = "••••",
                                 keyboardType = KeyboardType.NumberPassword,
-                                leadingIcon = Icons.Rounded.Lock
+                                imeAction = ImeAction.Done,
+                                leadingIcon = Icons.Rounded.Lock,
+                                testTag = "settings_pin_input"
                             )
                             if (pinError != null) {
                                 Text(pinError!!, color = colors.error, style = MaterialTheme.typography.labelMedium)

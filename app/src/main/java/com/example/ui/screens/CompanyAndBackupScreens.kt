@@ -60,9 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -128,6 +131,19 @@ fun CompanyInfoScreen(
         mutableStateOf(AvailableCurrencies.find { it.code == settings.currencyCode } ?: AvailableCurrencies.first())
     }
 
+    val listState = rememberLazyListState()
+    val officeFocus = remember { FocusRequester() }
+    val ownerFocus = remember { FocusRequester() }
+    val phoneFocus = remember { FocusRequester() }
+    val emailFocus = remember { FocusRequester() }
+    val addressFocus = remember { FocusRequester() }
+    val crFocus = remember { FocusRequester() }
+    val vatFocus = remember { FocusRequester() }
+    val taxRateFocus = remember { FocusRequester() }
+    val footerFocus = remember { FocusRequester() }
+    val leadPhoneFocus = remember { FocusRequester() }
+    val leadGroupFocus = remember { FocusRequester() }
+
     val logoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -135,6 +151,7 @@ fun CompanyInfoScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -226,6 +243,9 @@ fun CompanyInfoScreen(
                         label = "اسم المكتب / الشركة",
                         required = true,
                         leadingIcon = Icons.Rounded.Business,
+                        imeAction = ImeAction.Next,
+                        focusRequester = officeFocus,
+                        nextFocusRequester = ownerFocus,
                         testTag = "company_office_name_input"
                     )
 
@@ -233,7 +253,11 @@ fun CompanyInfoScreen(
                         value = ownerName,
                         onValueChange = { ownerName = it },
                         label = "اسم المالك / المدير المسؤول",
-                        leadingIcon = Icons.Rounded.Person
+                        leadingIcon = Icons.Rounded.Person,
+                        imeAction = ImeAction.Next,
+                        focusRequester = ownerFocus,
+                        nextFocusRequester = phoneFocus,
+                        testTag = "company_owner_name_input"
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -244,6 +268,9 @@ fun CompanyInfoScreen(
                             placeholder = "05XXXXXXXX",
                             keyboardType = KeyboardType.Phone,
                             leadingIcon = Icons.Rounded.Phone,
+                            imeAction = ImeAction.Next,
+                            focusRequester = phoneFocus,
+                            nextFocusRequester = emailFocus,
                             modifier = Modifier.weight(1f)
                         )
                         EmeraldTextField(
@@ -253,6 +280,9 @@ fun CompanyInfoScreen(
                             placeholder = "info@company.com",
                             keyboardType = KeyboardType.Email,
                             leadingIcon = Icons.Rounded.Email,
+                            imeAction = ImeAction.Next,
+                            focusRequester = emailFocus,
+                            nextFocusRequester = addressFocus,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -262,7 +292,10 @@ fun CompanyInfoScreen(
                         onValueChange = { address = it },
                         label = "عنوان المكتب / المدينة",
                         placeholder = "الرياض - طريق الملك فهد",
-                        leadingIcon = Icons.Rounded.LocationOn
+                        leadingIcon = Icons.Rounded.LocationOn,
+                        imeAction = ImeAction.Next,
+                        focusRequester = addressFocus,
+                        nextFocusRequester = crFocus
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -294,6 +327,9 @@ fun CompanyInfoScreen(
                             placeholder = "1010XXXXXX",
                             keyboardType = KeyboardType.Number,
                             leadingIcon = Icons.Rounded.Numbers,
+                            imeAction = ImeAction.Next,
+                            focusRequester = crFocus,
+                            nextFocusRequester = vatFocus,
                             modifier = Modifier.weight(1f)
                         )
                         EmeraldTextField(
@@ -303,6 +339,9 @@ fun CompanyInfoScreen(
                             placeholder = "300XXXXXXX00003",
                             keyboardType = KeyboardType.Number,
                             leadingIcon = Icons.Rounded.Receipt,
+                            imeAction = ImeAction.Next,
+                            focusRequester = vatFocus,
+                            nextFocusRequester = taxRateFocus,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -312,14 +351,20 @@ fun CompanyInfoScreen(
                         onValueChange = { taxRateText = it },
                         label = "نسبة ضريبة القيمة المضافة (%)",
                         keyboardType = KeyboardType.Decimal,
-                        leadingIcon = Icons.Rounded.Percent
+                        leadingIcon = Icons.Rounded.Percent,
+                        imeAction = ImeAction.Next,
+                        focusRequester = taxRateFocus,
+                        nextFocusRequester = footerFocus
                     )
 
                     EmeraldTextField(
                         value = footerNote,
                         onValueChange = { footerNote = it },
                         label = "ملاحظة تذييل السندات والمطبوعات",
-                        leadingIcon = Icons.Rounded.Description
+                        leadingIcon = Icons.Rounded.Description,
+                        imeAction = ImeAction.Done,
+                        focusRequester = footerFocus,
+                        testTag = "company_footer_note_input"
                     )
 
                     Spacer(modifier = Modifier.height(4.dp))
@@ -382,6 +427,9 @@ fun CompanyInfoScreen(
                         placeholder = "05XXXXXXXX أو 9665XXXXXXXX",
                         keyboardType = KeyboardType.Phone,
                         leadingIcon = Icons.Rounded.PhoneForwarded,
+                        imeAction = ImeAction.Next,
+                        focusRequester = leadPhoneFocus,
+                        nextFocusRequester = leadGroupFocus,
                         testTag = "company_lead_recipient_phone"
                     )
 
@@ -392,6 +440,8 @@ fun CompanyInfoScreen(
                         placeholder = "https://chat.whatsapp.com/...",
                         keyboardType = KeyboardType.Uri,
                         leadingIcon = Icons.Rounded.Group,
+                        imeAction = ImeAction.Done,
+                        focusRequester = leadGroupFocus,
                         testTag = "company_lead_group_link"
                     )
 

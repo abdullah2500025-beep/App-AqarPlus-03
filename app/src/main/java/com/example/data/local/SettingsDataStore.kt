@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -133,7 +134,15 @@ data class CompanySettings(
     val reportShowContractsSection: Boolean = true,
     val appFontKey: String = "CAIRO",
     val customFontPath: String = "",
-    val customFontName: String = ""
+    val customFontName: String = "",
+    val notificationsEnabled: Boolean = true,
+    val notifyRentDue: Boolean = true,
+    val notifyContractExpiry: Boolean = true,
+    val notifyTasks: Boolean = true,
+    val notifyMaintenance: Boolean = true,
+    val rentReminderDaysBefore: Int = 3,
+    val contractReminderDaysBefore: Int = 30,
+    val reminderHourOfDay: Int = 9
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -176,6 +185,14 @@ class SettingsDataStore(private val context: Context) {
         val APP_FONT_KEY = stringPreferencesKey("app_font_key")
         val CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         val CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_name")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val NOTIFY_RENT_DUE = booleanPreferencesKey("notify_rent_due")
+        val NOTIFY_CONTRACT_EXPIRY = booleanPreferencesKey("notify_contract_expiry")
+        val NOTIFY_TASKS = booleanPreferencesKey("notify_tasks")
+        val NOTIFY_MAINTENANCE = booleanPreferencesKey("notify_maintenance")
+        val RENT_REMINDER_DAYS_BEFORE = intPreferencesKey("rent_reminder_days_before")
+        val CONTRACT_REMINDER_DAYS_BEFORE = intPreferencesKey("contract_reminder_days_before")
+        val REMINDER_HOUR_OF_DAY = intPreferencesKey("reminder_hour_of_day")
     }
 
     val settingsFlow: Flow<CompanySettings> = context.settingsDataStore.data.map { prefs ->
@@ -219,7 +236,15 @@ class SettingsDataStore(private val context: Context) {
             reportShowContractsSection = prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] ?: true,
             appFontKey = prefs[Keys.APP_FONT_KEY] ?: "CAIRO",
             customFontPath = prefs[Keys.CUSTOM_FONT_PATH] ?: "",
-            customFontName = prefs[Keys.CUSTOM_FONT_NAME] ?: ""
+            customFontName = prefs[Keys.CUSTOM_FONT_NAME] ?: "",
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            notifyRentDue = prefs[Keys.NOTIFY_RENT_DUE] ?: true,
+            notifyContractExpiry = prefs[Keys.NOTIFY_CONTRACT_EXPIRY] ?: true,
+            notifyTasks = prefs[Keys.NOTIFY_TASKS] ?: true,
+            notifyMaintenance = prefs[Keys.NOTIFY_MAINTENANCE] ?: true,
+            rentReminderDaysBefore = (prefs[Keys.RENT_REMINDER_DAYS_BEFORE] ?: 3).coerceIn(0, 14),
+            contractReminderDaysBefore = (prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] ?: 30).coerceIn(1, 90),
+            reminderHourOfDay = (prefs[Keys.REMINDER_HOUR_OF_DAY] ?: 9).coerceIn(0, 23)
         )
     }
 
@@ -351,6 +376,36 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = settings.reportShowContractsSection
             prefs[Keys.APP_FONT_KEY] = settings.appFontKey
             if (settings.customFontName.isNotBlank()) prefs[Keys.CUSTOM_FONT_NAME] = settings.customFontName
+            prefs[Keys.NOTIFICATIONS_ENABLED] = settings.notificationsEnabled
+            prefs[Keys.NOTIFY_RENT_DUE] = settings.notifyRentDue
+            prefs[Keys.NOTIFY_CONTRACT_EXPIRY] = settings.notifyContractExpiry
+            prefs[Keys.NOTIFY_TASKS] = settings.notifyTasks
+            prefs[Keys.NOTIFY_MAINTENANCE] = settings.notifyMaintenance
+            prefs[Keys.RENT_REMINDER_DAYS_BEFORE] = settings.rentReminderDaysBefore
+            prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] = settings.contractReminderDaysBefore
+            prefs[Keys.REMINDER_HOUR_OF_DAY] = settings.reminderHourOfDay
+        }
+    }
+
+    suspend fun updateNotificationPreferences(
+        notificationsEnabled: Boolean,
+        notifyRentDue: Boolean,
+        notifyContractExpiry: Boolean,
+        notifyTasks: Boolean,
+        notifyMaintenance: Boolean,
+        rentReminderDaysBefore: Int,
+        contractReminderDaysBefore: Int,
+        reminderHourOfDay: Int
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATIONS_ENABLED] = notificationsEnabled
+            prefs[Keys.NOTIFY_RENT_DUE] = notifyRentDue
+            prefs[Keys.NOTIFY_CONTRACT_EXPIRY] = notifyContractExpiry
+            prefs[Keys.NOTIFY_TASKS] = notifyTasks
+            prefs[Keys.NOTIFY_MAINTENANCE] = notifyMaintenance
+            prefs[Keys.RENT_REMINDER_DAYS_BEFORE] = rentReminderDaysBefore.coerceIn(0, 14)
+            prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] = contractReminderDaysBefore.coerceIn(1, 90)
+            prefs[Keys.REMINDER_HOUR_OF_DAY] = reminderHourOfDay.coerceIn(0, 23)
         }
     }
 

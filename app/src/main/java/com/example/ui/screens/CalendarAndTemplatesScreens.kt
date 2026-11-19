@@ -78,6 +78,7 @@ import com.example.data.local.PaymentStatus
 import com.example.data.local.TaskCategory
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TemplateCategory
+import com.example.domain.payments.PaymentScheduleEngine
 import com.example.data.local.TenantEntity
 import com.example.ui.MainUiState
 import androidx.compose.ui.focus.FocusRequester
@@ -137,15 +138,21 @@ fun CalendarTasksScreen(
         val now = System.currentTimeMillis()
         val ninetyDays = 90L * 86_400_000L
 
-        uiState.payments.filter { it.statusEnum != PaymentStatus.PAID }.forEach { pay ->
+        uiState.payments.filter { !it.isCancelled && !it.isPaidInFull && it.effectiveRemainingAmount > 0.0 }.forEach { pay ->
+            val isOverdue = PaymentScheduleEngine.isPaymentOverdue(pay, now)
             list.add(
                 AutoCalendarEvent(
                     id = "pay_${pay.id}",
                     title = "تحصيل: ${pay.tenantNameSnapshot}",
-                    subtitle = "${Formatters.formatAmount(pay.amount, currency)} • ${pay.categoryEnum.arabicLabel}",
+                    subtitle = "${Formatters.formatAmount(pay.effectiveRemainingAmount, currency)} • ${pay.categoryEnum.arabicLabel}",
                     dateMillis = pay.dueDateMillis,
                     badge = pay.statusEnum.arabicLabel,
-                    badgeColor = if (pay.statusEnum == PaymentStatus.OVERDUE) Color(0xFFDC2626) else Color(0xFFD97706)
+                    badgeColor = when {
+                        isOverdue -> Color(0xFFDC2626)
+                        pay.statusEnum == PaymentStatus.PARTIALLY_PAID -> Color(0xFF0E7490)
+                        pay.statusEnum == PaymentStatus.DUE -> Color(0xFFD97706)
+                        else -> Color(0xFF475569)
+                    }
                 )
             )
         }
@@ -167,7 +174,7 @@ fun CalendarTasksScreen(
 
     val taskDayKeys = remember(uiState.tasks) { uiState.tasks.map { dayKeyOf(it.dueDateMillis) }.toSet() }
     val paymentDayKeys = remember(uiState.payments) {
-        uiState.payments.filter { it.statusEnum != PaymentStatus.PAID }.map { dayKeyOf(it.dueDateMillis) }.toSet()
+        uiState.payments.filter { !it.isCancelled && !it.isPaidInFull && it.effectiveRemainingAmount > 0.0 }.map { dayKeyOf(it.dueDateMillis) }.toSet()
     }
     val leaseDayKeys = remember(uiState.tenants) {
         uiState.tenants.filter { it.isActive }.map { dayKeyOf(it.leaseEndMillis) }.toSet()
@@ -707,6 +714,38 @@ fun TaskFormSheet(
 
             Surface(
                 shape = RoundedCornerShape(14.dp),
+                color = colors.successBg,
+                border = BorderStroke(1.dp, colors.successBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        tint = colors.successText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            "تذكير محلي تلقائي على الجهاز",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.successText
+                        )
+                        Text(
+                            "سيتم جدولة إشعار محلي للمهمة بتاريخ ${Formatters.formatDate(dueDateMillis)} ويعمل حتى عند إغلاق التطبيق",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
                 color = if (syncWithGoogleCalendar) colors.primary.copy(alpha = 0.08f) else colors.canvasBg,
                 border = BorderStroke(
                     1.dp,
@@ -724,7 +763,7 @@ fun TaskFormSheet(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(
-                            Icons.Rounded.NotificationsActive,
+                            Icons.Rounded.EventAvailable,
                             contentDescription = null,
                             tint = colors.primary,
                             modifier = Modifier.size(22.dp)
@@ -737,7 +776,7 @@ fun TaskFormSheet(
                                 color = colors.textPrimary
                             )
                             Text(
-                                "فتح تقويم Google تلقائياً لتفعيل إشعار وتذكير على الهاتف",
+                                "فتح تقويم Google تلقائياً لتفعيل إشعار وتذكير إضافي",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textMuted
                             )

@@ -37,9 +37,12 @@ import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.Shield
@@ -67,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -80,6 +84,8 @@ import com.example.data.local.AvailableCurrencies
 import com.example.data.local.CompanySettings
 import com.example.data.local.DateFormatOption
 import com.example.data.local.NumberFormatOption
+import com.example.notifications.NotificationPermissionHelper
+import com.example.notifications.NotificationPermissionState
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.theme.AppColors
@@ -108,9 +114,24 @@ fun SettingsScreen(
     onUpdatePinSecurity: (Boolean, String) -> Unit,
     onLockNow: () -> Unit,
     onLoadDemoData: () -> Unit,
-    onClearAllData: () -> Unit
+    onClearAllData: () -> Unit,
+    onUpdateNotificationPrefs: (
+        notificationsEnabled: Boolean,
+        notifyRentDue: Boolean,
+        notifyContractExpiry: Boolean,
+        notifyTasks: Boolean,
+        notifyMaintenance: Boolean,
+        rentReminderDaysBefore: Int,
+        contractReminderDaysBefore: Int,
+        reminderHourOfDay: Int
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onRequestNotificationPermission: () -> Unit = {},
+    onOpenSystemNotificationSettings: () -> Unit = {},
+    onTestNotification: () -> Unit = {},
+    onSyncNotificationsNow: () -> Unit = {}
 ) {
     val colors = AppColors.current
+    val context = LocalContext.current
     val themeController = LocalThemeController.current
     val themeState = themeController.state
 
@@ -149,6 +170,39 @@ fun SettingsScreen(
     var pinCode by remember(settings.pinCode) { mutableStateOf(settings.pinCode) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+
+    var notificationsEnabled by remember(settings.notificationsEnabled) { mutableStateOf(settings.notificationsEnabled) }
+    var notifyRentDue by remember(settings.notifyRentDue) { mutableStateOf(settings.notifyRentDue) }
+    var notifyContractExpiry by remember(settings.notifyContractExpiry) { mutableStateOf(settings.notifyContractExpiry) }
+    var notifyTasks by remember(settings.notifyTasks) { mutableStateOf(settings.notifyTasks) }
+    var notifyMaintenance by remember(settings.notifyMaintenance) { mutableStateOf(settings.notifyMaintenance) }
+    var rentLeadDays by remember(settings.rentReminderDaysBefore) { mutableStateOf(settings.rentReminderDaysBefore) }
+    var contractLeadDays by remember(settings.contractReminderDaysBefore) { mutableStateOf(settings.contractReminderDaysBefore) }
+    var reminderHour by remember(settings.reminderHourOfDay) { mutableStateOf(settings.reminderHourOfDay) }
+
+    val notifPermissionState = NotificationPermissionHelper.resolvePermissionState(context)
+
+    fun persistNotifPrefs(
+        enabled: Boolean = notificationsEnabled,
+        rent: Boolean = notifyRentDue,
+        contracts: Boolean = notifyContractExpiry,
+        tasks: Boolean = notifyTasks,
+        maint: Boolean = notifyMaintenance,
+        rentDays: Int = rentLeadDays,
+        contractDays: Int = contractLeadDays,
+        hour: Int = reminderHour
+    ) {
+        onUpdateNotificationPrefs(
+            enabled,
+            rent,
+            contracts,
+            tasks,
+            maint,
+            rentDays,
+            contractDays,
+            hour
+        )
+    }
 
     val listState = rememberLazyListState()
 
@@ -551,6 +605,287 @@ fun SettingsScreen(
             }
         }
 
+        // 2C. Local Notifications & Background Reminders
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_notifications_card")
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.primary.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (notificationsEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("الإشعارات والتنبيهات المحلية", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                                Text("تعمل تلقائياً على الهاتف حتى عند إغلاق التطبيق", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            }
+                        }
+                        Switch(
+                            checked = notificationsEnabled,
+                            onCheckedChange = { enabled ->
+                                notificationsEnabled = enabled
+                                persistNotifPrefs(enabled = enabled)
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary),
+                            modifier = Modifier.testTag("settings_notifications_master_switch")
+                        )
+                    }
+
+                    // System Permission Status Card
+                    when (notifPermissionState) {
+                        NotificationPermissionState.RUNTIME_PERMISSION_REQUIRED -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.errorContainer.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "يتطلب Android 13+ السماح بصلاحية الإشعارات لإظهار تنبيهات الاستحقاقات والمهام.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.error
+                                    )
+                                    Button(
+                                        onClick = onRequestNotificationPermission,
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("settings_request_notification_permission_button")
+                                    ) {
+                                        Text("السماح بصلاحية الإشعارات", color = colors.onPrimary)
+                                    }
+                                }
+                            }
+                        }
+                        NotificationPermissionState.SYSTEM_DISABLED -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.amberBackground,
+                                border = BorderStroke(1.dp, colors.amberBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "الإشعارات معطلة من إعدادات نظام أندرويد لهذا التطبيق.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.amberText
+                                    )
+                                    OutlinedButton(
+                                        onClick = onOpenSystemNotificationSettings,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, colors.primary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("settings_open_system_notification_settings_button")
+                                    ) {
+                                        Text("فتح إعدادات الإشعارات في النظام", color = colors.primary)
+                                    }
+                                }
+                            }
+                        }
+                        NotificationPermissionState.GRANTED -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.successBg,
+                                border = BorderStroke(1.dp, colors.successBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        "صلاحية النظام مفعّلة • الجدولة التلقائية تعمل بعد إعادة التشغيل",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.successText
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = notificationsEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            NotificationToggleRow(
+                                title = "إشعارات الإيجارات والاستحقاقات والدفعات",
+                                subtitle = "تنبيه قبل الاستحقاق، يوم السداد، والمتأخرات",
+                                checked = notifyRentDue,
+                                testTag = "settings_notify_rent_switch",
+                                onCheckedChange = {
+                                    notifyRentDue = it
+                                    persistNotifPrefs(rent = it)
+                                }
+                            )
+                            NotificationToggleRow(
+                                title = "إشعارات انتهاء وتجديد العقود",
+                                subtitle = "تنبيهات متعددة قبل نهاية العقد وعند الانتهاء",
+                                checked = notifyContractExpiry,
+                                testTag = "settings_notify_contracts_switch",
+                                onCheckedChange = {
+                                    notifyContractExpiry = it
+                                    persistNotifPrefs(contracts = it)
+                                }
+                            )
+                            NotificationToggleRow(
+                                title = "إشعارات المهام والمواعيد العقارية",
+                                subtitle = "تذكير في موعد المهمة وتنبيه المهام المتأخرة",
+                                checked = notifyTasks,
+                                testTag = "settings_notify_tasks_switch",
+                                onCheckedChange = {
+                                    notifyTasks = it
+                                    persistNotifPrefs(tasks = it)
+                                }
+                            )
+                            NotificationToggleRow(
+                                title = "إشعارات الصيانة والمصروفات المستحقة",
+                                subtitle = "متابعة طلبات الصيانة المعلقة والوحدات قيد الصيانة",
+                                checked = notifyMaintenance,
+                                testTag = "settings_notify_maintenance_switch",
+                                onCheckedChange = {
+                                    notifyMaintenance = it
+                                    persistNotifPrefs(maint = it)
+                                }
+                            )
+
+                            Text("التذكير المسبق للدفعات والإيجارات", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(1, 3, 7).forEach { days ->
+                                    FilterChip(
+                                        selected = rentLeadDays == days,
+                                        onClick = {
+                                            rentLeadDays = days
+                                            persistNotifPrefs(rentDays = days)
+                                        },
+                                        label = { Text(if (days == 1) "قبل يوم واحد" else "قبل $days أيام") },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.primary,
+                                            selectedLabelColor = colors.onPrimary,
+                                            labelColor = colors.textPrimary
+                                        ),
+                                        modifier = Modifier.testTag("settings_rent_lead_$days")
+                                    )
+                                }
+                            }
+
+                            Text("التذكير المسبق لانتهاء العقود", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(7, 15, 30).forEach { days ->
+                                    FilterChip(
+                                        selected = contractLeadDays == days,
+                                        onClick = {
+                                            contractLeadDays = days
+                                            persistNotifPrefs(contractDays = days)
+                                        },
+                                        label = { Text("قبل $days يوماً") },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.primary,
+                                            selectedLabelColor = colors.onPrimary,
+                                            labelColor = colors.textPrimary
+                                        ),
+                                        modifier = Modifier.testTag("settings_contract_lead_$days")
+                                    )
+                                }
+                            }
+
+                            Text("وقت إرسال التذكيرات اليومية", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    8 to "8 صباحاً",
+                                    9 to "9 صباحاً",
+                                    12 to "12 ظهراً",
+                                    17 to "5 مساءً"
+                                ).forEach { (hourVal, hourLabel) ->
+                                    FilterChip(
+                                        selected = reminderHour == hourVal,
+                                        onClick = {
+                                            reminderHour = hourVal
+                                            persistNotifPrefs(hour = hourVal)
+                                        },
+                                        label = { Text(hourLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.primary,
+                                            selectedLabelColor = colors.onPrimary,
+                                            labelColor = colors.textPrimary
+                                        ),
+                                        modifier = Modifier.testTag("settings_reminder_hour_$hourVal")
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = onTestNotification,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("test_notification_button")
+                                ) {
+                                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("إشعار تجريبي", color = colors.onPrimary)
+                                }
+                                OutlinedButton(
+                                    onClick = onSyncNotificationsNow,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, colors.primary),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("sync_notifications_now_button")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("فحص وجدولة", color = colors.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Local Security & PIN Lock
         item {
             Surface(
@@ -769,6 +1104,42 @@ private fun ThemePresetCard(
                 color = activeColors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = AppColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.canvasBg,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary),
+                modifier = Modifier.testTag(testTag)
             )
         }
     }

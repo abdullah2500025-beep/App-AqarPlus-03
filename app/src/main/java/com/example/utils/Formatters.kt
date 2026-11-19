@@ -28,6 +28,12 @@ object Formatters {
         currentLanguageCode = languageCode
     }
 
+    fun isRtl(): Boolean = currentLanguageCode != "en"
+
+    fun languageCode(): String = currentLanguageCode
+
+    fun numberFormatMode(): NumberFormatOption = currentNumberOption
+
     private fun buildNumberFormat(): DecimalFormat {
         val symbols = if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
             DecimalFormatSymbols(Locale("ar", "EG")).apply {
@@ -42,11 +48,13 @@ object Formatters {
     }
 
     fun formatAmount(amount: Double, currencySymbol: String): String {
-        return "${formatNumber(amount)} $currencySymbol"
+        val cleanCurrency = currencySymbol.trim()
+        return if (cleanCurrency.isEmpty()) formatNumber(amount) else "${formatNumber(amount)} $cleanCurrency"
     }
 
     fun formatNumber(amount: Double): String {
-        return buildNumberFormat().format(amount)
+        val safeAmount = if (amount.isFinite()) amount else 0.0
+        return buildNumberFormat().format(safeAmount)
     }
 
     fun formatCount(count: Int): String {
@@ -55,6 +63,14 @@ object Formatters {
             toEasternDigits(raw)
         } else {
             raw
+        }
+    }
+
+    fun formatDisplayDigits(input: String): String {
+        return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
+            toEasternDigits(input)
+        } else {
+            toLatinDigits(input)
         }
     }
 
@@ -72,14 +88,63 @@ object Formatters {
         }
     }
 
+    fun formatDateTime(millis: Long): String {
+        val locale = Locale(if (currentLanguageCode == "en") "en" else "ar")
+        val timeFormatted = SimpleDateFormat("hh:mm a", locale).format(Date(millis))
+        val timeDisplay = if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
+            toEasternDigits(timeFormatted)
+        } else {
+            timeFormatted
+        }
+        return "${formatDate(millis)} • $timeDisplay"
+    }
+
     fun formatMonthYear(millis: Long): String {
         val locale = Locale(if (currentLanguageCode == "en") "en" else "ar")
-        return SimpleDateFormat("MMMM yyyy", locale).format(Date(millis))
+        val formatted = SimpleDateFormat("MMMM yyyy", locale).format(Date(millis))
+        return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
+            toEasternDigits(formatted)
+        } else {
+            formatted
+        }
+    }
+
+    fun formatFileTimestamp(millis: Long = System.currentTimeMillis()): String {
+        return SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(millis))
+    }
+
+    fun sanitizeFileName(raw: String, fallback: String = "AqarPlus_File"): String {
+        val latinized = toLatinDigits(raw.trim())
+        val cleaned = buildString(latinized.length) {
+            for (ch in latinized) {
+                when {
+                    ch.code < 0x20 || ch in charArrayOf('/', '\\', ':', '*', '?', '"', '<', '>', '|') -> append('_')
+                    ch.isWhitespace() -> append('_')
+                    else -> append(ch)
+                }
+            }
+        }
+            .replace(Regex("_+"), "_")
+            .trim('_', '.', ' ')
+            .take(64)
+        return cleaned.ifBlank { fallback }
     }
 
     fun daysRemaining(endMillis: Long): Long {
         val diff = endMillis - System.currentTimeMillis()
         return diff / 86_400_000L
+    }
+
+    fun toLatinDigits(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            when (ch) {
+                in '\u0660'..'\u0669' -> sb.append(('0'.code + (ch - '\u0660')).toChar())
+                in '\u06F0'..'\u06F9' -> sb.append(('0'.code + (ch - '\u06F0')).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     private fun toEasternDigits(input: String): String {

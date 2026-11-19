@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.MainUiState
+import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AppColors
 import com.example.utils.Formatters
@@ -79,11 +80,18 @@ fun MoreScreen(
     val metrics = uiState.metrics
     val currentUser = uiState.userAccounts.find { it.isCurrent } ?: uiState.userAccounts.firstOrNull()
 
+    val bottomClearance = LocalBottomBarClearance.current
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 16.dp,
+            end = 16.dp,
+            bottom = 16.dp + bottomClearance
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Office Identity Summary Banner
@@ -211,11 +219,17 @@ fun MoreScreen(
         }
 
         item {
+            val actionableLeadsCount = uiState.marketingLeads.count { it.statusEnum.isActionable }
+            val marketingBadge = when {
+                actionableLeadsCount > 0 -> "$actionableLeadsCount مهتم"
+                uiState.marketingOffers.isNotEmpty() -> "${uiState.marketingOffers.size} عرض"
+                else -> null
+            }
             MoreMenuItemCard(
                 icon = Icons.Rounded.Campaign,
                 title = "التسويق العقاري والمهتمين",
-                subtitle = "عروض الوحدات المتاحة وإرسال بيانات المهتمين عبر واتساب",
-                badgeText = if (uiState.marketingOffers.isNotEmpty()) "${uiState.marketingOffers.size} عرض" else null,
+                subtitle = "قائمة المهتمين، اعتمادهم كمستأجرين، وعروض الوحدات المتاحة",
+                badgeText = marketingBadge,
                 accentTint = colors.primary,
                 testTag = "more_marketing",
                 onClick = onOpenMarketing

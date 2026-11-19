@@ -26,16 +26,19 @@ import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,15 +49,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.local.PaymentCycle
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentMethod
 import com.example.data.local.PaymentStatus
+import com.example.data.local.PropertyCardColor
 import com.example.data.local.TenantEntity
+import com.example.domain.payments.MoneyMath
+import com.example.domain.payments.PaymentScheduleEngine
+import com.example.domain.payments.RentInputMode
+import com.example.domain.payments.SaudiCalendar
 import com.example.ui.MainUiState
+import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PaymentStatusPill
+import com.example.ui.components.PropertyAvatar
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.resolvePropertyCardColors
 import com.example.utils.Formatters
 import java.util.Calendar
 
@@ -69,7 +83,8 @@ fun ContractsArchiveScreen(
     uiState: MainUiState,
     onRenewContract: (TenantEntity, Long, Double) -> Unit,
     onTerminateContract: (TenantEntity, Boolean) -> Unit,
-    onOpenTenantDetail: (TenantEntity) -> Unit = {}
+    onOpenTenantDetail: (TenantEntity) -> Unit = {},
+    onRenewContractExtended: ((TenantEntity, Long, Double, Long?, PaymentCycle?, RentInputMode) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val currency = uiState.settings.currencySymbol
@@ -143,18 +158,25 @@ fun ContractsArchiveScreen(
             }
         } else {
             items(displayed, key = { it.id }) { tenant ->
-                val propName = tenant.propertyId?.let { propMap[it]?.name } ?: "غير محدد"
-                val unitNum = tenant.unitId?.let { unitMap[it]?.unitNumber } ?: "-"
+                val linkedUnit = tenant.unitId?.let { unitMap[it] }
+                val linkedProperty = (tenant.propertyId ?: linkedUnit?.propertyId)?.let { propMap[it] }
+                val propName = linkedProperty?.name ?: "غير محدد"
+                val unitNum = linkedUnit?.unitNumber ?: "-"
                 val daysLeft = Formatters.daysRemaining(tenant.leaseEndMillis)
+                val cardColors = resolvePropertyCardColors(
+                    colorEnum = linkedProperty?.cardColorEnum ?: PropertyCardColor.DEFAULT,
+                    palette = colors
+                )
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
+                    color = cardColors.container,
+                    border = BorderStroke(1.dp, cardColors.border),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .clickable { onOpenTenantDetail(tenant) }
+                        .testTag("archive_contract_card_${tenant.id}")
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -162,10 +184,26 @@ fun ContractsArchiveScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.Top
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tenant.fullName, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                                Text("$propName • وحدة $unitNum", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (linkedProperty != null) {
+                                    PropertyAvatar(
+                                        imagePath = linkedProperty.imagePath,
+                                        accentColor = cardColors.accent,
+                                        contentDescription = linkedProperty.name,
+                                        size = 38.dp,
+                                        cornerRadius = 10.dp
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(tenant.fullName, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                                    Text("$propName • وحدة $unitNum", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                                }
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             when (selectedTab) {
                                 ContractArchiveTab.ACTIVE -> StatusPill("ساري ($daysLeft يوم)", colors.successBg, colors.successText, colors.successBorder)
                                 ContractArchiveTab.EXPIRING_SOON -> StatusPill("ينتهي خلال $daysLeft يوم", colors.amberBackground, colors.amberText, colors.amberBorder)
@@ -178,14 +216,14 @@ fun ContractsArchiveScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                "الفترة: ${Formatters.formatDate(tenant.leaseStartMillis)} ← ${Formatters.formatDate(tenant.leaseEndMillis)}",
+                                "الفترة (عقد v${tenant.contractVersion}): ${Formatters.formatDate(tenant.leaseStartMillis)} ← ${Formatters.formatDate(tenant.leaseEndMillis)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
                             )
                             Text(
                                 Formatters.formatAmount(tenant.rentAmount, currency),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = colors.primary
+                                color = cardColors.accent
                             )
                         }
 
@@ -204,16 +242,27 @@ fun ContractsArchiveScreen(
                             }
                         }
 
-                        HorizontalDivider(color = colors.border)
+                        HorizontalDivider(color = cardColors.border)
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = {
-                                    val newEnd = Calendar.getInstance().apply {
-                                        timeInMillis = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
-                                        add(Calendar.YEAR, 1)
-                                    }.timeInMillis
-                                    onRenewContract(tenant, newEnd, tenant.rentAmount)
+                                    val newEnd = SaudiCalendar.addMonthsPreservingAnchor(
+                                        maxOf(tenant.leaseEndMillis, System.currentTimeMillis()),
+                                        12
+                                    )
+                                    if (onRenewContractExtended != null) {
+                                        onRenewContractExtended(
+                                            tenant,
+                                            newEnd,
+                                            tenant.rentAmount,
+                                            null,
+                                            tenant.cycleEnum,
+                                            RentInputMode.PER_INSTALLMENT
+                                        )
+                                    } else {
+                                        onRenewContract(tenant, newEnd, tenant.rentAmount)
+                                    }
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, colors.primary),
@@ -247,26 +296,33 @@ fun ContractsArchiveScreen(
 fun ExpectedCollectionsScreen(
     uiState: MainUiState,
     onMarkPaid: (PaymentEntity) -> Unit,
-    onAddPaymentClick: () -> Unit
+    onAddPaymentClick: () -> Unit,
+    onRecordCollection: ((Long, Double, PaymentMethod, Long, String) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val currency = uiState.settings.currencySymbol
     val metrics = uiState.metrics
+    val now = System.currentTimeMillis()
+    var collectingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
 
     val pendingAndOverdue = remember(uiState.payments) {
         uiState.payments
-            .filter { it.statusEnum != PaymentStatus.PAID }
+            .filter { !it.isCancelled && !it.isPaidInFull && it.effectiveRemainingAmount > 0.0 }
             .sortedBy { it.dueDateMillis }
     }
 
-    val activeMonthlyProjection = remember(uiState.tenants) {
+    val activeMonthlyProjection = remember(uiState.tenants, uiState.payments) {
         uiState.tenants.filter { it.isActive }.sumOf { tenant ->
-            when (tenant.cycleEnum.monthsInterval) {
-                1 -> tenant.rentAmount
-                3 -> tenant.rentAmount / 3.0
-                6 -> tenant.rentAmount / 6.0
-                12 -> tenant.rentAmount / 12.0
-                else -> tenant.rentAmount / 12.0
+            when (tenant.cycleEnum) {
+                PaymentCycle.MONTHLY -> tenant.rentAmount
+                PaymentCycle.QUARTERLY -> tenant.rentAmount / 3.0
+                PaymentCycle.SEMI_ANNUALLY -> tenant.rentAmount / 6.0
+                PaymentCycle.ANNUALLY -> tenant.rentAmount / 12.0
+                PaymentCycle.CUSTOM -> {
+                    val months = ((tenant.leaseEndMillis - tenant.leaseStartMillis) / (30.0 * SaudiCalendar.DAY_MILLIS)).coerceAtLeast(1.0)
+                    val total = if (tenant.totalContractRent > 0.0) tenant.totalContractRent else tenant.rentAmount
+                    total / months
+                }
             }
         }
     }
@@ -331,10 +387,14 @@ fun ExpectedCollectionsScreen(
             }
         } else {
             items(pendingAndOverdue, key = { it.id }) { payment ->
+                val isOverdue = PaymentScheduleEngine.isPaymentOverdue(payment, now)
+                val daysLate = if (isOverdue) SaudiCalendar.daysOverdue(payment.dueDateMillis, now) else 0
+                val paidFraction = if (payment.amount > 0.0) (payment.effectivePaidAmount / payment.amount).toFloat().coerceIn(0f, 1f) else 0f
+
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(1.dp, if (isOverdue) colors.error.copy(alpha = 0.35f) else colors.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -344,29 +404,63 @@ fun ExpectedCollectionsScreen(
                             verticalAlignment = Alignment.Top
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val badge = if (payment.installmentsTotal > 0 && payment.installmentNumber > 0) {
+                                    " • دفعة ${payment.installmentNumber}/${payment.installmentsTotal}"
+                                } else ""
                                 Text(payment.tenantNameSnapshot, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                                 Text(
-                                    "${payment.categoryEnum.arabicLabel} • استحقاق ${Formatters.formatDate(payment.dueDateMillis)}",
+                                    "${payment.categoryEnum.arabicLabel}$badge • استحقاق ${Formatters.formatDate(payment.dueDateMillis)}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textMuted
+                                    color = if (daysLate > 0) colors.error else colors.textMuted
                                 )
+                                if (daysLate > 0) {
+                                    Text("متأخر $daysLate يوم", style = MaterialTheme.typography.labelSmall, color = colors.error, fontWeight = FontWeight.Bold)
+                                }
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(Formatters.formatAmount(payment.amount, currency), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                                Text(Formatters.formatAmount(payment.effectiveRemainingAmount, currency), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 PaymentStatusPill(payment.status, payment.statusEnum.arabicLabel)
                             }
                         }
 
-                        Button(
-                            onClick = { onMarkPaid(payment) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("تأكيد التحصيل وإصدار السند", color = colors.onPrimary)
+                        if (payment.statusEnum == PaymentStatus.PARTIALLY_PAID) {
+                            LinearProgressIndicator(
+                                progress = { paidFraction },
+                                color = colors.primary,
+                                trackColor = colors.primary.copy(alpha = 0.15f),
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp))
+                            )
+                            Text(
+                                "محصل ${Formatters.formatAmount(payment.effectivePaidAmount, currency)} من أصل ${Formatters.formatAmount(payment.amount, currency)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.successText
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (onRecordCollection != null) {
+                                OutlinedButton(
+                                    onClick = { collectingPayment = payment },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, colors.primary),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Payments, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("تحصيل جزئي/كلي", color = colors.primary)
+                                }
+                            }
+                            Button(
+                                onClick = { onMarkPaid(payment) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("تحصيل المتبقي", color = colors.onPrimary)
+                            }
                         }
                     }
                 }
@@ -374,5 +468,47 @@ fun ExpectedCollectionsScreen(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    collectingPayment?.let { target ->
+        var amountTxt by remember(target.id) {
+            mutableStateOf(target.effectiveRemainingAmount.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() })
+        }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { collectingPayment = null },
+            containerColor = colors.surface,
+            title = { Text("تحصيل دفعة - ${target.tenantNameSnapshot}", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("المتبقي: ${Formatters.formatAmount(target.effectiveRemainingAmount, currency)}", color = colors.primary)
+                    EmeraldTextField(
+                        value = amountTxt,
+                        onValueChange = { amountTxt = it; err = null },
+                        label = "المبلغ المحصل",
+                        keyboardType = KeyboardType.Decimal
+                    )
+                    if (err != null) Text(err!!, color = colors.error, style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val amt = amountTxt.toDoubleOrNull()
+                    if (amt == null || amt <= 0.0) {
+                        err = "أدخل مبلغاً صحيحاً"
+                    } else if (MoneyMath.toHalalas(amt) > MoneyMath.toHalalas(target.effectiveRemainingAmount)) {
+                        err = "يتجاوز الرصيد المتبقي"
+                    } else {
+                        onRecordCollection?.invoke(target.id, amt, target.methodEnum, System.currentTimeMillis(), "")
+                        collectingPayment = null
+                    }
+                }) {
+                    Text("تسجيل", color = colors.primary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { collectingPayment = null }) { Text("إلغاء", color = colors.textMuted) }
+            }
+        )
     }
 }

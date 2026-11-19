@@ -1,12 +1,18 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -39,6 +45,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +55,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -57,17 +69,29 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.local.ExpenseCategory
+import com.example.data.local.ExpenseStatus
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
+import com.example.data.local.UnitStatus
+import com.example.domain.payments.PaymentScheduleEngine
+import com.example.domain.payments.SaudiCalendar
+import com.example.notifications.NotificationChannelHelper
+import com.example.notifications.NotificationIntentExtras
+import com.example.notifications.NotificationPermissionHelper
+import com.example.notifications.NotificationPlanner
+import com.example.ui.ExportedFileInfo
 import com.example.ui.MainViewModel
 import com.example.ui.components.BadgedTopBarIconButton
 import com.example.ui.components.DashboardAlertsDrawerSheet
 import com.example.ui.components.EmeraldBottomBar
 import com.example.ui.components.EmeraldTopBar
+import com.example.ui.components.ExportedFileActionSheet
+import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.NavRoutes
 import com.example.ui.components.NotificationsSheet
 import com.example.ui.components.QuickAddActionSheet
+import com.example.utils.ReportExporter
 import com.example.ui.screens.AboutSupportScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BackupScreen
@@ -100,17 +124,36 @@ import com.example.ui.theme.ThemeProvider
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var pendingNotificationRoute by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        NotificationChannelHelper.ensureChannels(this)
+        pendingNotificationRoute = intent?.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE)
         setContent {
-            EmeraldEstateRoot()
+            EmeraldEstateRoot(
+                pendingNotificationRoute = pendingNotificationRoute,
+                onConsumeNotificationRoute = { pendingNotificationRoute = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE)?.let { route ->
+            pendingNotificationRoute = route
         }
     }
 }
 
 @Composable
-fun EmeraldEstateRoot(viewModel: MainViewModel = viewModel()) {
+fun EmeraldEstateRoot(
+    viewModel: MainViewModel = viewModel(),
+    pendingNotificationRoute: String? = null,
+    onConsumeNotificationRoute: () -> Unit = {}
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val themePreset = AppThemePreset.fromKey(uiState.settings.themeKey)
     val themeMode = ThemeMode.fromKey(uiState.settings.themeMode)
@@ -126,16 +169,84 @@ fun EmeraldEstateRoot(viewModel: MainViewModel = viewModel()) {
         onDynamicColorChange = { enabled -> viewModel.updateUseDynamicColor(enabled) },
         onPresetChange = { preset -> viewModel.updateTheme(preset.name) }
     ) {
-        EmeraldEstateApp(viewModel = viewModel)
+        EmeraldEstateApp(
+            viewModel = viewModel,
+            pendingNotificationRoute = pendingNotificationRoute,
+            onConsumeNotificationRoute = onConsumeNotificationRoute
+        )
     }
 }
 
 @Composable
-private fun EmeraldEstateApp(viewModel: MainViewModel) {
+private fun EmeraldEstateApp(
+    viewModel: MainViewModel,
+    pendingNotificationRoute: String? = null,
+    onConsumeNotificationRoute: () -> Unit = {}
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val exportedFileSheet by viewModel.exportedFileSheet.collectAsStateWithLifecycle()
     val colors = AppColors.current
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onNotificationPermissionResult(granted)
+    }
+
+    fun requestNotificationPermissionOrOpenSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !NotificationPermissionHelper.hasPostNotificationPermission(context)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (!NotificationPermissionHelper.areSystemNotificationsEnabled(context)) {
+            context.startActivity(NotificationPermissionHelper.buildAppNotificationSettingsIntent(context))
+        } else {
+            viewModel.syncNotificationsNow(showFeedback = true)
+        }
+    }
+
+    var pendingSaveFile by remember { mutableStateOf<ExportedFileInfo?>(null) }
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ReportExporter.MIME_PDF)
+    ) { destUri ->
+        val info = pendingSaveFile
+        pendingSaveFile = null
+        if (destUri != null && info != null) {
+            viewModel.saveExportedFileToUri(info, destUri)
+        }
+    }
+    val saveXlsxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ReportExporter.MIME_XLSX)
+    ) { destUri ->
+        val info = pendingSaveFile
+        pendingSaveFile = null
+        if (destUri != null && info != null) {
+            viewModel.saveExportedFileToUri(info, destUri)
+        }
+    }
+
+    fun launchSaveAsPicker(info: ExportedFileInfo) {
+        pendingSaveFile = info
+        if (info.mimeType == ReportExporter.MIME_XLSX) {
+            saveXlsxLauncher.launch(info.file.name)
+        } else {
+            savePdfLauncher.launch(info.file.name)
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, uiState.isReady, uiState.isUnlocked) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && uiState.isReady && uiState.isUnlocked) {
+                viewModel.syncStatusesAndNotificationsOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
@@ -219,6 +330,17 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
         }
     }
 
+    LaunchedEffect(pendingNotificationRoute, uiState.isReady, uiState.isUnlocked) {
+        val target = pendingNotificationRoute
+        if (target != null && uiState.isReady && uiState.isUnlocked) {
+            when (target) {
+                NavRoutes.DASHBOARD, NavRoutes.PROPERTIES, NavRoutes.FINANCIALS, NavRoutes.MORE -> navigateTab(target)
+                else -> navigateSubScreen(target)
+            }
+            onConsumeNotificationRoute()
+        }
+    }
+
     val topBarTitle = when {
         currentRoute == NavRoutes.DASHBOARD -> uiState.settings.officeName.ifBlank { "Aqar Plus" }
         currentRoute == NavRoutes.PROPERTIES -> "العقارات والوحدات"
@@ -249,9 +371,29 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
         else -> null
     }
 
+    val todayStartForBadge = remember(uiState.payments, uiState.tasks) {
+        SaudiCalendar.startOfDay(System.currentTimeMillis())
+    }
+    val dueSoonPaymentsCount = uiState.payments.count {
+        !it.isCancelled &&
+            !it.isPaidInFull &&
+            it.effectiveRemainingAmount > 0.0 &&
+            !PaymentScheduleEngine.isPaymentOverdue(it) &&
+            SaudiCalendar.startOfDay(it.dueDateMillis) in todayStartForBadge..(todayStartForBadge + uiState.settings.rentReminderDaysBefore.coerceIn(1, 14) * SaudiCalendar.DAY_MILLIS)
+    }
+    val dueTasksCount = uiState.tasks.count {
+        !it.isCompleted && NotificationPlanner.startOfDay(it.dueDateMillis) <= todayStartForBadge + 7 * 86_400_000L
+    }
+    val pendingExpensesCount = uiState.expenses.count { it.statusEnum == ExpenseStatus.PENDING }
+    val maintenanceUnitsCount = uiState.units.count { it.statusEnum == UnitStatus.MAINTENANCE }
+
     val drawerBadgeCount = uiState.metrics.overduePaymentsCount + uiState.metrics.vacantUnits
     val notificationsBadgeCount = uiState.metrics.overduePaymentsCount +
+        dueSoonPaymentsCount +
         uiState.metrics.expiringSoonContractsCount +
+        dueTasksCount +
+        pendingExpensesCount +
+        maintenanceUnitsCount +
         uiState.metrics.vacantUnits
 
     ModalNavigationDrawer(
@@ -396,11 +538,13 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                 }
             }
         ) { innerPadding ->
+            val topPadding = innerPadding.calculateTopPadding()
+            val bottomClearance = if (isPrimaryTab) innerPadding.calculateBottomPadding() else 0.dp
             val contentInsetsModifier = if (isPrimaryTab) {
                 Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
+                    .padding(top = topPadding)
+                    .consumeWindowInsets(PaddingValues(top = topPadding))
                     .imePadding()
             } else {
                 Modifier
@@ -409,17 +553,18 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                     .navigationBarsPadding()
                     .imePadding()
             }
-            Box(
-                modifier = contentInsetsModifier,
-                contentAlignment = Alignment.TopCenter
-            ) {
-                NavHost(
-                    navController = navController,
-                    startDestination = NavRoutes.DASHBOARD,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 840.dp)
+            CompositionLocalProvider(LocalBottomBarClearance provides bottomClearance) {
+                Box(
+                    modifier = contentInsetsModifier,
+                    contentAlignment = Alignment.TopCenter
                 ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = NavRoutes.DASHBOARD,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 840.dp)
+                    ) {
                     composable(NavRoutes.DASHBOARD) {
                         DashboardScreen(
                             uiState = uiState,
@@ -477,7 +622,8 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                             },
                             onOpenUnitDetail = { unit ->
                                 navigateSubScreen(NavRoutes.unitDetail(unit.id))
-                            }
+                            },
+                            isRouteActive = currentRoute == NavRoutes.PROPERTIES
                         )
                     }
 
@@ -500,6 +646,18 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                             onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
                             onExportSingleReceiptPdf = { payment, viaWa ->
                                 viewModel.exportSingleReceiptPdf(payment, viaWa)
+                            },
+                            onRecordCollection = { pid, amt, method, date, notes ->
+                                viewModel.recordPaymentCollection(pid, amt, method, date, notes)
+                            },
+                            onEditInstallment = { pid, due, amt, notes ->
+                                viewModel.editSingleInstallment(pid, due, amt, notes)
+                            },
+                            onCancelInstallment = { pid, reason ->
+                                viewModel.cancelInstallment(pid, reason)
+                            },
+                            onExportCollectionReceiptPdf = { payment, col, viaWa ->
+                                viewModel.exportSingleReceiptPdf(payment, viaWa, col)
                             }
                         )
                     }
@@ -563,7 +721,25 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                                 preselectedTenantIdForPayment = tenant.id
                                 showPaymentForm = true
                             },
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onRecordCollection = { pid, amt, method, date, notes ->
+                                viewModel.recordPaymentCollection(pid, amt, method, date, notes)
+                            },
+                            onEditInstallment = { pid, due, amt, notes ->
+                                viewModel.editSingleInstallment(pid, due, amt, notes)
+                            },
+                            onCancelInstallment = { pid, reason ->
+                                viewModel.cancelInstallment(pid, reason)
+                            },
+                            onAddFutureInstallment = { tenant, due, amt, cat, notes ->
+                                viewModel.addFutureInstallment(tenant, due, amt, cat, notes)
+                            },
+                            onRenewContractExtended = { tenant, newEnd, newRent, firstDue, cycleOverride, rentMode ->
+                                viewModel.renewTenantContract(tenant, newEnd, newRent, firstDue, cycleOverride, rentMode)
+                            },
+                            onExportCollectionReceiptPdf = { payment, col, viaWa ->
+                                viewModel.exportSingleReceiptPdf(payment, viaWa, col)
+                            }
                         )
                     }
 
@@ -599,7 +775,11 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                             onExportSingleReceiptPdf = { payment, viaWa ->
                                 viewModel.exportSingleReceiptPdf(payment, viaWa)
                             },
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onChangeUnitStatus = viewModel::updateUnitStatus,
+                            onRecordCollection = { pid, amt, method, date, notes ->
+                                viewModel.recordPaymentCollection(pid, amt, method, date, notes)
+                            }
                         )
                     }
 
@@ -613,7 +793,27 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                             onUpdatePinSecurity = viewModel::updatePinSecurity,
                             onLockNow = viewModel::lockApp,
                             onLoadDemoData = viewModel::loadDemoData,
-                            onClearAllData = viewModel::clearAllData
+                            onClearAllData = viewModel::clearAllData,
+                            onUpdateNotificationPrefs = { enabled, rent, contracts, tasks, maint, rentDays, contractDays, hour ->
+                                viewModel.updateNotificationPreferences(
+                                    enabled, rent, contracts, tasks, maint, rentDays, contractDays, hour
+                                )
+                                if (enabled && !NotificationPermissionHelper.hasPostNotificationPermission(context)) {
+                                    requestNotificationPermissionOrOpenSettings()
+                                }
+                            },
+                            onRequestNotificationPermission = ::requestNotificationPermissionOrOpenSettings,
+                            onOpenSystemNotificationSettings = {
+                                context.startActivity(NotificationPermissionHelper.buildAppNotificationSettingsIntent(context))
+                            },
+                            onTestNotification = {
+                                if (!NotificationPermissionHelper.canDispatchSystemNotifications(context)) {
+                                    requestNotificationPermissionOrOpenSettings()
+                                } else {
+                                    viewModel.sendTestNotification()
+                                }
+                            },
+                            onSyncNotificationsNow = { viewModel.syncNotificationsNow(showFeedback = true) }
                         )
                     }
 
@@ -635,6 +835,9 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                             onAddPaymentClick = {
                                 preselectedTenantIdForPayment = null
                                 showPaymentForm = true
+                            },
+                            onRecordCollection = { pid, amt, method, date, notes ->
+                                viewModel.recordPaymentCollection(pid, amt, method, date, notes)
                             }
                         )
                     }
@@ -646,7 +849,10 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                                 navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
                             },
                             onRenewContract = viewModel::renewTenantContract,
-                            onTerminateContract = viewModel::terminateContractWithPenalty
+                            onTerminateContract = viewModel::terminateContractWithPenalty,
+                            onRenewContractExtended = { tenant, newEnd, newRent, firstDue, cycleOverride, rentMode ->
+                                viewModel.renewTenantContract(tenant, newEnd, newRent, firstDue, cycleOverride, rentMode)
+                            }
                         )
                     }
 
@@ -678,7 +884,18 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                                 viewModel.saveTenant(tenant, drafts, true)
                                 navigateSubScreen(NavRoutes.TENANTS)
                             },
-                            onOpenCompanyInfo = { navigateSubScreen(NavRoutes.COMPANY_INFO) }
+                            onOpenCompanyInfo = { navigateSubScreen(NavRoutes.COMPANY_INFO) },
+                            onSaveLead = viewModel::saveMarketingLead,
+                            onUpdateLeadStatus = viewModel::updateMarketingLeadStatus,
+                            onDeleteLead = viewModel::deleteMarketingLead,
+                            onApproveLead = viewModel::approveLeadAndConvertToTenant,
+                            onOpenTenantDetail = { tenantId ->
+                                navigateSubScreen(NavRoutes.tenantDetail(tenantId))
+                            },
+                            onOpenUnitDetail = { unitId ->
+                                navigateSubScreen(NavRoutes.unitDetail(unitId))
+                            },
+                            onCopyOrderedMediaUris = viewModel::copyOrderedMediaUris
                         )
                     }
 
@@ -718,6 +935,7 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                     }
                 }
             }
+            }
         }
     }
 
@@ -727,7 +945,24 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
             onDismiss = { showNotificationsSheet = false },
             onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
             onOpenArchive = { navigateSubScreen(NavRoutes.CONTRACTS_ARCHIVE) },
-            onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) }
+            onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
+            onOpenTasks = { navigateSubScreen(NavRoutes.CALENDAR_TASKS) },
+            onOpenSettings = { navigateSubScreen(NavRoutes.SETTINGS) },
+            onRequestNotificationPermission = ::requestNotificationPermissionOrOpenSettings,
+            onOpenSystemNotificationSettings = {
+                context.startActivity(NotificationPermissionHelper.buildAppNotificationSettingsIntent(context))
+            },
+            onSyncNow = { viewModel.syncNotificationsNow(showFeedback = true) },
+            onTestNotification = {
+                if (!NotificationPermissionHelper.canDispatchSystemNotifications(context)) {
+                    requestNotificationPermissionOrOpenSettings()
+                } else {
+                    viewModel.sendTestNotification()
+                }
+            },
+            onMarkNotificationRead = viewModel::markNotificationRead,
+            onMarkAllRead = viewModel::markAllNotificationsRead,
+            onDismissLog = viewModel::dismissNotificationLog
         )
     }
 
@@ -759,24 +994,41 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
     }
 
     if (showPropertyForm) {
+        val existingPropUnitsCount = editingProperty?.let { prop ->
+            uiState.units.count { it.propertyId == prop.id }
+        } ?: 0
         PropertyFormSheet(
             existing = editingProperty,
+            existingUnitsCount = existingPropUnitsCount,
+            onCopyImageUri = viewModel::copyDocumentUri,
             onDismiss = { showPropertyForm = false },
             onSave = { prop ->
                 viewModel.saveProperty(prop)
+                showPropertyForm = false
+            },
+            onSaveWithConfig = { prop, autoGenerateUnits, defaultRent, defaultBasis ->
+                viewModel.saveProperty(
+                    property = prop,
+                    autoGenerateUnits = autoGenerateUnits,
+                    defaultRentAmount = defaultRent,
+                    defaultRentBasis = defaultBasis
+                )
                 showPropertyForm = false
             }
         )
     }
 
     if (showUnitForm && unitTargetPropertyId != null) {
+        val targetPropertyUnits = uiState.units.filter { it.propertyId == unitTargetPropertyId }
         UnitFormSheet(
             propertyId = unitTargetPropertyId!!,
             existing = editingUnit,
+            existingUnitsInProperty = targetPropertyUnits,
             onDismiss = { showUnitForm = false },
             onSave = { unit ->
-                viewModel.saveUnit(unit)
-                showUnitForm = false
+                viewModel.saveUnit(unit) { saved ->
+                    if (saved) showUnitForm = false
+                }
             }
         )
     }
@@ -796,6 +1048,16 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
             onDismiss = { showTenantForm = false },
             onSave = { tenant, customDrafts, generateInitial ->
                 viewModel.saveTenant(tenant, customDrafts, generateInitial)
+                showTenantForm = false
+            },
+            onSaveWithScheduleOverride = { tenant, customDrafts, generateInitial, overridePlan, rentMode ->
+                viewModel.saveTenantWithScheduleOverride(
+                    tenant = tenant,
+                    customItems = customDrafts,
+                    generateInitialPayments = generateInitial,
+                    plannedInstallmentsOverride = overridePlan,
+                    rentInputMode = rentMode
+                )
                 showTenantForm = false
             }
         )
@@ -844,6 +1106,23 @@ private fun EmeraldEstateApp(viewModel: MainViewModel) {
                 viewModel.saveTask(task)
                 showTaskForm = false
             }
+        )
+    }
+
+    exportedFileSheet?.let { info ->
+        ExportedFileActionSheet(
+            fileInfo = info,
+            onDismiss = viewModel::dismissExportedFileSheet,
+            onOpenFile = { viewModel.openExportedFile(info) },
+            onSaveToDownloads = {
+                viewModel.saveExportedFileToDownloads(info) { needSaf ->
+                    launchSaveAsPicker(needSaf)
+                }
+            },
+            onSaveAsPicker = { launchSaveAsPicker(info) },
+            onShareFile = { viewModel.shareExportedFile(info) },
+            onShareWhatsApp = { viewModel.shareExportedFileWhatsApp(info) },
+            onShareEmail = { viewModel.shareExportedFileEmail(info) }
         )
     }
 }

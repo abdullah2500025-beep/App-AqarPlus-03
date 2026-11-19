@@ -61,10 +61,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PaymentStatus
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.PaymentScheduleEngine
+import com.example.domain.payments.SaudiCalendar
 import com.example.ui.MainUiState
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.PaymentStatusPill
+import com.example.ui.components.PropertyAvatar
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.resolvePropertyCardColors
 import com.example.utils.Formatters
 
 @Composable
@@ -87,15 +92,23 @@ fun DashboardScreen(
         animationSpec = tween(durationMillis = 500),
         label = "occupancy_progress"
     )
+    val now = System.currentTimeMillis()
     val attentionPayments = uiState.payments
-        .filter { it.statusEnum != PaymentStatus.PAID }
+        .filter { !it.isCancelled && !it.isPaidInFull && it.effectiveRemainingAmount > 0.0 }
         .take(4)
+
+    val bottomClearance = LocalBottomBarClearance.current
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = 16.dp,
+            end = 16.dp,
+            bottom = 16.dp + bottomClearance
+        ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // 1. Hero Financial Overview Card
@@ -378,11 +391,23 @@ fun DashboardScreen(
                         )
                         PortfolioStatTile(
                             icon = Icons.Rounded.MeetingRoom,
-                            label = "الوحدات الفارغة",
+                            label = "الشاغرة المتاحة",
                             count = metrics.vacantUnits.toString(),
                             iconTint = colors.tertiary,
                             containerBg = colors.amberBackground,
                             modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (metrics.maintenanceUnits > 0 || metrics.notEligibleUnits > 0) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = buildString {
+                                append("قيد الصيانة: ${metrics.maintenanceUnits}")
+                                append(" • غير مؤهلة للتأجير: ${metrics.notEligibleUnits}")
+                                append(" • المؤهلة للإشغال: ${metrics.leasableUnits}")
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textMuted
                         )
                     }
                 }
@@ -418,32 +443,49 @@ fun DashboardScreen(
                         items(uiState.properties, key = { it.id }) { prop ->
                             val propUnits = uiState.units.filter { it.propertyId == prop.id }
                             val occupied = propUnits.count { it.statusEnum == UnitStatus.OCCUPIED }
-                            val vacant = propUnits.size - occupied
+                            val vacant = propUnits.count { it.statusEnum == UnitStatus.VACANT }
+                            val maintenance = propUnits.count { it.statusEnum == UnitStatus.MAINTENANCE }
+                            val notEligible = propUnits.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }
+                            val propCardColors = resolvePropertyCardColors(prop.cardColorEnum, colors)
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = colors.surface,
-                                border = BorderStroke(1.dp, colors.border),
+                                color = propCardColors.container,
+                                border = BorderStroke(1.dp, propCardColors.border),
                                 modifier = Modifier
-                                    .width(200.dp)
+                                    .width(210.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable(onClick = onOpenProperties)
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(
-                                        text = prop.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = prop.location.ifBlank { prop.typeEnum.arabicLabel },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.textMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        PropertyAvatar(
+                                            imagePath = prop.imagePath,
+                                            accentColor = propCardColors.accent,
+                                            contentDescription = prop.name,
+                                            size = 36.dp,
+                                            cornerRadius = 10.dp
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = prop.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = prop.location.ifBlank { prop.typeEnum.arabicLabel },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -452,12 +494,25 @@ fun DashboardScreen(
                                         Text(
                                             text = "مشغول: $occupied",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = colors.primary
+                                            color = propCardColors.accent
                                         )
                                         Text(
-                                            text = "فارغ: $vacant",
+                                            text = "شاغر: $vacant",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = if (vacant > 0) colors.tertiary else colors.textMuted
+                                        )
+                                    }
+                                    if (maintenance > 0 || notEligible > 0) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = listOfNotNull(
+                                                maintenance.takeIf { it > 0 }?.let { "صيانة: $it" },
+                                                notEligible.takeIf { it > 0 }?.let { "غير مؤهلة: $it" }
+                                            ).joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -605,10 +660,13 @@ fun DashboardScreen(
             }
         } else {
             items(attentionPayments, key = { it.id }) { payment ->
+                val isOverdue = PaymentScheduleEngine.isPaymentOverdue(payment, now)
+                val daysLate = if (isOverdue) SaudiCalendar.daysOverdue(payment.dueDateMillis, now) else 0
+                val remaining = payment.effectiveRemainingAmount
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(1.dp, if (isOverdue) colors.error.copy(alpha = 0.35f) else colors.border),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
@@ -628,19 +686,27 @@ fun DashboardScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(2.dp))
+                            val lateSuffix = if (daysLate > 0) " • متأخر $daysLate يوم" else ""
                             Text(
-                                text = "${payment.categoryEnum.arabicLabel} • استحقاق ${Formatters.formatDate(payment.dueDateMillis)}",
+                                text = "${payment.categoryEnum.arabicLabel} • استحقاق ${Formatters.formatDate(payment.dueDateMillis)}$lateSuffix",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textMuted
+                                color = if (daysLate > 0) colors.error else colors.textMuted
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = Formatters.formatAmount(payment.amount, currency),
+                                text = Formatters.formatAmount(remaining, currency),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.textPrimary
                             )
+                            if (payment.statusEnum == PaymentStatus.PARTIALLY_PAID) {
+                                Text(
+                                    text = "متبقي من ${Formatters.formatAmount(payment.amount, currency)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary
+                                )
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                             PaymentStatusPill(payment.status, payment.statusEnum.arabicLabel)
                         }

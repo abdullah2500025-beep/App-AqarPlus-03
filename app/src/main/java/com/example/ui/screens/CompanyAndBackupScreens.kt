@@ -571,7 +571,7 @@ fun BackupScreen(
 
                     Button(
                         onClick = {
-                            createBackupLauncher.launch("EmeraldEstate_Backup_${System.currentTimeMillis()}.json")
+                            createBackupLauncher.launch("AqarPlus_Backup_${Formatters.formatFileTimestamp()}.json")
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
@@ -630,7 +630,7 @@ fun BackupScreen(
 
                     OutlinedButton(
                         onClick = {
-                            createBackupLauncher.launch("EmeraldEstate_Drive_Backup_${System.currentTimeMillis()}.json")
+                            createBackupLauncher.launch("AqarPlus_Drive_Backup_${Formatters.formatFileTimestamp()}.json")
                         },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, colors.border),

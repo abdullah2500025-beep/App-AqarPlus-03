@@ -45,6 +45,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -60,11 +66,16 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentMethod
 import com.example.data.local.PaymentStatus
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.MoneyMath
+import com.example.domain.payments.PaymentScheduleEngine
+import com.example.domain.payments.SaudiCalendar
 import com.example.ui.MainUiState
+import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PaymentStatusPill
 import com.example.ui.components.StatusPill
@@ -86,7 +97,9 @@ fun UnitDetailScreen(
     onDeleteExpense: (ExpenseEntity) -> Unit,
     onMarkPaymentPaid: (PaymentEntity) -> Unit,
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onChangeUnitStatus: ((UnitEntity, UnitStatus) -> Unit)? = null,
+    onRecordCollection: ((Long, Double, PaymentMethod, Long, String) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val context = LocalContext.current
@@ -123,6 +136,7 @@ fun UnitDetailScreen(
     val pendingMaintenanceCount = unitExpenses.count { it.statusEnum == ExpenseStatus.PENDING }
     val totalMaintenanceCost = unitExpenses.sumOf { it.amount }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var collectingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -166,12 +180,17 @@ fun UnitDetailScreen(
                             }
                         }
 
-                        val occupied = unit.statusEnum == UnitStatus.OCCUPIED
+                        val (pillBg, pillText, pillBorder) = when (unit.statusEnum) {
+                            UnitStatus.OCCUPIED -> Triple(colors.successBg, colors.successText, colors.successBorder)
+                            UnitStatus.VACANT -> Triple(colors.amberBackground, colors.amberText, colors.amberBorder)
+                            UnitStatus.MAINTENANCE -> Triple(colors.errorContainer, colors.error, colors.error.copy(alpha = 0.4f))
+                            UnitStatus.NOT_ELIGIBLE -> Triple(colors.surfaceSubtle, colors.textMuted, colors.border)
+                        }
                         StatusPill(
                             text = unit.statusEnum.arabicLabel,
-                            containerColor = if (occupied) colors.successBg else colors.amberBackground,
-                            contentColor = if (occupied) colors.successText else colors.amberText,
-                            borderColor = if (occupied) colors.successBorder else colors.amberBorder
+                            containerColor = pillBg,
+                            contentColor = pillText,
+                            borderColor = pillBorder
                         )
                     }
 
@@ -223,6 +242,41 @@ fun UnitDetailScreen(
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("حذف الوحدة", color = colors.error)
+                        }
+                    }
+
+                    if (onChangeUnitStatus != null && activeTenant == null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "تغيير حالة الوحدة السريع",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    UnitStatus.VACANT,
+                                    UnitStatus.MAINTENANCE,
+                                    UnitStatus.NOT_ELIGIBLE
+                                ).forEach { targetStatus ->
+                                    val selected = unit.statusEnum == targetStatus
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onChangeUnitStatus(unit, targetStatus) },
+                                        label = { Text(targetStatus.arabicLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.primary,
+                                            selectedLabelColor = Color.White,
+                                            labelColor = colors.textPrimary
+                                        ),
+                                        modifier = Modifier.testTag("unit_detail_status_${targetStatus.name.lowercase()}")
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -311,6 +365,88 @@ fun UnitDetailScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text("ملف المستأجر", color = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+            } else if (unit.statusEnum == UnitStatus.NOT_ELIGIBLE) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surfaceSubtle,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unit_not_eligible_banner")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Block, contentDescription = null, tint = colors.textMuted)
+                            Text("الوحدة غير مؤهلة للتأجير", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        }
+                        Text(
+                            "هذه الوحدة مستبعدة من الوحدات المتاحة للتأجير ولا تُحتسب ضمن نسبة الإشغال أو عروض التسويق.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMuted
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (onChangeUnitStatus != null) {
+                                Button(
+                                    onClick = { onChangeUnitStatus(unit, UnitStatus.VACANT) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("إتاحة للتأجير (شاغرة)", color = colors.onPrimary)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onEditUnit(unit) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("تعديل الوحدة", color = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+            } else if (unit.statusEnum == UnitStatus.MAINTENANCE) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.errorContainer,
+                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unit_maintenance_banner")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Build, contentDescription = null, tint = colors.error)
+                            Text("الوحدة قيد الصيانة حالياً", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.error)
+                        }
+                        Text(
+                            "لا يمكن تسكين مستأجر جديد قبل اكتمال أعمال الصيانة وتحويل الحالة إلى شاغرة.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (onChangeUnitStatus != null) {
+                                Button(
+                                    onClick = { onChangeUnitStatus(unit, UnitStatus.VACANT) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("تعيين كشاغرة", color = colors.onPrimary)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onAddExpenseForUnit(unit) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("تسجيل صيانة", color = colors.error)
                             }
                         }
                     }
@@ -460,10 +596,16 @@ fun UnitDetailScreen(
                 Text("سجل السندات والدفعات للوحدة (${unitPayments.size})", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
             }
             items(unitPayments, key = { "u_pay_${it.id}" }) { pay ->
+                val daysLate = if (PaymentScheduleEngine.isPaymentOverdue(pay)) SaudiCalendar.daysOverdue(pay.dueDateMillis) else 0
+                val displayedAmt = if (!pay.isPaidInFull && !pay.isCancelled && pay.effectivePaidAmount > 0.0) {
+                    pay.effectiveRemainingAmount
+                } else {
+                    pay.amount
+                }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(1.dp, if (daysLate > 0) colors.error.copy(alpha = 0.35f) else colors.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -472,19 +614,29 @@ fun UnitDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${pay.receiptNumber} • ${pay.tenantNameSnapshot}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            val badge = if (pay.installmentsTotal > 0 && pay.installmentNumber > 0) " • دفعة ${pay.installmentNumber}/${pay.installmentsTotal}" else ""
+                            Text("${pay.receiptNumber}$badge • ${pay.tenantNameSnapshot}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                             Text("${pay.categoryEnum.arabicLabel} • ${Formatters.formatDate(pay.dueDateMillis)}", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                            if (daysLate > 0) {
+                                Text("متأخر $daysLate يوم", style = MaterialTheme.typography.labelSmall, color = colors.error, fontWeight = FontWeight.Bold)
+                            }
+                            if (pay.statusEnum == PaymentStatus.PARTIALLY_PAID) {
+                                Text("محصل ${Formatters.formatAmount(pay.effectivePaidAmount, currency)} من ${Formatters.formatAmount(pay.amount, currency)}", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(Formatters.formatAmount(pay.amount, currency), style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                                Text(Formatters.formatAmount(displayedAmt, currency), style = MaterialTheme.typography.labelLarge, color = if (pay.isCancelled) colors.textMuted else colors.primary)
                                 PaymentStatusPill(pay.status, pay.statusEnum.arabicLabel)
                             }
-                            if (pay.statusEnum != PaymentStatus.PAID) {
-                                IconButton(onClick = { onMarkPaymentPaid(pay) }) {
+                            if (!pay.isPaidInFull && !pay.isCancelled) {
+                                IconButton(onClick = {
+                                    if (onRecordCollection != null) collectingPayment = pay
+                                    else onMarkPaymentPaid(pay)
+                                }) {
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = "تحصيل", tint = colors.primary)
                                 }
-                            } else {
+                            } else if (!pay.isCancelled) {
                                 IconButton(onClick = { onExportSingleReceiptPdf(pay, false) }) {
                                     Icon(Icons.Rounded.PictureAsPdf, contentDescription = "سند PDF", tint = colors.primary)
                                 }
@@ -496,6 +648,48 @@ fun UnitDetailScreen(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    collectingPayment?.let { target ->
+        var amountTxt by remember(target.id) {
+            mutableStateOf(target.effectiveRemainingAmount.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() })
+        }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { collectingPayment = null },
+            containerColor = colors.surface,
+            title = { Text("تحصيل دفعة - ${target.receiptNumber}", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("المتبقي: ${Formatters.formatAmount(target.effectiveRemainingAmount, currency)}", color = colors.primary)
+                    EmeraldTextField(
+                        value = amountTxt,
+                        onValueChange = { amountTxt = it; err = null },
+                        label = "المبلغ المحصل",
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
+                    )
+                    if (err != null) Text(err!!, color = colors.error, style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val amt = amountTxt.toDoubleOrNull()
+                    if (amt == null || amt <= 0.0) {
+                        err = "أدخل مبلغاً صحيحاً"
+                    } else if (MoneyMath.toHalalas(amt) > MoneyMath.toHalalas(target.effectiveRemainingAmount)) {
+                        err = "يتجاوز الرصيد المتبقي"
+                    } else {
+                        onRecordCollection?.invoke(target.id, amt, target.methodEnum, System.currentTimeMillis(), "")
+                        collectingPayment = null
+                    }
+                }) {
+                    Text("تسجيل", color = colors.primary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { collectingPayment = null }) { Text("إلغاء", color = colors.textMuted) }
+            }
+        )
     }
 
     if (showDeleteConfirm) {

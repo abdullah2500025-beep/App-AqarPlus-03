@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,22 +10,25 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -47,27 +51,44 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.DoorFront
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.EventNote
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +110,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,9 +120,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -111,22 +141,33 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import java.io.File
 import kotlinx.coroutines.delay
 import com.example.R
 import com.example.data.local.ExpenseStatus
+import com.example.data.local.NotificationCategory
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.PaymentScheduleEngine
+import com.example.domain.payments.SaudiCalendar
+import com.example.notifications.NotificationPermissionHelper
+import com.example.notifications.NotificationPermissionState
+import com.example.notifications.NotificationPlanner
+import com.example.ui.ExportedFileInfo
 import com.example.ui.MainUiState
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import java.util.Calendar
+import java.util.Locale
 
 object NavRoutes {
     const val DASHBOARD = "dashboard"
@@ -252,6 +293,80 @@ fun BadgedTopBarIconButton(
     }
 }
 
+val LocalBottomBarClearance = staticCompositionLocalOf { 0.dp }
+
+private data class NotchedBarPaths(
+    val fillPath: Path,
+    val topContourPath: Path
+)
+
+private fun buildNotchedBottomBarPaths(
+    width: Float,
+    height: Float,
+    topY: Float,
+    cradleCenterY: Float,
+    cradleRadius: Float,
+    shoulderSpan: Float
+): NotchedBarPaths {
+    val cx = width / 2f
+    val entryAngleDeg = 18.0
+    val entryAngleRad = Math.toRadians(entryAngleDeg)
+    val cosA = kotlin.math.cos(entryAngleRad).toFloat()
+    val sinA = kotlin.math.sin(entryAngleRad).toFloat()
+
+    val xStart = cx - cradleRadius - shoulderSpan
+    val xEnd = cx + cradleRadius + shoulderSpan
+    val axLeft = cx - cradleRadius * cosA
+    val ayLeft = cradleCenterY + cradleRadius * sinA
+    val axRight = cx + cradleRadius * cosA
+    val ayRight = ayLeft
+
+    val handleTop = shoulderSpan * 0.56f
+    val handleArc = cradleRadius * 0.20f
+
+    val topContour = Path().apply {
+        moveTo(0f, topY)
+        lineTo(xStart, topY)
+        cubicTo(
+            xStart + handleTop,
+            topY,
+            axLeft - handleArc * sinA,
+            ayLeft - handleArc * cosA,
+            axLeft,
+            ayLeft
+        )
+        arcTo(
+            rect = Rect(
+                left = cx - cradleRadius,
+                top = cradleCenterY - cradleRadius,
+                right = cx + cradleRadius,
+                bottom = cradleCenterY + cradleRadius
+            ),
+            startAngleDegrees = (180.0 - entryAngleDeg).toFloat(),
+            sweepAngleDegrees = -(180.0 - 2.0 * entryAngleDeg).toFloat(),
+            forceMoveTo = false
+        )
+        cubicTo(
+            axRight + handleArc * sinA,
+            ayRight - handleArc * cosA,
+            xEnd - handleTop,
+            topY,
+            xEnd,
+            topY
+        )
+        lineTo(width, topY)
+    }
+
+    val fillPath = Path().apply {
+        addPath(topContour)
+        lineTo(width, height)
+        lineTo(0f, height)
+        close()
+    }
+
+    return NotchedBarPaths(fillPath = fillPath, topContourPath = topContour)
+}
+
 @Composable
 fun EmeraldBottomBar(
     currentRoute: String,
@@ -260,79 +375,139 @@ fun EmeraldBottomBar(
 ) {
     val colors = AppColors.current
     val isEn = LocalAppLanguage.current == "en"
+    val topShoulderOffset = 24.dp
+    val fabDiameter = 56.dp
+    val cradleRadiusDp = 34.dp
+    val cradleCenterOffset = 28.dp
+    val shoulderSpanDp = 13.dp
+
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surface)
-            .navigationBarsPadding()
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = colors.border, thickness = 1.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(68.dp)
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceAround,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BottomNavItem(
-                    label = if (isEn) "Home" else "الرئيسية",
-                    selected = currentRoute == NavRoutes.DASHBOARD,
-                    selectedIcon = Icons.Rounded.Dashboard,
-                    unselectedIcon = Icons.Outlined.Dashboard,
-                    testTag = "nav_dashboard",
-                    onClick = { onNavigate(NavRoutes.DASHBOARD) },
-                    modifier = Modifier.weight(1f)
-                )
-                BottomNavItem(
-                    label = if (isEn) "Properties" else "العقارات",
-                    selected = currentRoute == NavRoutes.PROPERTIES,
-                    selectedIcon = Icons.Rounded.Apartment,
-                    unselectedIcon = Icons.Outlined.Apartment,
-                    testTag = "nav_properties",
-                    onClick = { onNavigate(NavRoutes.PROPERTIES) },
-                    modifier = Modifier.weight(1f)
-                )
+        // Sculpted notched bar canvas covering bar area + bottom navigation insets
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val topY = topShoulderOffset.toPx()
+            val cradleCenterY = cradleCenterOffset.toPx()
+            val cradleRadius = cradleRadiusDp.toPx()
+            val shoulderSpan = shoulderSpanDp.toPx()
+            val paths = buildNotchedBottomBarPaths(
+                width = size.width,
+                height = size.height,
+                topY = topY,
+                cradleCenterY = cradleCenterY,
+                cradleRadius = cradleRadius,
+                shoulderSpan = shoulderSpan
+            )
 
-                Spacer(modifier = Modifier.width(68.dp))
-
-                BottomNavItem(
-                    label = if (isEn) "Financials" else "المالية",
-                    selected = currentRoute == NavRoutes.FINANCIALS,
-                    selectedIcon = Icons.Rounded.AccountBalanceWallet,
-                    unselectedIcon = Icons.Outlined.AccountBalanceWallet,
-                    testTag = "nav_financials",
-                    onClick = { onNavigate(NavRoutes.FINANCIALS) },
-                    modifier = Modifier.weight(1f)
-                )
-                BottomNavItem(
-                    label = if (isEn) "More" else "المزيد",
-                    selected = currentRoute == NavRoutes.MORE,
-                    selectedIcon = Icons.Rounded.GridView,
-                    unselectedIcon = Icons.Outlined.GridView,
-                    testTag = "nav_more",
-                    onClick = { onNavigate(NavRoutes.MORE) },
-                    modifier = Modifier.weight(1f)
+            // Soft multi-pass shadow rim following the notched cradle contour
+            val shadowBase = if (colors.isDark) Color.Black else Color(0xFF0F172A)
+            listOf(
+                10.dp to 0.022f,
+                6.dp to 0.032f,
+                3.dp to 0.045f,
+                1.5.dp to 0.055f
+            ).forEach { (strokeDp, alpha) ->
+                drawPath(
+                    path = paths.topContourPath,
+                    color = shadowBase.copy(alpha = alpha),
+                    style = Stroke(
+                        width = strokeDp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
                 )
             }
+
+            // Main sculpted surface
+            drawPath(
+                path = paths.fillPath,
+                color = colors.surface
+            )
+
+            // Crisp hairline border tracing shoulders and cradle arc
+            drawPath(
+                path = paths.topContourPath,
+                color = colors.border.copy(alpha = if (colors.isDark) 0.9f else 0.75f),
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
         }
 
-        // Raised Central Circular FAB
+        // Bottom navigation items below top shoulder, respecting system navigation bar insets
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = topShoulderOffset)
+                .navigationBarsPadding()
+                .height(64.dp)
+                .padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BottomNavItem(
+                label = if (isEn) "Home" else "الرئيسية",
+                selected = currentRoute == NavRoutes.DASHBOARD,
+                selectedIcon = Icons.Rounded.Dashboard,
+                unselectedIcon = Icons.Outlined.Dashboard,
+                testTag = "nav_dashboard",
+                onClick = { onNavigate(NavRoutes.DASHBOARD) },
+                modifier = Modifier.weight(1f)
+            )
+            BottomNavItem(
+                label = if (isEn) "Properties" else "العقارات",
+                selected = currentRoute == NavRoutes.PROPERTIES,
+                selectedIcon = Icons.Rounded.Apartment,
+                unselectedIcon = Icons.Outlined.Apartment,
+                testTag = "nav_properties",
+                onClick = { onNavigate(NavRoutes.PROPERTIES) },
+                modifier = Modifier.weight(1f)
+            )
+
+            Spacer(modifier = Modifier.width(78.dp))
+
+            BottomNavItem(
+                label = if (isEn) "Financials" else "المالية",
+                selected = currentRoute == NavRoutes.FINANCIALS,
+                selectedIcon = Icons.Rounded.AccountBalanceWallet,
+                unselectedIcon = Icons.Outlined.AccountBalanceWallet,
+                testTag = "nav_financials",
+                onClick = { onNavigate(NavRoutes.FINANCIALS) },
+                modifier = Modifier.weight(1f)
+            )
+            BottomNavItem(
+                label = if (isEn) "More" else "المزيد",
+                selected = currentRoute == NavRoutes.MORE,
+                selectedIcon = Icons.Rounded.GridView,
+                unselectedIcon = Icons.Outlined.GridView,
+                testTag = "nav_more",
+                onClick = { onNavigate(NavRoutes.MORE) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Floating Circular Quick-Add Button nestled symmetrically in the curved cradle
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .offset(y = (-18).dp)
-                .size(58.dp)
+                .size(fabDiameter)
                 .shadow(
                     elevation = 10.dp,
                     shape = CircleShape,
-                    ambientColor = colors.primary.copy(alpha = 0.35f),
-                    spotColor = colors.primary.copy(alpha = 0.35f)
+                    ambientColor = colors.primary.copy(alpha = 0.32f),
+                    spotColor = colors.primary.copy(alpha = 0.36f)
                 )
                 .clip(CircleShape)
-                .background(colors.primary)
-                .border(3.dp, colors.surface, CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            colors.primary,
+                            lerp(colors.primary, colors.primaryDeep, 0.28f)
+                        )
+                    )
+                )
                 .clickable(onClick = onCenterFabClick)
                 .testTag("center_quick_add_fab"),
             contentAlignment = Alignment.Center
@@ -341,7 +516,7 @@ fun EmeraldBottomBar(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = if (isEn) "Quick add" else "إضافة سريعة",
                 tint = colors.onPrimary,
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(28.dp)
             )
         }
     }
@@ -361,18 +536,19 @@ private fun BottomNavItem(
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp)
+            .padding(vertical = 4.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
+                .width(50.dp)
+                .height(30.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent)
-                .padding(horizontal = 14.dp, vertical = 4.dp),
+                .background(if (selected) colors.primary.copy(alpha = 0.13f) else Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -388,7 +564,8 @@ private fun BottomNavItem(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) colors.primary else colors.textMuted,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -419,10 +596,13 @@ fun StatusPill(
 @Composable
 fun PaymentStatusPill(statusName: String, label: String) {
     val colors = AppColors.current
-    when (statusName) {
-        "PAID" -> StatusPill(label, colors.successBg, colors.successText, colors.successBorder)
-        "OVERDUE" -> StatusPill(label, colors.errorContainer, colors.error, colors.error.copy(alpha = 0.25f))
-        else -> StatusPill(label, colors.amberBackground, colors.amberText, colors.amberBorder)
+    when (PaymentStatus.fromKey(statusName)) {
+        PaymentStatus.PAID -> StatusPill(label, colors.successBg, colors.successText, colors.successBorder)
+        PaymentStatus.OVERDUE -> StatusPill(label, colors.errorContainer, colors.error, colors.error.copy(alpha = 0.25f))
+        PaymentStatus.DUE -> StatusPill(label, colors.amberBackground, colors.amberText, colors.amberBorder)
+        PaymentStatus.PARTIALLY_PAID -> StatusPill(label, colors.primary.copy(alpha = 0.12f), colors.primary, colors.primary.copy(alpha = 0.35f))
+        PaymentStatus.SCHEDULED -> StatusPill(label, colors.surfaceSubtle, colors.primaryDeep, colors.border)
+        PaymentStatus.CANCELLED -> StatusPill(label, colors.surfaceSubtle, colors.textMuted, colors.border)
     }
 }
 
@@ -802,59 +982,128 @@ fun QuickAddActionSheet(
     onAddTask: () -> Unit = {}
 ) {
     val colors = AppColors.current
+    val taskAccent = if (colors.isDark) colors.secondary else colors.primaryDeep
+
     EmeraldFormBottomSheet(
         onDismiss = onDismiss,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-            Text(
-                text = "إضافة سريعة",
-                style = MaterialTheme.typography.headlineMedium,
-                color = colors.textPrimary
-            )
-            Text(
-                text = "اختر الإجراء المطلوب تسجيله فوراً",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted
-            )
-            Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                QuickActionIconBadge(
+                    icon = Icons.Rounded.AddCircle,
+                    accentTint = colors.primary
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "إضافة سريعة",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "اختر الإجراء المطلوب تسجيله فوراً",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("quick_add_close_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "إغلاق",
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
 
-            QuickActionRow(
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+        Text(
+            text = "العمليات اليومية السريعة",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = colors.textMuted
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            QuickAddGridTile(
                 icon = Icons.Rounded.ReceiptLong,
-                title = "تسجيل سند قبض / دفعة مالية",
-                subtitle = "إيجار، دفعة مقدمة، عمولة سعي، أو شرط جزائي",
+                title = "سند قبض / دفعة",
+                subtitle = "إيجار، مقدم، أو سعي",
+                accentTint = colors.primary,
                 testTag = "quick_add_payment",
                 onClick = {
                     onDismiss()
                     onAddPayment()
-                }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
             )
-            QuickActionRow(
+            QuickAddGridTile(
                 icon = Icons.Rounded.Build,
-                title = "بلاغ صيانة أو مصروف عقاري",
-                subtitle = "إصلاحات، فواتير مرافق، نظافة، أو رسوم تشغيلية",
+                title = "صيانة أو مصروف",
+                subtitle = "إصلاحات ومرافق",
                 accentTint = colors.tertiary,
                 testTag = "quick_add_expense",
                 onClick = {
                     onDismiss()
                     onAddExpense()
-                }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
             )
+        }
+
+        Text(
+            text = "العقارات والعقود والمتابعة",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = colors.textMuted,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             QuickActionRow(
-                icon = Icons.Rounded.EventNote,
-                title = "إنشاء مهمة / موعد بالتقويم",
-                subtitle = "معاينة، متابعة تحصيل، أو تذكير بموعد مع Google Calendar",
-                accentTint = colors.secondary,
-                testTag = "quick_add_task",
+                icon = Icons.Rounded.Apartment,
+                title = "إضافة عقار جديد",
+                subtitle = "عمارة سكنية، مجمع فلل، أو مبنى تجاري",
+                accentTint = colors.primary,
+                testTag = "quick_add_property",
                 onClick = {
                     onDismiss()
-                    onAddTask()
+                    onAddProperty()
                 }
             )
             QuickActionRow(
                 icon = Icons.Rounded.PersonAdd,
                 title = "إضافة مستأجر وعقد جديد",
-                subtitle = "ربط بوحدة، جدولة مرنة، ومرفقات الهوية والعقد",
+                subtitle = "ربط بوحدة شاغرة، جدولة مرنة، ومرفقات العقد",
+                accentTint = colors.secondary,
                 testTag = "quick_add_tenant",
                 onClick = {
                     onDismiss()
@@ -862,15 +1111,112 @@ fun QuickAddActionSheet(
                 }
             )
             QuickActionRow(
-                icon = Icons.Rounded.Apartment,
-                title = "إضافة عقار جديد",
-                subtitle = "عمارة سكنية، مجمع فلل، أو مبنى تجاري",
-                testTag = "quick_add_property",
+                icon = Icons.Rounded.EventNote,
+                title = "إنشاء مهمة / موعد بالتقويم",
+                subtitle = "معاينة، متابعة تحصيل، أو تذكير بموعد",
+                accentTint = taskAccent,
+                testTag = "quick_add_task",
                 onClick = {
                     onDismiss()
-                    onAddProperty()
+                    onAddTask()
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun QuickActionIconBadge(
+    icon: ImageVector,
+    accentTint: Color
+) {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        accentTint.copy(alpha = 0.16f),
+                        accentTint.copy(alpha = 0.08f)
+                    )
+                )
+            )
+            .border(1.dp, accentTint.copy(alpha = 0.24f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accentTint,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun QuickAddGridTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accentTint: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceSubtle.copy(alpha = if (colors.isDark) 0.55f else 0.72f),
+        border = BorderStroke(1.dp, accentTint.copy(alpha = 0.24f)),
+        modifier = modifier
+            .heightIn(min = 108.dp)
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                QuickActionIconBadge(
+                    icon = icon,
+                    accentTint = accentTint
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -891,41 +1237,47 @@ private fun QuickActionRow(
         border = BorderStroke(1.dp, colors.border),
         modifier = Modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(tint.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
+            QuickActionIconBadge(
+                icon = icon,
+                accentTint = tint
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textMuted
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
@@ -942,7 +1294,8 @@ fun DashboardAlertsDrawerSheet(
 ) {
     val colors = AppColors.current
     val currency = uiState.settings.currencySymbol
-    val overduePayments = uiState.payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
+    val nowMillis = System.currentTimeMillis()
+    val overduePayments = uiState.payments.filter { PaymentScheduleEngine.isPaymentOverdue(it, nowMillis) }
     val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
     val propMap = remember(uiState.properties) { uiState.properties.associateBy { it.id } }
 
@@ -1071,9 +1424,11 @@ fun DashboardAlertsDrawerSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val daysLate = SaudiCalendar.daysOverdue(payment.dueDateMillis, nowMillis)
+                                val partialHint = if (payment.statusEnum == PaymentStatus.PARTIALLY_PAID) " (متبقي من ${Formatters.formatAmount(payment.amount, currency)})" else ""
                                 Text(payment.tenantNameSnapshot, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${Formatters.formatAmount(payment.amount, currency)} • ${Formatters.formatDate(payment.dueDateMillis)}",
+                                    "${Formatters.formatAmount(payment.effectiveRemainingAmount, currency)}$partialHint • متأخر $daysLate يوم • ${Formatters.formatDate(payment.dueDateMillis)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.error
                                 )
@@ -1187,6 +1542,13 @@ fun DashboardAlertsDrawerSheet(
     }
 }
 
+private enum class NotificationSheetFilter(val arabicLabel: String) {
+    ALL("الكل"),
+    RENT("الإيجارات"),
+    CONTRACTS("العقود"),
+    TASKS_MAINT("المهام والصيانة")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationsSheet(
@@ -1194,60 +1556,357 @@ fun NotificationsSheet(
     onDismiss: () -> Unit,
     onOpenFinancials: () -> Unit,
     onOpenArchive: () -> Unit,
-    onOpenProperties: () -> Unit
+    onOpenProperties: () -> Unit,
+    onOpenTasks: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
+    onOpenSystemNotificationSettings: () -> Unit = {},
+    onSyncNow: () -> Unit = {},
+    onTestNotification: () -> Unit = {},
+    onMarkNotificationRead: (Long) -> Unit = {},
+    onMarkAllRead: () -> Unit = {},
+    onDismissLog: (Long) -> Unit = {}
 ) {
     val colors = AppColors.current
+    val context = LocalContext.current
     val currency = uiState.settings.currencySymbol
     val now = System.currentTimeMillis()
-    val thirtyDays = 30L * 86_400_000L
+    val todayStart = SaudiCalendar.startOfDay(now)
+    val dayMillis = SaudiCalendar.DAY_MILLIS
 
-    val overduePayments = uiState.payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
-    val expiringTenants = uiState.tenants.filter {
-        it.isActive && it.leaseEndMillis >= now && (it.leaseEndMillis - now) <= thirtyDays
+    var selectedFilter by remember { mutableStateOf(NotificationSheetFilter.ALL) }
+    val permissionState = NotificationPermissionHelper.resolvePermissionState(context)
+
+    val rentLeadDays = uiState.settings.rentReminderDaysBefore.coerceIn(1, 14)
+    val contractLeadDays = uiState.settings.contractReminderDaysBefore.coerceIn(1, 90)
+
+    val overduePayments = uiState.payments.filter {
+        PaymentScheduleEngine.isPaymentOverdue(it, now)
     }
-    val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
+    val dueSoonPayments = uiState.payments.filter {
+        !it.isCancelled &&
+            !it.isPaidInFull &&
+            it.effectiveRemainingAmount > 0.0 &&
+            !PaymentScheduleEngine.isPaymentOverdue(it, now) &&
+            SaudiCalendar.startOfDay(it.dueDateMillis) in todayStart..(todayStart + rentLeadDays * dayMillis)
+    }
+    val expiredActiveTenants = uiState.tenants.filter {
+        it.isActive && NotificationPlanner.startOfDay(it.leaseEndMillis) < todayStart
+    }
+    val expiringTenants = uiState.tenants.filter {
+        val endStart = NotificationPlanner.startOfDay(it.leaseEndMillis)
+        it.isActive && endStart >= todayStart && (endStart - todayStart) <= contractLeadDays * dayMillis
+    }
+    val dueOpenTasks = uiState.tasks.filter {
+        !it.isCompleted &&
+            NotificationPlanner.startOfDay(it.dueDateMillis) <= todayStart + 7 * dayMillis
+    }
     val pendingExpenses = uiState.expenses.filter { it.statusEnum == ExpenseStatus.PENDING }
+    val maintenanceUnits = uiState.units.filter { it.statusEnum == UnitStatus.MAINTENANCE }
+    val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
+
+    val visibleLogs = remember(uiState.notificationLogs, selectedFilter) {
+        uiState.notificationLogs.filter { log ->
+            when (selectedFilter) {
+                NotificationSheetFilter.ALL -> true
+                NotificationSheetFilter.RENT -> log.categoryEnum == NotificationCategory.RENT_PAYMENT
+                NotificationSheetFilter.CONTRACTS -> log.categoryEnum == NotificationCategory.CONTRACT_EXPIRY
+                NotificationSheetFilter.TASKS_MAINT ->
+                    log.categoryEnum == NotificationCategory.TASK_REMINDER ||
+                        log.categoryEnum == NotificationCategory.MAINTENANCE
+            }
+        }
+    }
+
+    val showRentSection = selectedFilter == NotificationSheetFilter.ALL || selectedFilter == NotificationSheetFilter.RENT
+    val showContractsSection = selectedFilter == NotificationSheetFilter.ALL || selectedFilter == NotificationSheetFilter.CONTRACTS
+    val showTasksMaintSection = selectedFilter == NotificationSheetFilter.ALL || selectedFilter == NotificationSheetFilter.TASKS_MAINT
+    val showVacantSection = selectedFilter == NotificationSheetFilter.ALL
+
+    val hasLiveAlerts =
+        (showRentSection && (overduePayments.isNotEmpty() || dueSoonPayments.isNotEmpty())) ||
+            (showContractsSection && (expiredActiveTenants.isNotEmpty() || expiringTenants.isNotEmpty())) ||
+            (showTasksMaintSection && (dueOpenTasks.isNotEmpty() || pendingExpenses.isNotEmpty() || maintenanceUnits.isNotEmpty())) ||
+            (showVacantSection && vacantUnits.isNotEmpty())
 
     EmeraldFormBottomSheet(
         onDismiss = onDismiss,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        // Header Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Icon(Icons.Rounded.Notifications, contentDescription = null, tint = colors.primary)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("مركز الإشعارات والتنبيهات", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                Column {
+                    Text("مركز الإشعارات والتنبيهات", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    Text(
+                        "${overduePayments.size + dueSoonPayments.size + expiringTenants.size + expiredActiveTenants.size + dueOpenTasks.size + pendingExpenses.size} تنبيه نشط",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted
+                    )
+                }
             }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(
+                    onClick = onSyncNow,
+                    modifier = Modifier.testTag("notifications_sync_now_button")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "فحص وجدولة الإشعارات", tint = colors.primary)
+                }
+                IconButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenSettings()
+                    },
+                    modifier = Modifier.testTag("notifications_open_settings_button")
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "إعدادات الإشعارات", tint = colors.textMuted)
+                }
+            }
+        }
 
-            if (overduePayments.isEmpty() && expiringTenants.isEmpty() && vacantUnits.isEmpty() && pendingExpenses.isEmpty()) {
-                EmptyStateCard(
-                    icon = Icons.Rounded.CheckCircle,
-                    title = "لا توجد تنبيهات جديدة",
-                    subtitle = "جميع العقود والمدفوعات والوحدات في حالة مستقرة وممتازة."
+        // System Permission & Status Card
+        when {
+            !uiState.settings.notificationsEnabled -> {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.amberBackground,
+                    border = BorderStroke(1.dp, colors.amberBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("notifications_disabled_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = colors.amberText)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text("الإشعارات المحلية متوقفة", style = MaterialTheme.typography.titleMedium, color = colors.amberText)
+                                Text("فعّلها من الإعدادات لاستلام التنبيهات حتى عند إغلاق التطبيق", style = MaterialTheme.typography.labelSmall, color = colors.amberText)
+                            }
+                        }
+                        TextButton(onClick = {
+                            onDismiss()
+                            onOpenSettings()
+                        }) {
+                            Text("تفعيل", color = colors.primary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            permissionState == NotificationPermissionState.RUNTIME_PERMISSION_REQUIRED -> {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.errorContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("notifications_permission_banner")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.error)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("يلزم السماح بصلاحية الإشعارات", style = MaterialTheme.typography.titleMedium, color = colors.error)
+                                Text(
+                                    "امنح التطبيق صلاحية الإشعارات لوصول تنبيهات الإيجار والعقود والمهام عند إغلاق التطبيق.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onRequestNotificationPermission,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("notifications_grant_permission_button")
+                        ) {
+                            Text("منح صلاحية الإشعارات الآن", color = colors.onPrimary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            permissionState == NotificationPermissionState.SYSTEM_DISABLED -> {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.amberBackground,
+                    border = BorderStroke(1.dp, colors.amberBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("notifications_system_disabled_banner")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = colors.amberText)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("إشعارات التطبيق محظورة من الجهاز", style = MaterialTheme.typography.titleMedium, color = colors.amberText)
+                                Text("افتح إعدادات النظام وفعّل الإشعارات لاستقبال التنبيهات المجدولة.", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenSystemNotificationSettings,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colors.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("notifications_open_system_settings_button")
+                        ) {
+                            Text("فتح إعدادات الإشعارات في الجهاز", color = colors.primary)
+                        }
+                    }
+                }
+            }
+            else -> {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.successBg,
+                    border = BorderStroke(1.dp, colors.successBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("notifications_active_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                "الإشعارات المحلية مفعّلة وتعمل بالخلفية",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.successText
+                            )
+                        }
+                        TextButton(
+                            onClick = onTestNotification,
+                            modifier = Modifier.testTag("notifications_test_button")
+                        ) {
+                            Text("إشعار تجريبي", color = colors.primary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Category Filter Chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            NotificationSheetFilter.entries.forEach { filter ->
+                FilterChip(
+                    selected = selectedFilter == filter,
+                    onClick = { selectedFilter = filter },
+                    label = { Text(filter.arabicLabel) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.primary,
+                        selectedLabelColor = colors.onPrimary,
+                        labelColor = colors.textPrimary
+                    ),
+                    modifier = Modifier.testTag("notif_filter_${filter.name}")
                 )
-            } else {
+            }
+        }
+
+        if (!hasLiveAlerts && visibleLogs.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Rounded.CheckCircle,
+                title = "لا توجد تنبيهات جديدة",
+                subtitle = "جميع العقود والمدفوعات والمهام والوحدات في حالة مستقرة وممتازة."
+            )
+        } else {
+            if (showRentSection) {
                 overduePayments.forEach { p ->
+                    val daysLate = SaudiCalendar.daysOverdue(p.dueDateMillis, now)
+                    val partialNote = if (p.statusEnum == PaymentStatus.PARTIALLY_PAID) " (متبقي)" else ""
                     NotificationItemCard(
                         icon = Icons.Rounded.WarningAmber,
                         tint = colors.error,
-                        title = "دفعة متأخرة: ${p.tenantNameSnapshot}",
-                        subtitle = "مبلغ ${Formatters.formatAmount(p.amount, currency)} • استحقاق ${Formatters.formatDate(p.dueDateMillis)}",
+                        title = "دفعة متأخرة ($daysLate يوم): ${p.tenantNameSnapshot}",
+                        subtitle = "مبلغ ${Formatters.formatAmount(p.effectiveRemainingAmount, currency)}$partialNote • استحقاق ${Formatters.formatDate(p.dueDateMillis)}",
                         onClick = {
                             onDismiss()
                             onOpenFinancials()
                         }
                     )
                 }
+                dueSoonPayments.forEach { p ->
+                    val days = Formatters.daysRemaining(p.dueDateMillis).coerceAtLeast(0L)
+                    val timing = if (days == 0L) "تستحق اليوم" else "متبقي $days يوم"
+                    val partialNote = if (p.statusEnum == PaymentStatus.PARTIALLY_PAID) " (متبقي)" else ""
+                    NotificationItemCard(
+                        icon = Icons.Rounded.ReceiptLong,
+                        tint = colors.tertiary,
+                        title = "استحقاق إيجار قريب: ${p.tenantNameSnapshot}",
+                        subtitle = "$timing • مبلغ ${Formatters.formatAmount(p.effectiveRemainingAmount, currency)}$partialNote (${Formatters.formatDate(p.dueDateMillis)})",
+                        onClick = {
+                            onDismiss()
+                            onOpenFinancials()
+                        }
+                    )
+                }
+            }
+
+            if (showContractsSection) {
+                expiredActiveTenants.forEach { t ->
+                    NotificationItemCard(
+                        icon = Icons.Rounded.EventBusy,
+                        tint = colors.error,
+                        title = "عقد إيجار منتهٍ: ${t.fullName}",
+                        subtitle = "انتهى في ${Formatters.formatDate(t.leaseEndMillis)} • يرجى التجديد أو الأرشفة",
+                        onClick = {
+                            onDismiss()
+                            onOpenArchive()
+                        }
+                    )
+                }
                 expiringTenants.forEach { t ->
-                    val days = Formatters.daysRemaining(t.leaseEndMillis).coerceAtLeast(0)
+                    val days = Formatters.daysRemaining(t.leaseEndMillis).coerceAtLeast(0L)
                     NotificationItemCard(
                         icon = Icons.Rounded.EventBusy,
                         tint = colors.tertiary,
-                        title = "عقد قريب الانتهاء: ${t.fullName}",
+                        title = if (days == 0L) "عقد ينتهي اليوم: ${t.fullName}" else "عقد قريب الانتهاء: ${t.fullName}",
                         subtitle = "متبقي $days يوم • ينتهي في ${Formatters.formatDate(t.leaseEndMillis)}",
                         onClick = {
                             onDismiss()
                             onOpenArchive()
+                        }
+                    )
+                }
+            }
+
+            if (showTasksMaintSection) {
+                dueOpenTasks.forEach { task ->
+                    val taskDay = NotificationPlanner.startOfDay(task.dueDateMillis)
+                    val isOverdueTask = taskDay < todayStart
+                    NotificationItemCard(
+                        icon = Icons.Rounded.EventNote,
+                        tint = if (isOverdueTask) colors.error else colors.primary,
+                        title = "${if (isOverdueTask) "مهمة متأخرة" else "تذكير مهمة"}: ${task.title}",
+                        subtitle = "${task.categoryEnum.arabicLabel} • ${Formatters.formatDate(task.dueDateMillis)}",
+                        onClick = {
+                            onDismiss()
+                            onOpenTasks()
                         }
                     )
                 }
@@ -1256,13 +1915,28 @@ fun NotificationsSheet(
                         icon = Icons.Rounded.Build,
                         tint = colors.tertiary,
                         title = "صيانة / مصروف مستحق: ${e.title}",
-                        subtitle = "المبلغ: ${Formatters.formatAmount(e.amount, currency)}",
+                        subtitle = "المبلغ: ${Formatters.formatAmount(e.amount, currency)} • ${Formatters.formatDate(e.dateMillis)}",
                         onClick = {
                             onDismiss()
                             onOpenFinancials()
                         }
                     )
                 }
+                maintenanceUnits.forEach { u ->
+                    NotificationItemCard(
+                        icon = Icons.Rounded.Build,
+                        tint = colors.tertiary,
+                        title = "وحدة قيد الصيانة: ${u.unitNumber}",
+                        subtitle = "الدور ${u.floor} • يرجى متابعة أعمال الصيانة",
+                        onClick = {
+                            onDismiss()
+                            onOpenProperties()
+                        }
+                    )
+                }
+            }
+
+            if (showVacantSection) {
                 vacantUnits.forEach { u ->
                     NotificationItemCard(
                         icon = Icons.Rounded.DoorFront,
@@ -1276,6 +1950,119 @@ fun NotificationsSheet(
                     )
                 }
             }
+
+            // Persisted Notification Delivery Log Section
+            if (visibleLogs.isNotEmpty()) {
+                HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "سجل الإشعارات المرسلة (${visibleLogs.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                    if (visibleLogs.any { !it.isRead }) {
+                        TextButton(onClick = onMarkAllRead) {
+                            Icon(Icons.Rounded.DoneAll, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("تحديد كمقروء", color = colors.primary)
+                        }
+                    }
+                }
+                visibleLogs.take(15).forEach { log ->
+                    val logTint = when (log.categoryEnum) {
+                        NotificationCategory.RENT_PAYMENT -> colors.error
+                        NotificationCategory.CONTRACT_EXPIRY -> colors.tertiary
+                        NotificationCategory.TASK_REMINDER -> colors.primary
+                        NotificationCategory.MAINTENANCE -> colors.tertiary
+                    }
+                    NotificationLogCard(
+                        title = log.title,
+                        body = log.body,
+                        timestampLabel = Formatters.formatDateTime(log.deliveredAtMillis),
+                        isUnread = !log.isRead,
+                        tint = logTint,
+                        onClick = {
+                            onMarkNotificationRead(log.id)
+                            onDismiss()
+                            when {
+                                log.targetRoute == NavRoutes.FINANCIALS -> onOpenFinancials()
+                                log.targetRoute == NavRoutes.CONTRACTS_ARCHIVE -> onOpenArchive()
+                                log.targetRoute == NavRoutes.CALENDAR_TASKS -> onOpenTasks()
+                                else -> onOpenProperties()
+                            }
+                        },
+                        onDismissLog = { onDismissLog(log.id) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationLogCard(
+    title: String,
+    body: String,
+    timestampLabel: String,
+    isUnread: Boolean,
+    tint: Color,
+    onClick: () -> Unit,
+    onDismissLog: () -> Unit
+) {
+    val colors = AppColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isUnread) colors.primary.copy(alpha = 0.06f) else colors.canvasBg,
+        border = BorderStroke(1.dp, if (isUnread) colors.primary.copy(alpha = 0.3f) else colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isUnread) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Medium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(body, style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(timestampLabel, style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+            }
+            IconButton(onClick = onDismissLog) {
+                Icon(Icons.Rounded.Close, contentDescription = "إخفاء الإشعار", tint = colors.textMuted, modifier = Modifier.size(18.dp))
+            }
+        }
     }
 }
 
@@ -1741,4 +2528,246 @@ fun EmeraldDatePickerDialog(
         }
     }
 }
+
+@Composable
+fun ExportedFileActionSheet(
+    fileInfo: ExportedFileInfo,
+    onDismiss: () -> Unit,
+    onOpenFile: () -> Unit,
+    onSaveToDownloads: () -> Unit,
+    onSaveAsPicker: () -> Unit,
+    onShareFile: () -> Unit,
+    onShareWhatsApp: () -> Unit,
+    onShareEmail: () -> Unit
+) {
+    val colors = AppColors.current
+    val isEn = LocalAppLanguage.current == "en"
+    val isExcel = fileInfo.formatLabel.equals("XLSX", ignoreCase = true)
+    val sizeKb = ((fileInfo.file.length() + 1023L) / 1024L).coerceAtLeast(1L)
+    val sizeText = if (isEn) "${sizeKb} KB" else "${Formatters.formatCount(sizeKb.toInt())} كيلوبايت"
+
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.canvasBg,
+            border = BorderStroke(1.dp, colors.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.primary.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isExcel) Icons.Rounded.TableChart else Icons.Rounded.PictureAsPdf,
+                        contentDescription = fileInfo.formatLabel,
+                        tint = colors.primary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (isEn) "File Ready (${fileInfo.formatLabel})" else "تم تجهيز الملف (${fileInfo.formatLabel})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = fileInfo.file.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${fileInfo.title} • $sizeText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Button(
+            onClick = onOpenFile,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .testTag("export_sheet_open_button")
+        ) {
+            Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (isEn) "Open & Preview File" else "فتح ومعاينة الملف",
+                color = colors.onPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onSaveToDownloads,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.primary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("export_sheet_save_button")
+            ) {
+                Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isEn) "Save" else "حفظ بالتنزيلات",
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = onShareFile,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.primary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("export_sheet_share_button")
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isEn) "Share" else "مشاركة",
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onShareWhatsApp,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("export_sheet_whatsapp_button")
+            ) {
+                WhatsAppIcon(contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isEn) "WhatsApp" else "واتساب",
+                    color = colors.textPrimary,
+                    maxLines = 1
+                )
+            }
+            OutlinedButton(
+                onClick = onShareEmail,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("export_sheet_email_button")
+            ) {
+                Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isEn) "Email" else "بريد إلكتروني",
+                    color = colors.textPrimary,
+                    maxLines = 1
+                )
+            }
+        }
+
+        TextButton(
+            onClick = onSaveAsPicker,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .testTag("export_sheet_save_as_button")
+        ) {
+            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (isEn) "Choose custom folder (Save As...)" else "حفظ في مجلد مخصص أو Google Drive...",
+                color = colors.textMuted
+            )
+        }
+    }
+}
+
+@Composable
+fun PropertyAvatar(
+    imagePath: String,
+    accentColor: Color,
+    contentDescription: String? = null,
+    size: Dp = 46.dp,
+    cornerRadius: Dp = 12.dp,
+    testTagPrefix: String = "",
+    modifier: Modifier = Modifier
+) {
+    val imageFile = remember(imagePath) {
+        imagePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+    }
+    var showFallbackIcon by remember(imagePath) { mutableStateOf(true) }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(accentColor.copy(alpha = 0.12f))
+            .border(1.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(cornerRadius)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (imageFile == null || showFallbackIcon) {
+            Icon(
+                imageVector = Icons.Rounded.Apartment,
+                contentDescription = if (imageFile == null) contentDescription else null,
+                tint = accentColor,
+                modifier = Modifier
+                    .size(size * 0.52f)
+                    .then(
+                        if (imageFile == null && testTagPrefix.isNotBlank()) {
+                            Modifier.testTag("${testTagPrefix}_icon")
+                        } else {
+                            Modifier
+                        }
+                    )
+            )
+        }
+        if (imageFile != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (testTagPrefix.isNotBlank()) Modifier.testTag("${testTagPrefix}_image") else Modifier)
+            ) {
+                AsyncImage(
+                    model = imageFile,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { showFallbackIcon = false },
+                    onError = { showFallbackIcon = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
+
 

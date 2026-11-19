@@ -1,7 +1,12 @@
 package com.example.utils
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -11,23 +16,38 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.CalendarContract
+import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import androidx.core.content.FileProvider
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
+import com.example.data.local.AppFontOption
 import com.example.data.local.CompanySettings
 import com.example.data.local.ExpenseEntity
+import com.example.data.local.ExpenseStatus
+import com.example.data.local.OfferMediaHelper
 import com.example.data.local.PaymentCategory
+import com.example.data.local.PaymentCollectionEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
+import com.example.data.local.UnitStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.math.BigDecimal
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -35,7 +55,233 @@ object ReportExporter {
 
     private const val PAGE_WIDTH = 595
     private const val PAGE_HEIGHT = 842
-    private const val MARGIN = 36f
+    private const val MARGIN = 32f
+    private const val FOOTER_SPACE = 34f
+    private const val CONTENT_WIDTH = PAGE_WIDTH - 2f * MARGIN
+
+    const val MIME_PDF = "application/pdf"
+    const val MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    const val MIME_JSON = "application/json"
+
+    private val shareMediaSeq = AtomicInteger(0)
+
+    private sealed interface ExcelCell {
+        val styleIndex: Int
+        val displayLength: Int
+
+        data class Text(val value: String, override val styleIndex: Int) : ExcelCell {
+            override val displayLength: Int get() = value.length
+        }
+
+        data class Number(val value: Double, override val styleIndex: Int) : ExcelCell {
+            override val displayLength: Int get() = 14
+        }
+
+        data class Integer(val value: Int, override val styleIndex: Int) : ExcelCell {
+            override val displayLength: Int get() = value.toString().length + 3
+        }
+    }
+
+    private data class FontPair(val regular: Typeface, val bold: Typeface)
+
+    private data class TableColumn(val header: String, val width: Float, val alignment: Layout.Alignment)
+
+    private fun resolveReportFonts(context: Context, settings: CompanySettings): FontPair {
+        val base = runCatching {
+            when (AppFontOption.fromKey(settings.appFontKey)) {
+                AppFontOption.TAJAWAL -> ResourcesCompat.getFont(context, R.font.tajawal)
+                AppFontOption.ALMARAI -> ResourcesCompat.getFont(context, R.font.almarai)
+                AppFontOption.READEX_PRO -> ResourcesCompat.getFont(context, R.font.readex_pro)
+                AppFontOption.AMIRI -> ResourcesCompat.getFont(context, R.font.amiri)
+                AppFontOption.CUSTOM -> {
+                    val file = File(settings.customFontPath)
+                    if (settings.customFontPath.isNotBlank() && file.exists()) {
+                        Typeface.createFromFile(file)
+                    } else {
+                        ResourcesCompat.getFont(context, R.font.cairo)
+                    }
+                }
+                AppFontOption.SYSTEM -> Typeface.DEFAULT
+                AppFontOption.CAIRO -> ResourcesCompat.getFont(context, R.font.cairo)
+            }
+        }.getOrNull() ?: runCatching {
+            ResourcesCompat.getFont(context, R.font.cairo)
+        }.getOrNull() ?: Typeface.DEFAULT
+
+        val bold = runCatching { Typeface.create(base, Typeface.BOLD) }.getOrDefault(base)
+        return FontPair(regular = base, bold = bold)
+    }
+
+    private fun makeTextPaint(
+        color: Int,
+        size: Float,
+        typeface: Typeface
+    ): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        this.textSize = size
+        this.typeface = typeface
+        // StaticLayout handles alignment itself; Paint.Align MUST remain LEFT.
+        this.textAlign = Paint.Align.LEFT
+    }
+
+    private fun buildLayout(
+        text: String,
+        paint: TextPaint,
+        maxWidth: Float,
+        isRtl: Boolean,
+        alignment: Layout.Alignment = Layout.Alignment.ALIGN_NORMAL
+    ): StaticLayout {
+        val safeWidth = maxWidth.toInt().coerceAtLeast(16)
+        val safeText = text.ifEmpty { " " }
+        return StaticLayout.Builder.obtain(safeText, 0, safeText.length, paint, safeWidth)
+            .setAlignment(alignment)
+            .setTextDirection(if (isRtl) TextDirectionHeuristics.RTL else TextDirectionHeuristics.LTR)
+            .setIncludePad(false)
+            .setLineSpacing(2f, 1.05f)
+            .build()
+    }
+
+    private fun drawLayout(canvas: Canvas, layout: StaticLayout, leftX: Float, topY: Float) {
+        canvas.save()
+        canvas.translate(leftX, topY)
+        layout.draw(canvas)
+        canvas.restore()
+    }
+
+    private fun drawPageFooter(
+        canvas: Canvas,
+        pageNumber: Int,
+        officeName: String,
+        dateText: String,
+        isRtl: Boolean,
+        mutedPaint: TextPaint,
+        dividerPaint: Paint
+    ) {
+        val footerTop = PAGE_HEIGHT - MARGIN - 16f
+        canvas.drawLine(MARGIN, footerTop, PAGE_WIDTH - MARGIN, footerTop, dividerPaint)
+        val pageLabel = if (isRtl) {
+            "صفحة ${Formatters.formatCount(pageNumber)}"
+        } else {
+            "Page ${Formatters.formatCount(pageNumber)}"
+        }
+        val brand = officeName.ifBlank { "Aqar Plus" }
+        val brandAndDate = "$brand  •  $dateText"
+        val halfWidth = CONTENT_WIDTH / 2f
+
+        if (isRtl) {
+            val rightLayout = buildLayout(brandAndDate, mutedPaint, halfWidth, isRtl = true, alignment = Layout.Alignment.ALIGN_NORMAL)
+            val leftLayout = buildLayout(pageLabel, mutedPaint, halfWidth, isRtl = true, alignment = Layout.Alignment.ALIGN_OPPOSITE)
+            drawLayout(canvas, rightLayout, MARGIN + halfWidth, footerTop + 4f)
+            drawLayout(canvas, leftLayout, MARGIN, footerTop + 4f)
+        } else {
+            val leftLayout = buildLayout(brandAndDate, mutedPaint, halfWidth, isRtl = false, alignment = Layout.Alignment.ALIGN_NORMAL)
+            val rightLayout = buildLayout(pageLabel, mutedPaint, halfWidth, isRtl = false, alignment = Layout.Alignment.ALIGN_OPPOSITE)
+            drawLayout(canvas, leftLayout, MARGIN, footerTop + 4f)
+            drawLayout(canvas, rightLayout, MARGIN + halfWidth, footerTop + 4f)
+        }
+    }
+
+    private fun ensureReportsDir(context: Context): File =
+        File(context.cacheDir, "reports").apply { if (!exists()) mkdirs() }
+
+    private fun createUniqueReportFile(
+        context: Context,
+        prefix: String,
+        suffix: String = "",
+        ext: String
+    ): File {
+        val dir = ensureReportsDir(context)
+        val stamp = Formatters.formatFileTimestamp()
+        val raw = if (suffix.isNotBlank()) "${prefix}_${suffix}_$stamp" else "${prefix}_$stamp"
+        val safeBase = Formatters.sanitizeFileName(raw, fallback = "AqarPlus_$stamp")
+        var candidate = File(dir, "$safeBase.$ext")
+        var counter = 2
+        while (candidate.exists()) {
+            candidate = File(dir, "${safeBase}_$counter.$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    private fun statusLabel(status: PaymentStatus, isRtl: Boolean): String = if (isRtl) {
+        status.arabicLabel
+    } else {
+        when (status) {
+            PaymentStatus.SCHEDULED -> "Scheduled"
+            PaymentStatus.DUE -> "Due Today"
+            PaymentStatus.OVERDUE -> "Overdue"
+            PaymentStatus.PARTIALLY_PAID -> "Partially Paid"
+            PaymentStatus.PAID -> "Paid"
+            PaymentStatus.CANCELLED -> "Cancelled"
+        }
+    }
+
+    private fun paymentCategoryLabel(cat: PaymentCategory, isRtl: Boolean): String = if (isRtl) {
+        cat.arabicLabel
+    } else {
+        when (cat) {
+            PaymentCategory.RENT -> "Rent"
+            PaymentCategory.ADVANCE -> "Advance"
+            PaymentCategory.BROKERAGE_FEE -> "Brokerage Fee"
+            PaymentCategory.CANCELLATION_FEE -> "Early Termination"
+            PaymentCategory.OTHER_FEE -> "Other Fee"
+        }
+    }
+
+    private fun paymentMethodLabel(method: com.example.data.local.PaymentMethod, isRtl: Boolean): String = if (isRtl) {
+        method.arabicLabel
+    } else {
+        when (method) {
+            com.example.data.local.PaymentMethod.BANK_TRANSFER -> "Bank Transfer"
+            com.example.data.local.PaymentMethod.MADA -> "Card / Mada"
+            com.example.data.local.PaymentMethod.CASH -> "Cash"
+            com.example.data.local.PaymentMethod.CHEQUE -> "Cheque"
+        }
+    }
+
+    private fun expenseStatusLabel(status: ExpenseStatus, isRtl: Boolean): String = if (isRtl) {
+        status.arabicLabel
+    } else {
+        when (status) {
+            ExpenseStatus.PAID -> "Paid"
+            ExpenseStatus.PENDING -> "Pending"
+        }
+    }
+
+    private fun unitStatusLabel(status: UnitStatus, isRtl: Boolean): String = if (isRtl) {
+        status.arabicLabel
+    } else {
+        when (status) {
+            UnitStatus.VACANT -> "Vacant"
+            UnitStatus.OCCUPIED -> "Occupied"
+            UnitStatus.MAINTENANCE -> "Maintenance"
+            UnitStatus.NOT_ELIGIBLE -> "Not Eligible"
+        }
+    }
+
+    private fun expenseCategoryLabel(cat: com.example.data.local.ExpenseCategory, isRtl: Boolean): String = if (isRtl) {
+        cat.arabicLabel
+    } else {
+        when (cat) {
+            com.example.data.local.ExpenseCategory.MAINTENANCE -> "Maintenance"
+            com.example.data.local.ExpenseCategory.UTILITIES -> "Utilities"
+            com.example.data.local.ExpenseCategory.CLEANING -> "Cleaning"
+            com.example.data.local.ExpenseCategory.TAX_FEES -> "Taxes & Fees"
+            com.example.data.local.ExpenseCategory.OTHER -> "Other"
+        }
+    }
+
+    private fun cycleLabel(cycle: com.example.data.local.PaymentCycle, isRtl: Boolean): String = if (isRtl) {
+        cycle.arabicLabel
+    } else {
+        when (cycle) {
+            com.example.data.local.PaymentCycle.MONTHLY -> "Monthly"
+            com.example.data.local.PaymentCycle.QUARTERLY -> "Quarterly"
+            com.example.data.local.PaymentCycle.SEMI_ANNUALLY -> "Semi-Annual"
+            com.example.data.local.PaymentCycle.ANNUALLY -> "Annual"
+            com.example.data.local.PaymentCycle.CUSTOM -> "Custom"
+        }
+    }
 
     suspend fun generateFinancialReportPdf(
         context: Context,
@@ -46,529 +292,687 @@ object ReportExporter {
         payments: List<PaymentEntity>,
         expenses: List<ExpenseEntity> = emptyList()
     ): File = withContext(Dispatchers.IO) {
+        Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
+        val isRtl = settings.languageCode != "en"
+        val fonts = resolveReportFonts(context, settings)
         val pdfDocument = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create()
-        var page = pdfDocument.startPage(pageInfo)
-        var canvas = page.canvas
-        var pageNumber = 1
 
-        val emeraldPaint = Paint().apply {
-            color = Color.parseColor("#146342")
-            style = Paint.Style.FILL
-        }
-        val lightEmeraldBg = Paint().apply {
-            color = Color.parseColor("#ECFDF5")
-            style = Paint.Style.FILL
-        }
-        val cardBorderPaint = Paint().apply {
-            color = Color.parseColor("#CBD5E1")
-            style = Paint.Style.STROKE
-            strokeWidth = 1f
-        }
-        val rowAltPaint = Paint().apply {
-            color = Color.parseColor("#F8FAFC")
-            style = Paint.Style.FILL
-        }
-        val dividerPaint = Paint().apply {
-            color = Color.parseColor("#E2E8F0")
-            strokeWidth = 1f
-        }
+        try {
+            var pageNumber = 1
+            var page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
+            var canvas = page.canvas
+            val reportDateStr = Formatters.formatDate(System.currentTimeMillis())
 
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 18f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-        val headerSubPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#D1FAE5")
-            textSize = 11f
-            textAlign = Paint.Align.RIGHT
-        }
-        val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0F172A")
-            textSize = 13f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E293B")
-            textSize = 10.5f
-            textAlign = Paint.Align.RIGHT
-        }
-        val mutedPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#64748B")
-            textSize = 9.5f
-            textAlign = Paint.Align.RIGHT
-        }
+            val emeraldPaint = Paint().apply {
+                color = Color.parseColor("#146342")
+                style = Paint.Style.FILL
+            }
+            val lightEmeraldBg = Paint().apply {
+                color = Color.parseColor("#ECFDF5")
+                style = Paint.Style.FILL
+            }
+            val cardBgPaint = Paint().apply {
+                color = Color.parseColor("#F8FAFC")
+                style = Paint.Style.FILL
+            }
+            val cardBorderPaint = Paint().apply {
+                color = Color.parseColor("#CBD5E1")
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+            }
+            val rowAltPaint = Paint().apply {
+                color = Color.parseColor("#F8FAFC")
+                style = Paint.Style.FILL
+            }
+            val dividerPaint = Paint().apply {
+                color = Color.parseColor("#E2E8F0")
+                strokeWidth = 1f
+            }
 
-        canvas.drawRoundRect(
-            RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + 102f),
-            12f,
-            12f,
-            emeraldPaint
-        )
+            val titlePaint = makeTextPaint(Color.WHITE, 16.5f, fonts.bold)
+            val headerSubPaint = makeTextPaint(Color.parseColor("#D1FAE5"), 10f, fonts.regular)
+            val sectionPaint = makeTextPaint(Color.parseColor("#0F172A"), 12.5f, fonts.bold)
+            val thPaint = makeTextPaint(Color.WHITE, 9.5f, fonts.bold)
+            val bodyPaint = makeTextPaint(Color.parseColor("#1E293B"), 9.5f, fonts.regular)
+            val bodyBoldPaint = makeTextPaint(Color.parseColor("#0F172A"), 9.5f, fonts.bold)
+            val mutedPaint = makeTextPaint(Color.parseColor("#64748B"), 8.5f, fonts.regular)
 
-        val logoBitmap = if (settings.receiptShowLogo) loadBitmap(settings.logoPath) else null
-        if (logoBitmap != null) {
-            val logoSize = 64f
-            val dest = RectF(
-                MARGIN + 16f,
-                MARGIN + 18f,
-                MARGIN + 16f + logoSize,
-                MARGIN + 18f + logoSize
+            fun startNewPage() {
+                drawPageFooter(canvas, pageNumber, settings.officeName, reportDateStr, isRtl, mutedPaint, dividerPaint)
+                pdfDocument.finishPage(page)
+                pageNumber++
+                page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
+                canvas = page.canvas
+            }
+
+            // 1. Header Banner (measured dynamically so logo & wrapped text never collide)
+            val logoBitmap = if (settings.receiptShowLogo) loadBitmap(settings.logoPath) else null
+            val logoBoxSize = if (logoBitmap != null) 60f else 0f
+            val headerPadding = 14f
+            val headerTextWidth = CONTENT_WIDTH - headerPadding * 2 - (if (logoBitmap != null) logoBoxSize + 14f else 0f)
+            val headerTextLeft = if (isRtl) {
+                MARGIN + headerPadding + (if (logoBitmap != null) logoBoxSize + 14f else 0f)
+            } else {
+                MARGIN + headerPadding
+            }
+
+            val officeTitle = settings.officeName.ifBlank {
+                if (isRtl) "تقرير إدارة العقارات" else "Property Management Report"
+            }
+            val subtitleText = if (isRtl) {
+                "التقرير المالي الشامل وسجل السندات والصيانة  •  $reportDateStr"
+            } else {
+                "Comprehensive Financial, Receipts & Maintenance Report  •  $reportDateStr"
+            }
+            val rawRegInfo = if (settings.receiptShowTaxInfo) {
+                listOfNotNull(
+                    settings.crNumber.takeIf { it.isNotBlank() }?.let {
+                        (if (isRtl) "س.ت: " else "CR: ") + Formatters.formatDisplayDigits(it)
+                    },
+                    settings.vatNumber.takeIf { it.isNotBlank() }?.let {
+                        (if (isRtl) "ضريبي: " else "VAT: ") + Formatters.formatDisplayDigits(it)
+                    },
+                    settings.companyPhone.takeIf { it.isNotBlank() }?.let {
+                        (if (isRtl) "هاتف: " else "Tel: ") + Formatters.formatDisplayDigits(it)
+                    }
+                ).joinToString("  |  ")
+            } else {
+                settings.companyPhone.takeIf { it.isNotBlank() }?.let {
+                    (if (isRtl) "هاتف: " else "Tel: ") + Formatters.formatDisplayDigits(it)
+                } ?: ""
+            }
+
+            val titleLayout = buildLayout(officeTitle, titlePaint, headerTextWidth, isRtl)
+            val subLayout = buildLayout(subtitleText, headerSubPaint, headerTextWidth, isRtl)
+            val regLayout = if (rawRegInfo.isNotBlank()) buildLayout(rawRegInfo, headerSubPaint, headerTextWidth, isRtl) else null
+            val addrLayout = if (settings.companyAddress.isNotBlank()) buildLayout(settings.companyAddress, headerSubPaint, headerTextWidth, isRtl) else null
+
+            val totalHeaderTextH = titleLayout.height + 4f + subLayout.height +
+                (regLayout?.let { it.height + 3f } ?: 0f) +
+                (addrLayout?.let { it.height + 3f } ?: 0f)
+            val bannerHeight = maxOf(86f, totalHeaderTextH + headerPadding * 2)
+
+            canvas.drawRoundRect(
+                RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + bannerHeight),
+                12f,
+                12f,
+                emeraldPaint
             )
-            canvas.drawBitmap(logoBitmap, null, dest, null)
-            logoBitmap.recycle()
-        }
 
-        val textRight = PAGE_WIDTH - MARGIN - 16f
-        canvas.drawText(
-            settings.officeName.ifBlank { "تقرير إدارة العقارات" },
-            textRight,
-            MARGIN + 32f,
-            titlePaint
-        )
-        canvas.drawText(
-            "التقرير المالي الشامل وسجل السندات والصيانة  •  ${Formatters.formatDate(System.currentTimeMillis())}",
-            textRight,
-            MARGIN + 52f,
-            headerSubPaint
-        )
-        val regInfo = if (settings.receiptShowTaxInfo) {
-            listOfNotNull(
-                settings.crNumber.takeIf { it.isNotBlank() }?.let { "س.ت: $it" },
-                settings.vatNumber.takeIf { it.isNotBlank() }?.let { "ضريبي: $it" },
-                settings.companyPhone.takeIf { it.isNotBlank() }?.let { "هاتف: $it" }
-            ).joinToString("  |  ")
-        } else {
-            settings.companyPhone.takeIf { it.isNotBlank() }?.let { "هاتف: $it" } ?: ""
-        }
-        if (regInfo.isNotBlank()) {
-            canvas.drawText(regInfo, textRight, MARGIN + 72f, headerSubPaint)
-        }
-        if (settings.companyAddress.isNotBlank()) {
-            canvas.drawText(settings.companyAddress, textRight, MARGIN + 90f, headerSubPaint)
-        }
-
-        var y = MARGIN + 122f
-
-        val paidTotal = payments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
-        val pendingTotal = payments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
-        val overdueTotal = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
-        val expensesTotal = expenses.sumOf { it.amount }
-        val netTotal = paidTotal - expensesTotal
-        val cur = settings.currencySymbol
-
-        if (settings.reportShowSummaryCards) {
-            canvas.drawText("ملخص المحفظة المالية والعقارية", PAGE_WIDTH - MARGIN, y, sectionPaint)
-            y += 10f
-
-            val boxRect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + 86f)
-            canvas.drawRoundRect(boxRect, 8f, 8f, lightEmeraldBg)
-            canvas.drawRoundRect(boxRect, 8f, 8f, cardBorderPaint)
-
-            val col1X = PAGE_WIDTH - MARGIN - 14f
-            val col2X = PAGE_WIDTH / 2f + 10f
-            canvas.drawText("إجمالي المحصل: ${Formatters.formatAmount(paidTotal, cur)}", col1X, y + 22f, bodyPaint)
-            canvas.drawText("الصيانات والمصاريف: ${Formatters.formatAmount(expensesTotal, cur)}", col1X, y + 42f, bodyPaint)
-            canvas.drawText("صافي الدخل المحصل: ${Formatters.formatAmount(netTotal, cur)}", col1X, y + 62f, bodyPaint)
-
-            canvas.drawText("المبالغ المعلقة: ${Formatters.formatAmount(pendingTotal, cur)}", col2X, y + 22f, bodyPaint)
-            canvas.drawText("المتأخرات: ${Formatters.formatAmount(overdueTotal, cur)}", col2X, y + 42f, bodyPaint)
-            canvas.drawText("العقارات: ${properties.size} | الوحدات: ${units.size} | المستأجرين: ${tenants.size}", col2X, y + 62f, bodyPaint)
-
-            y += 106f
-        }
-
-        canvas.drawText("سجل السندات والمدفوعات (${payments.size})", PAGE_WIDTH - MARGIN, y, sectionPaint)
-        y += 12f
-
-        fun drawTableHeader(targetCanvas: Canvas, topY: Float): Float {
-            targetCanvas.drawRect(MARGIN, topY, PAGE_WIDTH - MARGIN, topY + 24f, emeraldPaint)
-            val thPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 9.5f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                textAlign = Paint.Align.RIGHT
-            }
-            targetCanvas.drawText("رقم السند", PAGE_WIDTH - MARGIN - 8f, topY + 16f, thPaint)
-            targetCanvas.drawText("المستأجر", PAGE_WIDTH - MARGIN - 90f, topY + 16f, thPaint)
-            targetCanvas.drawText("البيان / الفئة", PAGE_WIDTH - MARGIN - 205f, topY + 16f, thPaint)
-            targetCanvas.drawText("التاريخ", PAGE_WIDTH - MARGIN - 315f, topY + 16f, thPaint)
-            targetCanvas.drawText("الحالة", PAGE_WIDTH - MARGIN - 395f, topY + 16f, thPaint)
-            targetCanvas.drawText("المبلغ", PAGE_WIDTH - MARGIN - 460f, topY + 16f, thPaint)
-            return topY + 24f
-        }
-
-        y = drawTableHeader(canvas, y)
-
-        payments.forEachIndexed { index, payment ->
-            if (y > PAGE_HEIGHT - 60f) {
-                pdfDocument.finishPage(page)
-                pageNumber++
-                page = pdfDocument.startPage(
-                    PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-                )
-                canvas = page.canvas
-                y = MARGIN
-                y = drawTableHeader(canvas, y)
+            if (logoBitmap != null) {
+                val logoLeft = if (isRtl) MARGIN + headerPadding else PAGE_WIDTH - MARGIN - headerPadding - logoBoxSize
+                val logoTop = MARGIN + (bannerHeight - logoBoxSize) / 2f
+                canvas.drawBitmap(logoBitmap, null, RectF(logoLeft, logoTop, logoLeft + logoBoxSize, logoTop + logoBoxSize), null)
+                logoBitmap.recycle()
             }
 
-            if (index % 2 == 1) {
-                canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 24f, rowAltPaint)
+            var hy = MARGIN + headerPadding
+            drawLayout(canvas, titleLayout, headerTextLeft, hy)
+            hy += titleLayout.height + 4f
+            drawLayout(canvas, subLayout, headerTextLeft, hy)
+            hy += subLayout.height + 3f
+            if (regLayout != null) {
+                drawLayout(canvas, regLayout, headerTextLeft, hy)
+                hy += regLayout.height + 3f
             }
-            canvas.drawLine(MARGIN, y + 24f, PAGE_WIDTH - MARGIN, y + 24f, dividerPaint)
-
-            canvas.drawText(payment.receiptNumber.take(12), PAGE_WIDTH - MARGIN - 8f, y + 16f, bodyPaint)
-            canvas.drawText(payment.tenantNameSnapshot.take(16), PAGE_WIDTH - MARGIN - 90f, y + 16f, bodyPaint)
-            canvas.drawText(payment.categoryEnum.arabicLabel.take(16), PAGE_WIDTH - MARGIN - 205f, y + 16f, bodyPaint)
-            canvas.drawText(Formatters.formatDate(payment.dueDateMillis), PAGE_WIDTH - MARGIN - 315f, y + 16f, mutedPaint)
-            canvas.drawText(payment.statusEnum.arabicLabel, PAGE_WIDTH - MARGIN - 395f, y + 16f, bodyPaint)
-            canvas.drawText(Formatters.formatAmount(payment.amount, cur), PAGE_WIDTH - MARGIN - 460f, y + 16f, bodyPaint)
-            y += 24f
-        }
-
-        // Expenses Section
-        if (settings.reportShowExpensesSection && expenses.isNotEmpty()) {
-            y += 20f
-            if (y > PAGE_HEIGHT - 100f) {
-                pdfDocument.finishPage(page)
-                pageNumber++
-                page = pdfDocument.startPage(
-                    PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-                )
-                canvas = page.canvas
-                y = MARGIN
+            if (addrLayout != null) {
+                drawLayout(canvas, addrLayout, headerTextLeft, hy)
             }
-            canvas.drawText("سجل الصيانات والمصاريف (${expenses.size})", PAGE_WIDTH - MARGIN, y, sectionPaint)
-            y += 14f
 
-            expenses.forEach { expense ->
-                if (y > PAGE_HEIGHT - 50f) {
-                    pdfDocument.finishPage(page)
-                    pageNumber++
-                    page = pdfDocument.startPage(
-                        PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
+            var y = MARGIN + bannerHeight + 18f
+
+            val activePayments = payments.filter { !it.isCancelled }
+            val paidTotal = activePayments.sumOf { it.effectivePaidAmount }
+            val overdueTotal = activePayments
+                .filter { it.statusEnum == PaymentStatus.OVERDUE }
+                .sumOf { it.effectiveRemainingAmount }
+            val pendingTotal = activePayments
+                .filter {
+                    it.statusEnum == PaymentStatus.SCHEDULED ||
+                        it.statusEnum == PaymentStatus.DUE ||
+                        it.statusEnum == PaymentStatus.PARTIALLY_PAID
+                }
+                .sumOf { it.effectiveRemainingAmount }
+            val paidExpensesTotal = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
+            val expensesTotal = expenses.sumOf { it.amount }
+            val netTotal = paidTotal - paidExpensesTotal
+            val cur = settings.currencySymbol
+
+            // 2. Summary Section
+            if (settings.reportShowSummaryCards) {
+                val secTitle = if (isRtl) "ملخص المحفظة المالية والعقارية" else "Portfolio & Financial Summary"
+                val secLayout = buildLayout(secTitle, sectionPaint, CONTENT_WIDTH, isRtl)
+                drawLayout(canvas, secLayout, MARGIN, y)
+                y += secLayout.height + 8f
+
+                val colW = (CONTENT_WIDTH - 24f) / 2f
+                val rightColX = if (isRtl) PAGE_WIDTH - MARGIN - 10f - colW else MARGIN + 10f
+                val leftColX = if (isRtl) MARGIN + 10f else PAGE_WIDTH - MARGIN - 10f - colW
+
+                val vacantUnitsCount = units.count { it.statusEnum == UnitStatus.VACANT }
+                val notEligibleUnitsCount = units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }
+                val summaryPairs = if (isRtl) {
+                    listOf(
+                        "إجمالي المحصل: ${Formatters.formatAmount(paidTotal, cur)}" to
+                            "المبالغ المعلقة: ${Formatters.formatAmount(pendingTotal, cur)}",
+                        "الصيانات والمصاريف: ${Formatters.formatAmount(expensesTotal, cur)}" to
+                            "المتأخرات: ${Formatters.formatAmount(overdueTotal, cur)}",
+                        "صافي الدخل الفعلي: ${Formatters.formatAmount(netTotal, cur)}" to
+                            "العقارات: ${Formatters.formatCount(properties.size)} | الوحدات: ${Formatters.formatCount(units.size)} | الشاغرة المتاحة: ${Formatters.formatCount(vacantUnitsCount)}" +
+                            if (notEligibleUnitsCount > 0) " | غير مؤهلة: ${Formatters.formatCount(notEligibleUnitsCount)}" else ""
                     )
-                    canvas = page.canvas
+                } else {
+                    listOf(
+                        "Total Collected: ${Formatters.formatAmount(paidTotal, cur)}" to
+                            "Pending Amount: ${Formatters.formatAmount(pendingTotal, cur)}",
+                        "Total Expenses: ${Formatters.formatAmount(expensesTotal, cur)}" to
+                            "Overdue Amount: ${Formatters.formatAmount(overdueTotal, cur)}",
+                        "Net Income: ${Formatters.formatAmount(netTotal, cur)}" to
+                            "Properties: ${Formatters.formatCount(properties.size)} | Units: ${Formatters.formatCount(units.size)} | Vacant: ${Formatters.formatCount(vacantUnitsCount)}" +
+                            if (notEligibleUnitsCount > 0) " | Not Eligible: ${Formatters.formatCount(notEligibleUnitsCount)}" else ""
+                    )
+                }
+
+                val pairLayouts = summaryPairs.map { (c1, c2) ->
+                    buildLayout(c1, bodyBoldPaint, colW, isRtl) to buildLayout(c2, bodyPaint, colW, isRtl)
+                }
+                val boxContentH = pairLayouts.sumOf { (l1, l2) -> maxOf(l1.height, l2.height) + 8 }.toFloat() + 14f
+
+                val boxRect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + boxContentH)
+                canvas.drawRoundRect(boxRect, 8f, 8f, lightEmeraldBg)
+                canvas.drawRoundRect(boxRect, 8f, 8f, cardBorderPaint)
+
+                var sy = y + 10f
+                pairLayouts.forEach { (l1, l2) ->
+                    drawLayout(canvas, l1, rightColX, sy)
+                    drawLayout(canvas, l2, leftColX, sy)
+                    sy += maxOf(l1.height, l2.height) + 8f
+                }
+                y += boxContentH + 16f
+            }
+
+            // 3. Payments Table
+            val payTitle = if (isRtl) {
+                "سجل السندات والمدفوعات (${Formatters.formatCount(payments.size)})"
+            } else {
+                "Receipts & Payments Ledger (${Formatters.formatCount(payments.size)})"
+            }
+            val payTitleLayout = buildLayout(payTitle, sectionPaint, CONTENT_WIDTH, isRtl)
+            if (y + payTitleLayout.height + 60f > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                startNewPage()
+                y = MARGIN
+            }
+            drawLayout(canvas, payTitleLayout, MARGIN, y)
+            y += payTitleLayout.height + 8f
+
+            // Total width = 531f
+            val columns = if (isRtl) {
+                listOf(
+                    TableColumn("رقم السند", 76f, Layout.Alignment.ALIGN_NORMAL),
+                    TableColumn("المستأجر", 112f, Layout.Alignment.ALIGN_NORMAL),
+                    TableColumn("البيان / الفئة", 98f, Layout.Alignment.ALIGN_NORMAL),
+                    TableColumn("التاريخ", 74f, Layout.Alignment.ALIGN_CENTER),
+                    TableColumn("الحالة", 66f, Layout.Alignment.ALIGN_CENTER),
+                    TableColumn("المبلغ", 105f, Layout.Alignment.ALIGN_OPPOSITE)
+                )
+            } else {
+                listOf(
+                    TableColumn("Receipt #", 76f, Layout.Alignment.ALIGN_NORMAL),
+                    TableColumn("Tenant", 112f, Layout.Alignment.ALIGN_NORMAL),
+                    TableColumn("Category", 98f, Layout.Alignment.ALIGN_NORMAL),
+                    TableColumn("Date", 74f, Layout.Alignment.ALIGN_CENTER),
+                    TableColumn("Status", 66f, Layout.Alignment.ALIGN_CENTER),
+                    TableColumn("Amount", 105f, Layout.Alignment.ALIGN_OPPOSITE)
+                )
+            }
+
+            fun columnXPositions(): List<Float> {
+                val positions = mutableListOf<Float>()
+                if (isRtl) {
+                    var cursorRight = PAGE_WIDTH - MARGIN
+                    for (col in columns) {
+                        cursorRight -= col.width
+                        positions.add(cursorRight)
+                    }
+                } else {
+                    var cursorLeft = MARGIN
+                    for (col in columns) {
+                        positions.add(cursorLeft)
+                        cursorLeft += col.width
+                    }
+                }
+                return positions
+            }
+
+            val colLefts = columnXPositions()
+
+            fun drawPaymentTableHeader(topY: Float): Float {
+                val headerLayouts = columns.map { col ->
+                    buildLayout(col.header, thPaint, col.width - 8f, isRtl, col.alignment)
+                }
+                val h = (headerLayouts.maxOfOrNull { it.height } ?: 14) + 12f
+                canvas.drawRect(MARGIN, topY, PAGE_WIDTH - MARGIN, topY + h, emeraldPaint)
+                headerLayouts.forEachIndexed { idx, layout ->
+                    drawLayout(canvas, layout, colLefts[idx] + 4f, topY + (h - layout.height) / 2f)
+                }
+                return topY + h
+            }
+
+            y = drawPaymentTableHeader(y)
+
+            if (payments.isEmpty()) {
+                val emptyText = if (isRtl) "لا توجد سندات أو مدفوعات مسجلة" else "No payments recorded"
+                val emptyLayout = buildLayout(emptyText, mutedPaint, CONTENT_WIDTH - 16f, isRtl, Layout.Alignment.ALIGN_CENTER)
+                val rowH = emptyLayout.height + 16f
+                canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + rowH, cardBgPaint)
+                canvas.drawLine(MARGIN, y + rowH, PAGE_WIDTH - MARGIN, y + rowH, dividerPaint)
+                drawLayout(canvas, emptyLayout, MARGIN + 8f, y + 8f)
+                y += rowH
+            } else {
+                payments.forEachIndexed { index, payment ->
+                    val amountText = if (payment.statusEnum == PaymentStatus.PARTIALLY_PAID) {
+                        "${Formatters.formatAmount(payment.effectivePaidAmount, cur)} / ${Formatters.formatAmount(payment.amount, cur)}"
+                    } else {
+                        Formatters.formatAmount(payment.amount, cur)
+                    }
+                    val catText = buildString {
+                        append(paymentCategoryLabel(payment.categoryEnum, isRtl))
+                        if (payment.installmentNumber > 0 && payment.installmentsTotal > 0) {
+                            append(" (${Formatters.formatCount(payment.installmentNumber)}/${Formatters.formatCount(payment.installmentsTotal)})")
+                        }
+                    }
+                    val cellValues = listOf(
+                        Formatters.formatDisplayDigits(payment.receiptNumber),
+                        payment.tenantNameSnapshot.ifBlank { "-" },
+                        catText,
+                        Formatters.formatDate(payment.dueDateMillis),
+                        statusLabel(payment.statusEnum, isRtl),
+                        amountText
+                    )
+                    val cellLayouts = cellValues.mapIndexed { idx, text ->
+                        val paintToUse = when (idx) {
+                            3 -> mutedPaint
+                            5 -> bodyBoldPaint
+                            else -> bodyPaint
+                        }
+                        buildLayout(text, paintToUse, columns[idx].width - 8f, isRtl, columns[idx].alignment)
+                    }
+                    val rowH = (cellLayouts.maxOfOrNull { it.height } ?: 14) + 10f
+
+                    if (y + rowH > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                        startNewPage()
+                        y = MARGIN
+                        y = drawPaymentTableHeader(y)
+                    }
+
+                    if (index % 2 == 1) {
+                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + rowH, rowAltPaint)
+                    }
+                    canvas.drawLine(MARGIN, y + rowH, PAGE_WIDTH - MARGIN, y + rowH, dividerPaint)
+
+                    cellLayouts.forEachIndexed { idx, layout ->
+                        drawLayout(canvas, layout, colLefts[idx] + 4f, y + (rowH - layout.height) / 2f)
+                    }
+                    y += rowH
+                }
+            }
+
+            // 4. Expenses Section
+            if (settings.reportShowExpensesSection && expenses.isNotEmpty()) {
+                y += 18f
+                val expHeaderText = if (isRtl) {
+                    "سجل الصيانات والمصاريف (${Formatters.formatCount(expenses.size)})"
+                } else {
+                    "Maintenance & Expenses (${Formatters.formatCount(expenses.size)})"
+                }
+                val expHeaderLayout = buildLayout(expHeaderText, sectionPaint, CONTENT_WIDTH, isRtl)
+                if (y + expHeaderLayout.height + 40f > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                    startNewPage()
                     y = MARGIN
                 }
-                val loc = listOf(expense.propertyNameSnapshot, expense.unitNumberSnapshot).filter { it.isNotBlank() }.joinToString(" - ")
-                val line = "${expense.title} (${expense.categoryEnum.arabicLabel}) | $loc | ${Formatters.formatAmount(expense.amount, cur)} | ${Formatters.formatDate(expense.dateMillis)} | ${expense.statusEnum.arabicLabel}"
-                val staticLayout = StaticLayout.Builder.obtain(line, 0, line.length, mutedPaint, (PAGE_WIDTH - 2 * MARGIN).toInt())
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .build()
-                canvas.save()
-                canvas.translate(MARGIN, y)
-                staticLayout.draw(canvas)
-                canvas.restore()
-                y += staticLayout.height + 6f
-            }
-        }
+                drawLayout(canvas, expHeaderLayout, MARGIN, y)
+                y += expHeaderLayout.height + 8f
 
-        // Tenants & Fees Section
-        if (settings.reportShowContractsSection && tenants.isNotEmpty()) {
-            y += 18f
-            if (y > PAGE_HEIGHT - 100f) {
-                pdfDocument.finishPage(page)
-                pageNumber++
-                page = pdfDocument.startPage(
-                    PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-                )
-                canvas = page.canvas
-                y = MARGIN
+                expenses.forEachIndexed { idx, expense ->
+                    val loc = listOf(expense.propertyNameSnapshot, expense.unitNumberSnapshot)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" - ")
+                    val line = buildString {
+                        append(expense.title)
+                        append(" (").append(expenseCategoryLabel(expense.categoryEnum, isRtl)).append(")")
+                        if (loc.isNotBlank()) append("  •  ").append(loc)
+                        append("  •  ").append(Formatters.formatAmount(expense.amount, cur))
+                        append("  •  ").append(Formatters.formatDate(expense.dateMillis))
+                        append("  •  ").append(expenseStatusLabel(expense.statusEnum, isRtl))
+                    }
+                    val lineLayout = buildLayout(line, bodyPaint, CONTENT_WIDTH - 16f, isRtl)
+                    val rowH = lineLayout.height + 10f
+                    if (y + rowH > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                        startNewPage()
+                        y = MARGIN
+                    }
+                    if (idx % 2 == 1) {
+                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + rowH, rowAltPaint)
+                    }
+                    canvas.drawLine(MARGIN, y + rowH, PAGE_WIDTH - MARGIN, y + rowH, dividerPaint)
+                    drawLayout(canvas, lineLayout, MARGIN + 8f, y + 5f)
+                    y += rowH
+                }
             }
-            canvas.drawText("ملخص عقود المستأجرين والرسوم المرتبطة", PAGE_WIDTH - MARGIN, y, sectionPaint)
-            y += 14f
 
-            tenants.forEach { tenant ->
-                if (y > PAGE_HEIGHT - 50f) {
-                    pdfDocument.finishPage(page)
-                    pageNumber++
-                    page = pdfDocument.startPage(
-                        PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
-                    )
-                    canvas = page.canvas
+            // 5. Tenants & Fees Section
+            if (settings.reportShowContractsSection && tenants.isNotEmpty()) {
+                y += 18f
+                val conHeaderText = if (isRtl) {
+                    "ملخص عقود المستأجرين والرسوم المرتبطة (${Formatters.formatCount(tenants.size)})"
+                } else {
+                    "Tenants & Lease Fees Summary (${Formatters.formatCount(tenants.size)})"
+                }
+                val conHeaderLayout = buildLayout(conHeaderText, sectionPaint, CONTENT_WIDTH, isRtl)
+                if (y + conHeaderLayout.height + 45f > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                    startNewPage()
                     y = MARGIN
                 }
-                val line = "${tenant.fullName} | ${tenant.primaryPhone} | الإيجار: ${Formatters.formatAmount(tenant.rentAmount, cur)} (${tenant.cycleEnum.arabicLabel}) | سعي: ${Formatters.formatAmount(tenant.brokerageFee, cur)} | إلغاء مبكر: ${Formatters.formatAmount(tenant.earlyCancellationFee, cur)}"
-                val staticLayout = StaticLayout.Builder.obtain(line, 0, line.length, mutedPaint, (PAGE_WIDTH - 2 * MARGIN).toInt())
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .build()
-                canvas.save()
-                canvas.translate(MARGIN, y)
-                staticLayout.draw(canvas)
-                canvas.restore()
-                y += staticLayout.height + 8f
+                drawLayout(canvas, conHeaderLayout, MARGIN, y)
+                y += conHeaderLayout.height + 8f
+
+                tenants.forEachIndexed { idx, tenant ->
+                    val line = if (isRtl) {
+                        "${tenant.fullName}  |  ${Formatters.formatDisplayDigits(tenant.primaryPhone)}  |  " +
+                            "الإيجار: ${Formatters.formatAmount(tenant.rentAmount, cur)} (${cycleLabel(tenant.cycleEnum, true)})  |  " +
+                            "سعي: ${Formatters.formatAmount(tenant.brokerageFee, cur)}  |  " +
+                            "إلغاء مبكر: ${Formatters.formatAmount(tenant.earlyCancellationFee, cur)}"
+                    } else {
+                        "${tenant.fullName}  |  ${Formatters.formatDisplayDigits(tenant.primaryPhone)}  |  " +
+                            "Rent: ${Formatters.formatAmount(tenant.rentAmount, cur)} (${cycleLabel(tenant.cycleEnum, false)})  |  " +
+                            "Brokerage: ${Formatters.formatAmount(tenant.brokerageFee, cur)}  |  " +
+                            "Penalty: ${Formatters.formatAmount(tenant.earlyCancellationFee, cur)}"
+                    }
+                    val lineLayout = buildLayout(line, bodyPaint, CONTENT_WIDTH - 16f, isRtl)
+                    val rowH = lineLayout.height + 10f
+                    if (y + rowH > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                        startNewPage()
+                        y = MARGIN
+                    }
+                    if (idx % 2 == 1) {
+                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + rowH, rowAltPaint)
+                    }
+                    canvas.drawLine(MARGIN, y + rowH, PAGE_WIDTH - MARGIN, y + rowH, dividerPaint)
+                    drawLayout(canvas, lineLayout, MARGIN + 8f, y + 5f)
+                    y += rowH
+                }
             }
-        }
 
-        pdfDocument.finishPage(page)
+            drawPageFooter(canvas, pageNumber, settings.officeName, reportDateStr, isRtl, mutedPaint, dividerPaint)
+            pdfDocument.finishPage(page)
 
-        val dir = File(context.cacheDir, "reports").apply { if (!exists()) mkdirs() }
-        val file = File(dir, "Emerald_Estate_Report_${System.currentTimeMillis()}.pdf")
-        FileOutputStream(file).use { out ->
-            pdfDocument.writeTo(out)
+            val file = createUniqueReportFile(context, "AqarPlus_Financial_Report", ext = "pdf")
+            FileOutputStream(file).use { out ->
+                pdfDocument.writeTo(out)
+            }
+            file
+        } finally {
+            pdfDocument.close()
         }
-        pdfDocument.close()
-        file
     }
 
     suspend fun generateSingleReceiptPdf(
         context: Context,
         settings: CompanySettings,
         payment: PaymentEntity,
-        tenantPhone: String = ""
+        tenantPhone: String = "",
+        collection: PaymentCollectionEntity? = null
     ): File = withContext(Dispatchers.IO) {
+        Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
+        val isRtl = settings.languageCode != "en"
+        val fonts = resolveReportFonts(context, settings)
         val pdfDocument = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, 580, 1).create()
-        val page = pdfDocument.startPage(pageInfo)
-        val canvas = page.canvas
 
-        val templateStyle = settings.receiptTemplateStyle
-        val isMinimal = templateStyle == "MODERN_MINIMAL"
-        val isExecutive = templateStyle == "EXECUTIVE_BORDERED"
+        try {
+            val templateStyle = settings.receiptTemplateStyle
+            val isMinimal = templateStyle == "MODERN_MINIMAL"
+            val isExecutive = templateStyle == "EXECUTIVE_BORDERED"
 
-        val headerBgColor = when {
-            isExecutive -> Color.parseColor("#1E293B")
-            isMinimal -> Color.parseColor("#F1F5F9")
-            else -> Color.parseColor("#146342")
-        }
-        val accentColor = when {
-            isExecutive -> Color.parseColor("#B45309")
-            else -> Color.parseColor("#146342")
-        }
-
-        val headerPaint = Paint().apply { color = headerBgColor }
-        val accentPaint = Paint().apply { color = accentColor }
-        val borderPaint = Paint().apply {
-            color = if (isExecutive) Color.parseColor("#B45309") else Color.parseColor("#CBD5E1")
-            style = Paint.Style.STROKE
-            strokeWidth = if (isExecutive) 2.5f else 1.5f
-        }
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isMinimal) Color.parseColor("#0F172A") else Color.WHITE
-            textSize = 18f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-        val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = when {
-                isMinimal -> Color.parseColor("#475569")
-                isExecutive -> Color.parseColor("#FDE68A")
-                else -> Color.parseColor("#D1FAE5")
+            val headerBgColor = when {
+                isExecutive -> Color.parseColor("#1E293B")
+                isMinimal -> Color.parseColor("#F1F5F9")
+                else -> Color.parseColor("#146342")
             }
-            textSize = 11f
-            textAlign = Paint.Align.RIGHT
-        }
-        val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#64748B")
-            textSize = 11f
-            textAlign = Paint.Align.RIGHT
-        }
-        val valuePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0F172A")
-            textSize = 12.5f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-        val dividerPaint = Paint().apply {
-            color = Color.parseColor("#E2E8F0")
-            strokeWidth = 1f
-        }
+            val accentColor = when {
+                isExecutive -> Color.parseColor("#B45309")
+                else -> Color.parseColor("#146342")
+            }
 
-        canvas.drawRoundRect(RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, 544f), 14f, 14f, borderPaint)
-        canvas.drawRoundRect(RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + 94f), 14f, 14f, headerPaint)
-        if (isMinimal || isExecutive) {
-            canvas.drawRect(MARGIN, MARGIN + 90f, PAGE_WIDTH - MARGIN, MARGIN + 95f, accentPaint)
-        }
+            val headerPaint = Paint().apply { color = headerBgColor }
+            val accentPaint = Paint().apply { color = accentColor }
+            val borderPaint = Paint().apply {
+                color = if (isExecutive) Color.parseColor("#B45309") else Color.parseColor("#CBD5E1")
+                style = Paint.Style.STROKE
+                strokeWidth = if (isExecutive) 2.5f else 1.5f
+            }
+            val titlePaint = makeTextPaint(
+                if (isMinimal) Color.parseColor("#0F172A") else Color.WHITE,
+                17f,
+                fonts.bold
+            )
+            val subPaint = makeTextPaint(
+                when {
+                    isMinimal -> Color.parseColor("#475569")
+                    isExecutive -> Color.parseColor("#FDE68A")
+                    else -> Color.parseColor("#D1FAE5")
+                },
+                10.5f,
+                fonts.regular
+            )
+            val labelPaint = makeTextPaint(Color.parseColor("#64748B"), 10.5f, fonts.regular)
+            val valuePaint = makeTextPaint(Color.parseColor("#0F172A"), 11.5f, fonts.bold)
+            val footerPaint = makeTextPaint(Color.parseColor("#64748B"), 9.5f, fonts.regular)
+            val dividerPaint = Paint().apply {
+                color = Color.parseColor("#E2E8F0")
+                strokeWidth = 1f
+            }
 
-        val logoBitmap = if (settings.receiptShowLogo) loadBitmap(settings.logoPath) else null
-        if (logoBitmap != null) {
-            canvas.drawBitmap(
-                logoBitmap,
-                null,
-                RectF(MARGIN + 16f, MARGIN + 14f, MARGIN + 80f, MARGIN + 78f),
+            val logoBitmap = if (settings.receiptShowLogo) loadBitmap(settings.logoPath) else null
+            val logoBoxSize = if (logoBitmap != null) 60f else 0f
+            val innerPad = 16f
+            val headerTextWidth = CONTENT_WIDTH - innerPad * 2 - (if (logoBitmap != null) logoBoxSize + 14f else 0f)
+            val headerTextLeft = if (isRtl) {
+                MARGIN + innerPad + (if (logoBitmap != null) logoBoxSize + 14f else 0f)
+            } else {
+                MARGIN + innerPad
+            }
+
+            val displayReceiptNumber = collection?.receiptNumber?.ifBlank { payment.receiptNumber } ?: payment.receiptNumber
+            val displayMethod = collection?.methodEnum ?: payment.methodEnum
+            val displayPaidDate = collection?.collectedAtMillis ?: payment.paidDateMillis
+            val displayNotes = collection?.notes?.takeIf { it.isNotBlank() } ?: payment.notes
+
+            val officeHeader = settings.officeName.ifBlank { if (isRtl) "سند قبض مالي" else "Payment Receipt" }
+            val receiptSub = if (isRtl) {
+                "سند رقم: ${Formatters.formatDisplayDigits(displayReceiptNumber)}  •  الحالة: ${statusLabel(payment.statusEnum, true)}"
+            } else {
+                "Receipt #: ${Formatters.formatDisplayDigits(displayReceiptNumber)}  •  Status: ${statusLabel(payment.statusEnum, false)}"
+            }
+            val taxLine = if (settings.receiptShowTaxInfo) {
+                listOfNotNull(
+                    settings.crNumber.takeIf { it.isNotBlank() }?.let {
+                        (if (isRtl) "س.ت: " else "CR: ") + Formatters.formatDisplayDigits(it)
+                    },
+                    settings.vatNumber.takeIf { it.isNotBlank() }?.let {
+                        (if (isRtl) "ر.ض: " else "VAT: ") + Formatters.formatDisplayDigits(it)
+                    },
+                    settings.companyPhone.takeIf { it.isNotBlank() }?.let {
+                        (if (isRtl) "هاتف: " else "Tel: ") + Formatters.formatDisplayDigits(it)
+                    }
+                ).joinToString("  |  ")
+            } else {
+                settings.companyPhone.takeIf { it.isNotBlank() }?.let {
+                    (if (isRtl) "هاتف: " else "Tel: ") + Formatters.formatDisplayDigits(it)
+                } ?: ""
+            }
+
+            val titleLayout = buildLayout(officeHeader, titlePaint, headerTextWidth, isRtl)
+            val subLayout = buildLayout(receiptSub, subPaint, headerTextWidth, isRtl)
+            val taxLayout = if (taxLine.isNotBlank()) buildLayout(taxLine, subPaint, headerTextWidth, isRtl) else null
+            val headerHeight = maxOf(
+                88f,
+                titleLayout.height + 4f + subLayout.height + (taxLayout?.let { it.height + 4f } ?: 0f) + innerPad * 2
+            )
+
+            val rows = buildList {
+                if (isRtl) {
+                    add("استلمنا من السيد / السادة:" to payment.tenantNameSnapshot.ifBlank { "-" })
+                    if (settings.receiptShowTenantPhone && tenantPhone.isNotBlank()) {
+                        add("رقم جوال المستأجر:" to Formatters.formatDisplayDigits(tenantPhone))
+                    }
+                    if (settings.receiptShowUnitDetails) {
+                        val unitDesc = listOf(payment.propertyNameSnapshot, payment.unitNumberSnapshot)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" - ")
+                            .ifBlank { "غير محدد" }
+                        add("العقار / الوحدة:" to unitDesc)
+                    }
+                    if (collection != null) {
+                        add("المبلغ المحصل بهذا الإيصال:" to Formatters.formatAmount(collection.amount, settings.currencySymbol))
+                        add("إجمالي الدفعة / المتبقي:" to "${Formatters.formatAmount(payment.amount, settings.currencySymbol)} (المتبقي: ${Formatters.formatAmount(payment.effectiveRemainingAmount, settings.currencySymbol)})")
+                    } else {
+                        add("مبلغ الدفعة:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
+                        if (payment.effectivePaidAmount > 0.0 && payment.effectiveRemainingAmount > 0.0) {
+                            add("المحصل / المتبقي:" to "${Formatters.formatAmount(payment.effectivePaidAmount, settings.currencySymbol)} / ${Formatters.formatAmount(payment.effectiveRemainingAmount, settings.currencySymbol)}")
+                        }
+                    }
+                    val catDesc = buildString {
+                        append(paymentCategoryLabel(payment.categoryEnum, true))
+                        if (payment.installmentNumber > 0 && payment.installmentsTotal > 0) {
+                            append(" • دفعة ${Formatters.formatCount(payment.installmentNumber)} من ${Formatters.formatCount(payment.installmentsTotal)}")
+                        }
+                    }
+                    add("وذلك عن:" to catDesc)
+                    add("طريقة الدفع:" to paymentMethodLabel(displayMethod, true))
+                    add("تاريخ الاستحقاق:" to Formatters.formatDate(payment.dueDateMillis))
+                    add("تاريخ السداد:" to (displayPaidDate?.let { Formatters.formatDate(it) } ?: "غير مسدد بعد"))
+                    if (settings.receiptShowNotes) {
+                        add("ملاحظات:" to displayNotes.ifBlank { "-" })
+                    }
+                } else {
+                    add("Received From:" to payment.tenantNameSnapshot.ifBlank { "-" })
+                    if (settings.receiptShowTenantPhone && tenantPhone.isNotBlank()) {
+                        add("Tenant Phone:" to Formatters.formatDisplayDigits(tenantPhone))
+                    }
+                    if (settings.receiptShowUnitDetails) {
+                        val unitDesc = listOf(payment.propertyNameSnapshot, payment.unitNumberSnapshot)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" - ")
+                            .ifBlank { "N/A" }
+                        add("Property / Unit:" to unitDesc)
+                    }
+                    if (collection != null) {
+                        add("Collected Amount:" to Formatters.formatAmount(collection.amount, settings.currencySymbol))
+                        add("Installment / Remaining:" to "${Formatters.formatAmount(payment.amount, settings.currencySymbol)} (Rem: ${Formatters.formatAmount(payment.effectiveRemainingAmount, settings.currencySymbol)})")
+                    } else {
+                        add("Amount:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
+                        if (payment.effectivePaidAmount > 0.0 && payment.effectiveRemainingAmount > 0.0) {
+                            add("Paid / Remaining:" to "${Formatters.formatAmount(payment.effectivePaidAmount, settings.currencySymbol)} / ${Formatters.formatAmount(payment.effectiveRemainingAmount, settings.currencySymbol)}")
+                        }
+                    }
+                    val catDesc = buildString {
+                        append(paymentCategoryLabel(payment.categoryEnum, false))
+                        if (payment.installmentNumber > 0 && payment.installmentsTotal > 0) {
+                            append(" • #${Formatters.formatCount(payment.installmentNumber)}/${Formatters.formatCount(payment.installmentsTotal)}")
+                        }
+                    }
+                    add("Category:" to catDesc)
+                    add("Payment Method:" to paymentMethodLabel(displayMethod, false))
+                    add("Due Date:" to Formatters.formatDate(payment.dueDateMillis))
+                    add("Paid Date:" to (displayPaidDate?.let { Formatters.formatDate(it) } ?: "Unpaid"))
+                    if (settings.receiptShowNotes) {
+                        add("Notes:" to displayNotes.ifBlank { "-" })
+                    }
+                }
+            }
+
+            val labelW = 148f
+            val valueW = CONTENT_WIDTH - innerPad * 2 - labelW - 12f
+            val measuredRows = rows.map { (label, value) ->
+                val lLayout = buildLayout(label, labelPaint, labelW, isRtl)
+                val vLayout = buildLayout(value, valuePaint, valueW, isRtl, Layout.Alignment.ALIGN_OPPOSITE)
+                Triple(lLayout, vLayout, maxOf(lLayout.height, vLayout.height) + 16f)
+            }
+
+            val footerNoteLayout = if (settings.receiptShowNotes && settings.receiptFooterNote.isNotBlank()) {
+                buildLayout(settings.receiptFooterNote, footerPaint, CONTENT_WIDTH - innerPad * 2, isRtl, Layout.Alignment.ALIGN_CENTER)
+            } else {
                 null
-            )
-            logoBitmap.recycle()
-        }
-
-        val rightX = PAGE_WIDTH - MARGIN - 18f
-        canvas.drawText(settings.officeName.ifBlank { "سند قبض مالي" }, rightX, MARGIN + 34f, titlePaint)
-        canvas.drawText("سند رقم: ${payment.receiptNumber}  •  الحالة: ${payment.statusEnum.arabicLabel}", rightX, MARGIN + 56f, subPaint)
-        val taxLine = if (settings.receiptShowTaxInfo) {
-            listOfNotNull(
-                settings.crNumber.takeIf { it.isNotBlank() }?.let { "س.ت: $it" },
-                settings.vatNumber.takeIf { it.isNotBlank() }?.let { "ر.ض: $it" },
-                settings.companyPhone.takeIf { it.isNotBlank() }?.let { "هاتف: $it" }
-            ).joinToString("  |  ")
-        } else {
-            settings.companyPhone.takeIf { it.isNotBlank() }?.let { "هاتف: $it" } ?: ""
-        }
-        if (taxLine.isNotBlank()) {
-            canvas.drawText(taxLine, rightX, MARGIN + 76f, subPaint)
-        }
-
-        var y = MARGIN + 126f
-        val rows = buildList {
-            add("استلمنا من السيد / السادة:" to payment.tenantNameSnapshot)
-            if (settings.receiptShowTenantPhone && tenantPhone.isNotBlank()) {
-                add("رقم جوال المستأجر:" to tenantPhone)
             }
-            if (settings.receiptShowUnitDetails) {
-                val unitDesc = listOf(payment.propertyNameSnapshot, payment.unitNumberSnapshot)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" - ")
-                    .ifBlank { "غير محدد" }
-                add("العقار / الوحدة:" to unitDesc)
+
+            val bodyHeight = measuredRows.sumOf { it.third.toDouble() }.toFloat() + 24f +
+                (footerNoteLayout?.let { it.height + 20f } ?: 12f)
+            val cardHeight = maxOf(500f, headerHeight + bodyHeight)
+            val dynamicPageHeight = (MARGIN * 2 + cardHeight).toInt().coerceAtLeast(580)
+
+            val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, dynamicPageHeight, 1).create()
+            val page = pdfDocument.startPage(pageInfo)
+            val canvas = page.canvas
+
+            canvas.drawRoundRect(
+                RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + cardHeight),
+                14f,
+                14f,
+                borderPaint
+            )
+            canvas.drawRoundRect(
+                RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + headerHeight),
+                14f,
+                14f,
+                headerPaint
+            )
+            if (isMinimal || isExecutive) {
+                canvas.drawRect(MARGIN, MARGIN + headerHeight - 4f, PAGE_WIDTH - MARGIN, MARGIN + headerHeight + 1f, accentPaint)
             }
-            add("مبلغ وقدره:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
-            add("وذلك عن:" to payment.categoryEnum.arabicLabel)
-            add("طريقة الدفع:" to payment.methodEnum.arabicLabel)
-            add("تاريخ الاستحقاق:" to Formatters.formatDate(payment.dueDateMillis))
-            add("تاريخ السداد:" to (payment.paidDateMillis?.let { Formatters.formatDate(it) } ?: "غير مسدد بعد"))
-            if (settings.receiptShowNotes) {
-                add("ملاحظات:" to payment.notes.ifBlank { "-" })
+
+            if (logoBitmap != null) {
+                val logoLeft = if (isRtl) MARGIN + innerPad else PAGE_WIDTH - MARGIN - innerPad - logoBoxSize
+                val logoTop = MARGIN + (headerHeight - logoBoxSize) / 2f
+                canvas.drawBitmap(logoBitmap, null, RectF(logoLeft, logoTop, logoLeft + logoBoxSize, logoTop + logoBoxSize), null)
+                logoBitmap.recycle()
             }
+
+            var hy = MARGIN + innerPad
+            drawLayout(canvas, titleLayout, headerTextLeft, hy)
+            hy += titleLayout.height + 4f
+            drawLayout(canvas, subLayout, headerTextLeft, hy)
+            hy += subLayout.height + 4f
+            if (taxLayout != null) {
+                drawLayout(canvas, taxLayout, headerTextLeft, hy)
+            }
+
+            var y = MARGIN + headerHeight + 16f
+            val labelLeft = if (isRtl) PAGE_WIDTH - MARGIN - innerPad - labelW else MARGIN + innerPad
+            val valueLeft = if (isRtl) MARGIN + innerPad else MARGIN + innerPad + labelW + 12f
+
+            measuredRows.forEachIndexed { idx, (lLayout, vLayout, rowH) ->
+                val textY = y + 6f
+                drawLayout(canvas, lLayout, labelLeft, textY)
+                drawLayout(canvas, vLayout, valueLeft, textY)
+                if (idx < measuredRows.lastIndex) {
+                    canvas.drawLine(MARGIN + innerPad, y + rowH - 2f, PAGE_WIDTH - MARGIN - innerPad, y + rowH - 2f, dividerPaint)
+                }
+                y += rowH
+            }
+
+            if (footerNoteLayout != null) {
+                y += 10f
+                drawLayout(canvas, footerNoteLayout, MARGIN + innerPad, y)
+            }
+
+            pdfDocument.finishPage(page)
+            val safeReceipt = Formatters.sanitizeFileName(displayReceiptNumber, fallback = "Receipt")
+            val file = createUniqueReportFile(context, "AqarPlus_Receipt", safeReceipt, "pdf")
+            FileOutputStream(file).use { pdfDocument.writeTo(it) }
+            file
+        } finally {
+            pdfDocument.close()
         }
-
-        rows.forEach { (label, value) ->
-            canvas.drawText(label, rightX, y, labelPaint)
-            canvas.drawText(value, rightX - 155f, y, valuePaint)
-            canvas.drawLine(MARGIN + 16f, y + 10f, PAGE_WIDTH - MARGIN - 16f, y + 10f, dividerPaint)
-            y += 35f
-        }
-
-        if (settings.receiptShowNotes && settings.receiptFooterNote.isNotBlank()) {
-            canvas.drawText(settings.receiptFooterNote, rightX, 526f, labelPaint)
-        }
-
-        pdfDocument.finishPage(page)
-        val dir = File(context.cacheDir, "reports").apply { if (!exists()) mkdirs() }
-        val file = File(dir, "Receipt_${payment.receiptNumber}.pdf")
-        FileOutputStream(file).use { pdfDocument.writeTo(it) }
-        pdfDocument.close()
-        file
-    }
-
-    /**
-     * Generates a genuine OOXML (.xlsx) Excel workbook with 4 sheets including Maintenance & Expenses.
-     */
-    suspend fun generateExcelWorkbook(
-        context: Context,
-        settings: CompanySettings,
-        properties: List<PropertyEntity>,
-        units: List<UnitEntity>,
-        tenants: List<TenantEntity>,
-        payments: List<PaymentEntity>,
-        expenses: List<ExpenseEntity> = emptyList()
-    ): File = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "reports").apply { if (!exists()) mkdirs() }
-        val file = File(dir, "Emerald_Estate_Data_${System.currentTimeMillis()}.xlsx")
-
-        val paidTotal = payments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
-        val pendingTotal = payments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
-        val overdueTotal = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
-        val expensesTotal = expenses.sumOf { it.amount }
-        val brokerageTotal = payments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount }
-        val penaltyTotal = payments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount }
-
-        val summaryRows = listOf(
-            listOf("اسم المكتب / الشركة", settings.officeName),
-            listOf("المالك", settings.ownerName),
-            listOf("الهاتف", settings.companyPhone),
-            listOf("العنوان", settings.companyAddress),
-            listOf("السجل التجاري", settings.crNumber),
-            listOf("الرقم الضريبي", settings.vatNumber),
-            listOf("العملة", "${settings.currencyCode} (${settings.currencySymbol})"),
-            listOf("تاريخ التقرير", Formatters.formatDate(System.currentTimeMillis())),
-            listOf("عدد العقارات", properties.size.toString()),
-            listOf("إجمالي الوحدات", units.size.toString()),
-            listOf("إجمالي المستأجرين", tenants.size.toString()),
-            listOf("إجمالي المحصل", Formatters.formatNumber(paidTotal)),
-            listOf("إجمالي المعلق", Formatters.formatNumber(pendingTotal)),
-            listOf("إجمالي المتأخر", Formatters.formatNumber(overdueTotal)),
-            listOf("إجمالي الصيانات والمصاريف", Formatters.formatNumber(expensesTotal)),
-            listOf("صافي الربح المحصل", Formatters.formatNumber(paidTotal - expensesTotal)),
-            listOf("إجمالي عمولات السعي", Formatters.formatNumber(brokerageTotal)),
-            listOf("إجمالي رسوم الإلغاء المبكر", Formatters.formatNumber(penaltyTotal))
-        )
-
-        val paymentRows = mutableListOf(
-            listOf("رقم السند", "المستأجر", "العقار", "الوحدة", "الفئة", "المبلغ", "تاريخ الاستحقاق", "تاريخ السداد", "الحالة", "طريقة السداد", "ملاحظات")
-        )
-        payments.forEach { p ->
-            paymentRows.add(
-                listOf(
-                    p.receiptNumber,
-                    p.tenantNameSnapshot,
-                    p.propertyNameSnapshot,
-                    p.unitNumberSnapshot,
-                    p.categoryEnum.arabicLabel,
-                    Formatters.formatNumber(p.amount),
-                    Formatters.formatDate(p.dueDateMillis),
-                    p.paidDateMillis?.let { Formatters.formatDate(it) } ?: "-",
-                    p.statusEnum.arabicLabel,
-                    p.methodEnum.arabicLabel,
-                    p.notes
-                )
-            )
-        }
-
-        val tenantRows = mutableListOf(
-            listOf("اسم المستأجر", "الجوال الأساسي", "جوال الطوارئ", "رقم الهوية", "بداية العقد", "نهاية العقد", "الإيجار", "دورة السداد", "عمولة السعي", "رسوم الإلغاء المبكر", "الحالة")
-        )
-        tenants.forEach { t ->
-            tenantRows.add(
-                listOf(
-                    t.fullName,
-                    t.primaryPhone,
-                    t.secondaryPhone,
-                    t.nationalIdNumber,
-                    Formatters.formatDate(t.leaseStartMillis),
-                    Formatters.formatDate(t.leaseEndMillis),
-                    Formatters.formatNumber(t.rentAmount),
-                    t.cycleEnum.arabicLabel,
-                    Formatters.formatNumber(t.brokerageFee),
-                    Formatters.formatNumber(t.earlyCancellationFee),
-                    if (t.isActive) "نشط" else "منتهي"
-                )
-            )
-        }
-
-        val expenseRows = mutableListOf(
-            listOf("البيان", "الفئة", "العقار", "الوحدة", "المبلغ", "التاريخ", "المورد / الفني", "الحالة", "ملاحظات")
-        )
-        expenses.forEach { e ->
-            expenseRows.add(
-                listOf(
-                    e.title,
-                    e.categoryEnum.arabicLabel,
-                    e.propertyNameSnapshot,
-                    e.unitNumberSnapshot,
-                    Formatters.formatNumber(e.amount),
-                    Formatters.formatDate(e.dateMillis),
-                    e.vendorName,
-                    e.statusEnum.arabicLabel,
-                    e.notes
-                )
-            )
-        }
-
-        ZipOutputStream(FileOutputStream(file)).use { zip ->
-            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml())
-            writeZipEntry(zip, "_rels/.rels", rootRelsXml())
-            writeZipEntry(zip, "xl/workbook.xml", workbookXml())
-            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml())
-            writeZipEntry(zip, "xl/styles.xml", stylesXml())
-            writeZipEntry(zip, "xl/worksheets/sheet1.xml", worksheetXml(summaryRows))
-            writeZipEntry(zip, "xl/worksheets/sheet2.xml", worksheetXml(paymentRows))
-            writeZipEntry(zip, "xl/worksheets/sheet3.xml", worksheetXml(tenantRows))
-            writeZipEntry(zip, "xl/worksheets/sheet4.xml", worksheetXml(expenseRows))
-        }
-        file
     }
 
     suspend fun generateContractsSummaryPdf(
@@ -579,299 +983,965 @@ object ReportExporter {
         tenants: List<TenantEntity>,
         payments: List<PaymentEntity>
     ): File = withContext(Dispatchers.IO) {
+        Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
+        val isRtl = settings.languageCode != "en"
+        val fonts = resolveReportFonts(context, settings)
         val pdfDocument = PdfDocument()
-        var pageNumber = 1
-        var page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
-        var canvas = page.canvas
 
-        val emeraldPaint = Paint().apply { color = Color.parseColor("#146342") }
-        val cardBgPaint = Paint().apply { color = Color.parseColor("#F8FAFC") }
-        val borderPaint = Paint().apply {
-            color = Color.parseColor("#CBD5E1")
-            style = Paint.Style.STROKE
-            strokeWidth = 1f
-        }
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 18f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-        val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#D1FAE5")
-            textSize = 11f
-            textAlign = Paint.Align.RIGHT
-        }
-        val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0F172A")
-            textSize = 13f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E293B")
-            textSize = 10.5f
-            textAlign = Paint.Align.RIGHT
-        }
-        val mutedPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#475569")
-            textSize = 9.5f
-            textAlign = Paint.Align.RIGHT
-        }
+        try {
+            var pageNumber = 1
+            var page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
+            var canvas = page.canvas
+            val reportDateStr = Formatters.formatDate(System.currentTimeMillis())
 
-        canvas.drawRoundRect(RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + 88f), 12f, 12f, emeraldPaint)
-        val logoBitmap = if (settings.receiptShowLogo) loadBitmap(settings.logoPath) else null
-        if (logoBitmap != null) {
-            canvas.drawBitmap(
-                logoBitmap,
-                null,
-                RectF(MARGIN + 16f, MARGIN + 14f, MARGIN + 72f, MARGIN + 70f),
-                null
+            val emeraldPaint = Paint().apply { color = Color.parseColor("#146342") }
+            val cardBgPaint = Paint().apply { color = Color.parseColor("#F8FAFC") }
+            val borderPaint = Paint().apply {
+                color = Color.parseColor("#CBD5E1")
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+            }
+            val dividerPaint = Paint().apply {
+                color = Color.parseColor("#E2E8F0")
+                strokeWidth = 1f
+            }
+            val titlePaint = makeTextPaint(Color.WHITE, 16.5f, fonts.bold)
+            val subPaint = makeTextPaint(Color.parseColor("#D1FAE5"), 10f, fonts.regular)
+            val sectionPaint = makeTextPaint(Color.parseColor("#0F172A"), 12f, fonts.bold)
+            val bodyPaint = makeTextPaint(Color.parseColor("#1E293B"), 10f, fonts.regular)
+            val mutedPaint = makeTextPaint(Color.parseColor("#475569"), 9f, fonts.regular)
+
+            val logoBitmap = if (settings.receiptShowLogo) loadBitmap(settings.logoPath) else null
+            val logoBoxSize = if (logoBitmap != null) 56f else 0f
+            val innerPad = 14f
+            val headerTextWidth = CONTENT_WIDTH - innerPad * 2 - (if (logoBitmap != null) logoBoxSize + 14f else 0f)
+            val headerTextLeft = if (isRtl) {
+                MARGIN + innerPad + (if (logoBitmap != null) logoBoxSize + 14f else 0f)
+            } else {
+                MARGIN + innerPad
+            }
+
+            val titleLayout = buildLayout(settings.officeName.ifBlank { "Aqar Plus" }, titlePaint, headerTextWidth, isRtl)
+            val sub1 = if (isRtl) {
+                "ملخص العقود الإيجارية والضمانات والرسوم  •  $reportDateStr"
+            } else {
+                "Lease Contracts, Deposits & Fees Summary  •  $reportDateStr"
+            }
+            val sub2 = if (isRtl) {
+                "إجمالي العقود: ${Formatters.formatCount(tenants.size)}  |  نشط: ${Formatters.formatCount(tenants.count { it.isActive })}  |  منتهي/مؤرشف: ${Formatters.formatCount(tenants.count { !it.isActive })}"
+            } else {
+                "Total Contracts: ${Formatters.formatCount(tenants.size)}  |  Active: ${Formatters.formatCount(tenants.count { it.isActive })}  |  Archived: ${Formatters.formatCount(tenants.count { !it.isActive })}"
+            }
+            val sub1Layout = buildLayout(sub1, subPaint, headerTextWidth, isRtl)
+            val sub2Layout = buildLayout(sub2, subPaint, headerTextWidth, isRtl)
+            val bannerHeight = maxOf(82f, titleLayout.height + sub1Layout.height + sub2Layout.height + innerPad * 2 + 8f)
+
+            canvas.drawRoundRect(RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + bannerHeight), 12f, 12f, emeraldPaint)
+            if (logoBitmap != null) {
+                val logoLeft = if (isRtl) MARGIN + innerPad else PAGE_WIDTH - MARGIN - innerPad - logoBoxSize
+                val logoTop = MARGIN + (bannerHeight - logoBoxSize) / 2f
+                canvas.drawBitmap(logoBitmap, null, RectF(logoLeft, logoTop, logoLeft + logoBoxSize, logoTop + logoBoxSize), null)
+                logoBitmap.recycle()
+            }
+
+            var hy = MARGIN + innerPad
+            drawLayout(canvas, titleLayout, headerTextLeft, hy)
+            hy += titleLayout.height + 4f
+            drawLayout(canvas, sub1Layout, headerTextLeft, hy)
+            hy += sub1Layout.height + 4f
+            drawLayout(canvas, sub2Layout, headerTextLeft, hy)
+
+            var y = MARGIN + bannerHeight + 16f
+            val propMap = properties.associateBy { it.id }
+            val unitMap = units.associateBy { it.id }
+            val cur = settings.currencySymbol
+            val now = System.currentTimeMillis()
+            val thirtyDays = 30L * 86_400_000L
+
+            if (tenants.isEmpty()) {
+                val emptyText = if (isRtl) "لا توجد عقود إيجارية مسجلة حالياً." else "No lease contracts recorded yet."
+                val emptyLayout = buildLayout(emptyText, mutedPaint, CONTENT_WIDTH - 24f, isRtl, Layout.Alignment.ALIGN_CENTER)
+                val rect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + emptyLayout.height + 28f)
+                canvas.drawRoundRect(rect, 8f, 8f, cardBgPaint)
+                canvas.drawRoundRect(rect, 8f, 8f, borderPaint)
+                drawLayout(canvas, emptyLayout, MARGIN + 12f, y + 14f)
+            } else {
+                val cardTextW = CONTENT_WIDTH - 24f
+                tenants.forEach { t ->
+                    val propName = t.propertyId?.let { propMap[it]?.name } ?: if (isRtl) "غير محدد" else "Unspecified"
+                    val unitNum = t.unitId?.let { unitMap[it]?.unitNumber } ?: "-"
+                    val statusText = when {
+                        !t.isActive || t.leaseEndMillis < now -> if (isRtl) "منتهي / مؤرشف" else "Ended / Archived"
+                        (t.leaseEndMillis - now) <= thirtyDays -> if (isRtl) "قريب الانتهاء" else "Expiring Soon"
+                        else -> if (isRtl) "ساري / نشط" else "Active"
+                    }
+                    val paidForTenant = payments.filter { it.tenantId == t.id && !it.isCancelled }.sumOf { it.effectivePaidAmount }
+
+                    val line1 = "${t.fullName}  ($statusText)"
+                    val line2 = if (isRtl) {
+                        "العقار: $propName  |  الوحدة: $unitNum  |  الجوال: ${Formatters.formatDisplayDigits(t.primaryPhone)}"
+                    } else {
+                        "Property: $propName  |  Unit: $unitNum  |  Phone: ${Formatters.formatDisplayDigits(t.primaryPhone)}"
+                    }
+                    val line3 = if (isRtl) {
+                        "الفترة: ${Formatters.formatDate(t.leaseStartMillis)} ← ${Formatters.formatDate(t.leaseEndMillis)}  |  الإيجار: ${Formatters.formatAmount(t.rentAmount, cur)} (${cycleLabel(t.cycleEnum, true)})"
+                    } else {
+                        "Period: ${Formatters.formatDate(t.leaseStartMillis)} → ${Formatters.formatDate(t.leaseEndMillis)}  |  Rent: ${Formatters.formatAmount(t.rentAmount, cur)} (${cycleLabel(t.cycleEnum, false)})"
+                    }
+                    val line4 = if (isRtl) {
+                        "التأمين: ${Formatters.formatAmount(t.securityDeposit, cur)}  |  السعي: ${Formatters.formatAmount(t.brokerageFee, cur)}  |  فسخ مبكر: ${Formatters.formatAmount(t.earlyCancellationFee, cur)}  |  المحصل: ${Formatters.formatAmount(paidForTenant, cur)}"
+                    } else {
+                        "Deposit: ${Formatters.formatAmount(t.securityDeposit, cur)}  |  Brokerage: ${Formatters.formatAmount(t.brokerageFee, cur)}  |  Penalty: ${Formatters.formatAmount(t.earlyCancellationFee, cur)}  |  Collected: ${Formatters.formatAmount(paidForTenant, cur)}"
+                    }
+
+                    val l1 = buildLayout(line1, sectionPaint, cardTextW, isRtl)
+                    val l2 = buildLayout(line2, bodyPaint, cardTextW, isRtl)
+                    val l3 = buildLayout(line3, mutedPaint, cardTextW, isRtl)
+                    val l4 = buildLayout(line4, mutedPaint, cardTextW, isRtl)
+                    val cardH = l1.height + l2.height + l3.height + l4.height + 32f
+
+                    if (y + cardH > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                        drawPageFooter(canvas, pageNumber, settings.officeName, reportDateStr, isRtl, mutedPaint, dividerPaint)
+                        pdfDocument.finishPage(page)
+                        pageNumber++
+                        page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
+                        canvas = page.canvas
+                        y = MARGIN
+                    }
+
+                    val rect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + cardH)
+                    canvas.drawRoundRect(rect, 8f, 8f, cardBgPaint)
+                    canvas.drawRoundRect(rect, 8f, 8f, borderPaint)
+
+                    var cy = y + 10f
+                    drawLayout(canvas, l1, MARGIN + 12f, cy)
+                    cy += l1.height + 4f
+                    drawLayout(canvas, l2, MARGIN + 12f, cy)
+                    cy += l2.height + 4f
+                    drawLayout(canvas, l3, MARGIN + 12f, cy)
+                    cy += l3.height + 4f
+                    drawLayout(canvas, l4, MARGIN + 12f, cy)
+
+                    y += cardH + 10f
+                }
+            }
+
+            drawPageFooter(canvas, pageNumber, settings.officeName, reportDateStr, isRtl, mutedPaint, dividerPaint)
+            pdfDocument.finishPage(page)
+
+            val file = createUniqueReportFile(context, "AqarPlus_Contracts_Summary", ext = "pdf")
+            FileOutputStream(file).use { pdfDocument.writeTo(it) }
+            file
+        } finally {
+            pdfDocument.close()
+        }
+    }
+
+    /**
+     * Generates a genuine OOXML (.xlsx) Excel workbook with 5 typed sheets:
+     * Summary, Payments, Tenants, Expenses, and Properties & Units.
+     */
+    suspend fun generateExcelWorkbook(
+        context: Context,
+        settings: CompanySettings,
+        properties: List<PropertyEntity>,
+        units: List<UnitEntity>,
+        tenants: List<TenantEntity>,
+        payments: List<PaymentEntity>,
+        expenses: List<ExpenseEntity> = emptyList()
+    ): File = withContext(Dispatchers.IO) {
+        Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
+        val isRtl = settings.languageCode != "en"
+
+        val file = createUniqueReportFile(context, "AqarPlus_Financial_Data", ext = "xlsx")
+
+        val activePayments = payments.filter { !it.isCancelled }
+        val paidTotal = activePayments.sumOf { it.effectivePaidAmount }
+        val pendingTotal = activePayments
+            .filter {
+                it.statusEnum == PaymentStatus.SCHEDULED ||
+                    it.statusEnum == PaymentStatus.DUE ||
+                    it.statusEnum == PaymentStatus.PARTIALLY_PAID
+            }
+            .sumOf { it.effectiveRemainingAmount }
+        val overdueTotal = activePayments
+            .filter { it.statusEnum == PaymentStatus.OVERDUE }
+            .sumOf { it.effectiveRemainingAmount }
+        val paidExpensesTotal = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
+        val expensesTotal = expenses.sumOf { it.amount }
+        val brokerageTotal = activePayments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount }
+        val penaltyTotal = activePayments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount }
+        val netProfit = paidTotal - paidExpensesTotal
+
+        val styleHeader = 1
+        val styleBody = 2
+        val styleBodyAlt = 3
+        val styleNum = 4
+        val styleNumAlt = 5
+        val styleInt = 6
+        val styleIntAlt = 7
+        val styleTotalLabel = 8
+        val styleTotalNum = 9
+
+        // Sheet 1: Summary
+        val summaryRows = mutableListOf<List<ExcelCell>>(
+            listOf(
+                ExcelCell.Text(if (isRtl) "البند" else "Item", styleHeader),
+                ExcelCell.Text(if (isRtl) "القيمة" else "Value", styleHeader)
             )
-            logoBitmap.recycle()
+        )
+        fun addSummaryText(labelAr: String, labelEn: String, value: String, idx: Int) {
+            val s = if (idx % 2 == 0) styleBody else styleBodyAlt
+            summaryRows.add(listOf(ExcelCell.Text(if (isRtl) labelAr else labelEn, s), ExcelCell.Text(value, s)))
         }
-        val rightX = PAGE_WIDTH - MARGIN - 16f
-        canvas.drawText(settings.officeName.ifBlank { "Aqar Plus" }, rightX, MARGIN + 30f, titlePaint)
-        canvas.drawText(
-            "ملخص العقود الإيجارية والضمانات والرسوم  •  ${Formatters.formatDate(System.currentTimeMillis())}",
-            rightX,
-            MARGIN + 52f,
-            subPaint
-        )
-        canvas.drawText(
-            "إجمالي العقود: ${tenants.size}  |  نشط: ${tenants.count { it.isActive }}  |  منتهي/مؤرشف: ${tenants.count { !it.isActive }}",
-            rightX,
-            MARGIN + 72f,
-            subPaint
-        )
+        fun addSummaryInt(labelAr: String, labelEn: String, value: Int, idx: Int) {
+            val ls = if (idx % 2 == 0) styleBody else styleBodyAlt
+            val vs = if (idx % 2 == 0) styleInt else styleIntAlt
+            summaryRows.add(listOf(ExcelCell.Text(if (isRtl) labelAr else labelEn, ls), ExcelCell.Integer(value, vs)))
+        }
+        fun addSummaryNum(labelAr: String, labelEn: String, value: Double, idx: Int) {
+            val ls = if (idx % 2 == 0) styleBody else styleBodyAlt
+            val vs = if (idx % 2 == 0) styleNum else styleNumAlt
+            summaryRows.add(listOf(ExcelCell.Text(if (isRtl) labelAr else labelEn, ls), ExcelCell.Number(value, vs)))
+        }
 
-        var y = MARGIN + 108f
+        addSummaryText("اسم المكتب / الشركة", "Office / Company Name", settings.officeName, 0)
+        addSummaryText("المالك", "Owner", settings.ownerName, 1)
+        addSummaryText("الهاتف", "Phone", settings.companyPhone, 2)
+        addSummaryText("العنوان", "Address", settings.companyAddress, 3)
+        addSummaryText("السجل التجاري", "CR Number", settings.crNumber, 4)
+        addSummaryText("الرقم الضريبي", "VAT Number", settings.vatNumber, 5)
+        addSummaryText("العملة", "Currency", "${settings.currencyCode} (${settings.currencySymbol})", 6)
+        addSummaryText("تاريخ التقرير", "Report Date", Formatters.formatDate(System.currentTimeMillis()), 7)
+        addSummaryInt("عدد العقارات", "Properties Count", properties.size, 8)
+        addSummaryInt("إجمالي الوحدات", "Total Units", units.size, 9)
+        addSummaryInt("الوحدات الشاغرة المتاحة", "Available Vacant Units", units.count { it.statusEnum == UnitStatus.VACANT }, 10)
+        addSummaryInt("الوحدات غير المؤهلة للتأجير", "Not Eligible Units", units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }, 11)
+        addSummaryInt("إجمالي المستأجرين", "Total Tenants", tenants.size, 12)
+        addSummaryNum("إجمالي المحصل", "Total Collected", paidTotal, 13)
+        addSummaryNum("إجمالي المعلق", "Total Pending", pendingTotal, 14)
+        addSummaryNum("إجمالي المتأخر", "Total Overdue", overdueTotal, 15)
+        addSummaryNum("إجمالي الصيانات والمصاريف", "Total Expenses", expensesTotal, 16)
+        summaryRows.add(
+            listOf(
+                ExcelCell.Text(if (isRtl) "صافي الدخل الفعلي (المحصل - المصاريف المدفوعة)" else "Net Actual Income", styleTotalLabel),
+                ExcelCell.Number(netProfit, styleTotalNum)
+            )
+        )
+        addSummaryNum("إجمالي عمولات السعي", "Brokerage Fees Total", brokerageTotal, 18)
+        addSummaryNum("إجمالي رسوم الإلغاء المبكر", "Early Termination Fees", penaltyTotal, 19)
+
+        // Sheet 2: Payments
+        val paymentHeaders = if (isRtl) {
+            listOf("رقم السند", "المستأجر", "العقار", "الوحدة", "الفئة", "المبلغ", "تاريخ الاستحقاق", "تاريخ السداد", "الحالة", "طريقة السداد", "ملاحظات")
+        } else {
+            listOf("Receipt #", "Tenant", "Property", "Unit", "Category", "Amount", "Due Date", "Paid Date", "Status", "Method", "Notes")
+        }
+        val paymentRows = mutableListOf<List<ExcelCell>>(paymentHeaders.map { ExcelCell.Text(it, styleHeader) })
+        payments.forEachIndexed { idx, p ->
+            val st = if (idx % 2 == 0) styleBody else styleBodyAlt
+            val nt = if (idx % 2 == 0) styleNum else styleNumAlt
+            paymentRows.add(
+                listOf(
+                    ExcelCell.Text(p.receiptNumber, st),
+                    ExcelCell.Text(p.tenantNameSnapshot, st),
+                    ExcelCell.Text(p.propertyNameSnapshot, st),
+                    ExcelCell.Text(p.unitNumberSnapshot, st),
+                    ExcelCell.Text(paymentCategoryLabel(p.categoryEnum, isRtl), st),
+                    ExcelCell.Number(p.amount, nt),
+                    ExcelCell.Text(Formatters.formatDate(p.dueDateMillis), st),
+                    ExcelCell.Text(p.paidDateMillis?.let { Formatters.formatDate(it) } ?: "-", st),
+                    ExcelCell.Text(statusLabel(p.statusEnum, isRtl), st),
+                    ExcelCell.Text(paymentMethodLabel(p.methodEnum, isRtl), st),
+                    ExcelCell.Text(p.notes, st)
+                )
+            )
+        }
+        if (payments.isNotEmpty()) {
+            paymentRows.add(
+                listOf(
+                    ExcelCell.Text(if (isRtl) "الإجمالي" else "Total", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Number(payments.sumOf { it.amount }, styleTotalNum),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel)
+                )
+            )
+        }
+
+        // Sheet 3: Tenants
+        val tenantHeaders = if (isRtl) {
+            listOf("اسم المستأجر", "الجوال الأساسي", "جوال الطوارئ", "رقم الهوية", "رقم عقد إيجار", "بداية العقد", "نهاية العقد", "الإيجار", "دورة السداد", "التأمين", "عمولة السعي", "رسوم الإلغاء المبكر", "الحالة")
+        } else {
+            listOf("Tenant Name", "Primary Phone", "Emergency Phone", "ID Number", "Ejar Contract #", "Lease Start", "Lease End", "Rent", "Cycle", "Deposit", "Brokerage Fee", "Termination Fee", "Status")
+        }
+        val tenantRows = mutableListOf<List<ExcelCell>>(tenantHeaders.map { ExcelCell.Text(it, styleHeader) })
+        tenants.forEachIndexed { idx, t ->
+            val st = if (idx % 2 == 0) styleBody else styleBodyAlt
+            val nt = if (idx % 2 == 0) styleNum else styleNumAlt
+            tenantRows.add(
+                listOf(
+                    ExcelCell.Text(t.fullName, st),
+                    ExcelCell.Text(t.primaryPhone, st),
+                    ExcelCell.Text(t.secondaryPhone, st),
+                    ExcelCell.Text(t.nationalIdNumber, st),
+                    ExcelCell.Text(t.ejarContractNumber, st),
+                    ExcelCell.Text(Formatters.formatDate(t.leaseStartMillis), st),
+                    ExcelCell.Text(Formatters.formatDate(t.leaseEndMillis), st),
+                    ExcelCell.Number(t.rentAmount, nt),
+                    ExcelCell.Text(cycleLabel(t.cycleEnum, isRtl), st),
+                    ExcelCell.Number(t.securityDeposit, nt),
+                    ExcelCell.Number(t.brokerageFee, nt),
+                    ExcelCell.Number(t.earlyCancellationFee, nt),
+                    ExcelCell.Text(
+                        if (t.isActive) (if (isRtl) "نشط" else "Active") else (if (isRtl) "منتهي" else "Ended"),
+                        st
+                    )
+                )
+            )
+        }
+
+        // Sheet 4: Expenses
+        val expenseHeaders = if (isRtl) {
+            listOf("البيان", "الفئة", "العقار", "الوحدة", "المبلغ", "التاريخ", "المورد / الفني", "الحالة", "ملاحظات")
+        } else {
+            listOf("Title", "Category", "Property", "Unit", "Amount", "Date", "Vendor", "Status", "Notes")
+        }
+        val expenseRows = mutableListOf<List<ExcelCell>>(expenseHeaders.map { ExcelCell.Text(it, styleHeader) })
+        expenses.forEachIndexed { idx, e ->
+            val st = if (idx % 2 == 0) styleBody else styleBodyAlt
+            val nt = if (idx % 2 == 0) styleNum else styleNumAlt
+            expenseRows.add(
+                listOf(
+                    ExcelCell.Text(e.title, st),
+                    ExcelCell.Text(expenseCategoryLabel(e.categoryEnum, isRtl), st),
+                    ExcelCell.Text(e.propertyNameSnapshot, st),
+                    ExcelCell.Text(e.unitNumberSnapshot, st),
+                    ExcelCell.Number(e.amount, nt),
+                    ExcelCell.Text(Formatters.formatDate(e.dateMillis), st),
+                    ExcelCell.Text(e.vendorName, st),
+                    ExcelCell.Text(expenseStatusLabel(e.statusEnum, isRtl), st),
+                    ExcelCell.Text(e.notes, st)
+                )
+            )
+        }
+        if (expenses.isNotEmpty()) {
+            expenseRows.add(
+                listOf(
+                    ExcelCell.Text(if (isRtl) "الإجمالي" else "Total", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Number(expensesTotal, styleTotalNum),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel)
+                )
+            )
+        }
+
+        // Sheet 5: Properties & Units
         val propMap = properties.associateBy { it.id }
-        val unitMap = units.associateBy { it.id }
-        val cur = settings.currencySymbol
-        val now = System.currentTimeMillis()
-        val thirtyDays = 30L * 86_400_000L
-
-        tenants.forEach { t ->
-            if (y > PAGE_HEIGHT - 125f) {
-                pdfDocument.finishPage(page)
-                pageNumber++
-                page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
-                canvas = page.canvas
-                y = MARGIN
-            }
-            val propName = t.propertyId?.let { propMap[it]?.name } ?: "غير محدد"
-            val unitNum = t.unitId?.let { unitMap[it]?.unitNumber } ?: "-"
-            val statusText = when {
-                !t.isActive || t.leaseEndMillis < now -> "منتهي / مؤرشف"
-                (t.leaseEndMillis - now) <= thirtyDays -> "قريب الانتهاء"
-                else -> "ساري / نشط"
-            }
-            val paidForTenant = payments.filter { it.tenantId == t.id && it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
-            val rect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + 92f)
-            canvas.drawRoundRect(rect, 8f, 8f, cardBgPaint)
-            canvas.drawRoundRect(rect, 8f, 8f, borderPaint)
-
-            val innerRight = PAGE_WIDTH - MARGIN - 12f
-            canvas.drawText("${t.fullName}  ($statusText)", innerRight, y + 20f, sectionPaint)
-            canvas.drawText("العقار: $propName  |  الوحدة: $unitNum  |  الجوال: ${t.primaryPhone}", innerRight, y + 38f, bodyPaint)
-            canvas.drawText(
-                "الفترة: ${Formatters.formatDate(t.leaseStartMillis)} ← ${Formatters.formatDate(t.leaseEndMillis)}  |  الإيجار: ${Formatters.formatAmount(t.rentAmount, cur)} (${t.cycleEnum.arabicLabel})",
-                innerRight,
-                y + 56f,
-                mutedPaint
+        val unitHeaders = if (isRtl) {
+            listOf("العقار", "الموقع", "رقم الوحدة", "الدور", "الحالة", "الإيجار الأساسي", "دورة الإيجار", "ملاحظات")
+        } else {
+            listOf("Property", "Location", "Unit #", "Floor", "Status", "Base Rent", "Rent Basis", "Notes")
+        }
+        val unitRows = mutableListOf<List<ExcelCell>>(unitHeaders.map { ExcelCell.Text(it, styleHeader) })
+        units.forEachIndexed { idx, u ->
+            val prop = propMap[u.propertyId]
+            val st = if (idx % 2 == 0) styleBody else styleBodyAlt
+            val nt = if (idx % 2 == 0) styleNum else styleNumAlt
+            val unitStatus = unitStatusLabel(u.statusEnum, isRtl)
+            val basis = if (isRtl) u.rentBasisEnum.arabicLabel else (if (u.rentBasisEnum.name == "ANNUAL") "Annual" else "Monthly")
+            unitRows.add(
+                listOf(
+                    ExcelCell.Text(prop?.name ?: "-", st),
+                    ExcelCell.Text(prop?.location ?: "-", st),
+                    ExcelCell.Text(u.unitNumber, st),
+                    ExcelCell.Text(u.floor, st),
+                    ExcelCell.Text(unitStatus, st),
+                    ExcelCell.Number(u.rentAmount, nt),
+                    ExcelCell.Text(basis, st),
+                    ExcelCell.Text(u.notes, st)
+                )
             )
-            canvas.drawText(
-                "التأمين: ${Formatters.formatAmount(t.securityDeposit, cur)}  |  السعي: ${Formatters.formatAmount(t.brokerageFee, cur)}  |  فسخ مبكر: ${Formatters.formatAmount(t.earlyCancellationFee, cur)}  |  المحصل: ${Formatters.formatAmount(paidForTenant, cur)}",
-                innerRight,
-                y + 74f,
-                mutedPaint
-            )
-            y += 102f
         }
 
-        pdfDocument.finishPage(page)
-        val dir = File(context.cacheDir, "reports").apply { if (!exists()) mkdirs() }
-        val file = File(dir, "Emerald_Estate_Contracts_${System.currentTimeMillis()}.pdf")
-        FileOutputStream(file).use { pdfDocument.writeTo(it) }
-        pdfDocument.close()
+        val sheetNames = if (isRtl) {
+            listOf(
+                "الملخص المالي",
+                "السندات والمدفوعات",
+                "المستأجرين والرسوم",
+                "الصيانات والمصاريف",
+                "العقارات والوحدات"
+            )
+        } else {
+            listOf(
+                "Financial Summary",
+                "Receipts & Payments",
+                "Tenants & Leases",
+                "Maintenance & Expenses",
+                "Properties & Units"
+            )
+        }
+
+        ZipOutputStream(FileOutputStream(file)).use { zip ->
+            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml(5))
+            writeZipEntry(zip, "_rels/.rels", rootRelsXml())
+            writeZipEntry(zip, "xl/workbook.xml", workbookXml(sheetNames))
+            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(5))
+            writeZipEntry(zip, "xl/styles.xml", stylesXml(isRtl))
+            writeZipEntry(zip, "xl/worksheets/sheet1.xml", worksheetXml(summaryRows, isRtl))
+            writeZipEntry(zip, "xl/worksheets/sheet2.xml", worksheetXml(paymentRows, isRtl))
+            writeZipEntry(zip, "xl/worksheets/sheet3.xml", worksheetXml(tenantRows, isRtl))
+            writeZipEntry(zip, "xl/worksheets/sheet4.xml", worksheetXml(expenseRows, isRtl))
+            writeZipEntry(zip, "xl/worksheets/sheet5.xml", worksheetXml(unitRows, isRtl))
+        }
         file
     }
 
-    fun shareFile(context: Context, file: File, mimeType: String, title: String) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, title)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private fun prepareStartIntent(context: Context, intent: Intent): Intent {
+        if (context !is Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(Intent.createChooser(intent, title))
+        return intent
+    }
+
+    fun openFile(context: Context, file: File, mimeType: String): Boolean {
+        if (!file.exists() || file.length() == 0L) return false
+        return try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val resolvedMime = mimeType.ifBlank { "*/*" }
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, resolvedMime)
+                clipData = ClipData.newRawUri(file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            prepareStartIntent(context, viewIntent)
+            val chooser = Intent.createChooser(viewIntent, file.name).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun shareFile(context: Context, file: File, mimeType: String, title: String): Boolean {
+        if (!file.exists() || file.length() == 0L) return false
+        return try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType.ifBlank { "*/*" }
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, title)
+                clipData = ClipData.newRawUri(file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            prepareStartIntent(context, intent)
+            val chooser = Intent.createChooser(intent, title).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun shareViaEmail(
         context: Context,
         file: File? = null,
-        mimeType: String = "application/pdf",
+        mimeType: String = MIME_PDF,
         subject: String,
         body: String,
         recipientEmail: String = ""
-    ) {
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = if (file != null) mimeType else "text/plain"
-            if (recipientEmail.isNotBlank()) {
-                putExtra(Intent.EXTRA_EMAIL, arrayOf(recipientEmail))
+    ): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = if (file != null && file.exists()) mimeType else "text/plain"
+                if (recipientEmail.isNotBlank()) {
+                    putExtra(Intent.EXTRA_EMAIL, arrayOf(recipientEmail))
+                }
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, body)
+                if (file != null && file.exists()) {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri(file.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             }
-            putExtra(Intent.EXTRA_SUBJECT, subject)
-            putExtra(Intent.EXTRA_TEXT, body)
-            if (file != null && file.exists()) {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                putExtra(Intent.EXTRA_STREAM, uri)
+            prepareStartIntent(context, intent)
+            val chooser = Intent.createChooser(intent, "إرسال عبر البريد الإلكتروني").apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-        }
-        try {
-            context.startActivity(Intent.createChooser(intent, "إرسال عبر البريد الإلكتروني"))
+            context.startActivity(chooser)
+            true
         } catch (_: Exception) {
+            false
         }
     }
 
-    fun shareToWhatsAppOrChooser(context: Context, file: File, mimeType: String, message: String) {
+    fun shareToWhatsAppOrChooser(context: Context, file: File, mimeType: String, message: String): Boolean {
+        if (!file.exists() || file.length() == 0L) return false
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val waIntent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            setPackage("com.whatsapp")
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, message)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            val waIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, message)
+                clipData = ClipData.newRawUri(file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            prepareStartIntent(context, waIntent)
+            try {
+                context.startActivity(waIntent)
+                return true
+            } catch (_: Exception) {
+            }
         }
-        try {
-            context.startActivity(waIntent)
-        } catch (_: Exception) {
-            shareFile(context, file, mimeType, message)
+        return shareFile(context, file, mimeType, message)
+    }
+
+    data class FailedMediaAttachment(
+        val rawPath: String,
+        val displayName: String,
+        val reason: String
+    )
+
+    data class PreparedMediaItem(
+        val file: File,
+        val uri: Uri,
+        val mimeType: String,
+        val isVideo: Boolean
+    )
+
+    sealed class OfferSharePreparation {
+        data class TextOnly(val intent: Intent) : OfferSharePreparation()
+        data class WithMedia(
+            val baseIntent: Intent,
+            val items: List<PreparedMediaItem>
+        ) : OfferSharePreparation()
+        data class AttachmentError(
+            val failedItems: List<FailedMediaAttachment>,
+            val validItems: List<PreparedMediaItem>,
+            val message: String
+        ) : OfferSharePreparation()
+    }
+
+    sealed class OfferShareResult {
+        data class Success(val attachedCount: Int, val targetPackage: String? = null) : OfferShareResult()
+        data class AttachmentFailure(
+            val failedItems: List<FailedMediaAttachment>,
+            val message: String
+        ) : OfferShareResult()
+        data class NoTargetApp(val message: String) : OfferShareResult()
+    }
+
+    private fun resolveShareableFileAndUri(context: Context, rawPath: String): Pair<PreparedMediaItem?, FailedMediaAttachment?> {
+        val trimmed = rawPath.trim()
+        if (trimmed.isBlank()) {
+            return null to FailedMediaAttachment(rawPath, "ملف غير معروف", "مسار المرفق فارغ")
         }
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return null to FailedMediaAttachment(rawPath, trimmed.substringAfterLast('/'), "الروابط النصية غير صالحة كمرفق وسائط فعلي")
+        }
+
+        val sourceFile = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            Uri.parse(trimmed).path?.let { File(it) } ?: File(trimmed)
+        } else {
+            File(trimmed)
+        }
+        val displayName = sourceFile.name.ifBlank { "ملف مرفق" }
+
+        if (!sourceFile.exists() || !sourceFile.isFile) {
+            return null to FailedMediaAttachment(rawPath, displayName, "الملف غير موجود على الجهاز (ربما تم حذفه أو نقله)")
+        }
+        if (!sourceFile.canRead()) {
+            return null to FailedMediaAttachment(rawPath, displayName, "لا توجد صلاحية لقراءة الملف")
+        }
+        if (sourceFile.length() <= 0L) {
+            return null to FailedMediaAttachment(rawPath, displayName, "الملف فارغ أو تالف (0 بايت)")
+        }
+
+        val authority = "${context.packageName}.fileprovider"
+        val shareableFile = try {
+            FileProvider.getUriForFile(context, authority, sourceFile)
+            sourceFile
+        } catch (_: IllegalArgumentException) {
+            // Copy external app file into cacheDir/shared_media so FileProvider serves a valid content:// URI
+            val sharedDir = File(context.cacheDir, "shared_media").apply { if (!exists()) mkdirs() }
+            val ext = sourceFile.extension.ifBlank { if (OfferMediaHelper.isVideoPath(sourceFile.name)) "mp4" else "jpg" }
+            val seq = shareMediaSeq.incrementAndGet()
+            val copied = File(sharedDir, "media_${System.currentTimeMillis()}_${seq}_${sourceFile.nameWithoutExtension.take(16)}.$ext")
+            val copySuccess = runCatching {
+                sourceFile.inputStream().use { input ->
+                    copied.outputStream().use { output -> input.copyTo(output) }
+                }
+                copied.exists() && copied.length() > 0L
+            }.getOrDefault(false)
+            if (!copySuccess) {
+                return null to FailedMediaAttachment(rawPath, displayName, "تعذر تجهيز الملف للمشاركة عبر FileProvider")
+            }
+            copied
+        }
+
+        val contentUri = runCatching {
+            FileProvider.getUriForFile(context, authority, shareableFile)
+        }.getOrNull()
+
+        if (contentUri == null || contentUri.scheme != "content") {
+            return null to FailedMediaAttachment(rawPath, displayName, "تعذر إنشاء رابط محتوى آمن (content://) للملف")
+        }
+
+        val isVideo = OfferMediaHelper.isVideoPath(shareableFile.name)
+        val mime = OfferMediaHelper.inferMediaMimeType(shareableFile.name)
+        return PreparedMediaItem(
+            file = shareableFile,
+            uri = contentUri,
+            mimeType = mime,
+            isVideo = isVideo
+        ) to null
+    }
+
+    fun prepareOfferShareIntent(
+        context: Context,
+        message: String,
+        mediaPaths: List<String>,
+        subject: String = "عرض عقاري مميز"
+    ): OfferSharePreparation {
+        val nonBlankPaths = mediaPaths.map { it.trim() }.filter { it.isNotBlank() }
+        if (nonBlankPaths.isEmpty()) {
+            val textIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, message)
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+            }
+            return OfferSharePreparation.TextOnly(textIntent)
+        }
+
+        val prepared = mutableListOf<PreparedMediaItem>()
+        val failed = mutableListOf<FailedMediaAttachment>()
+
+        // Preserve exact input order
+        for (path in nonBlankPaths) {
+            val (item, err) = resolveShareableFileAndUri(context, path)
+            if (item != null) {
+                prepared.add(item)
+            } else if (err != null) {
+                failed.add(err)
+            }
+        }
+
+        if (failed.isNotEmpty()) {
+            val details = failed.joinToString("\n") { "• ${it.displayName}: ${it.reason}" }
+            return OfferSharePreparation.AttachmentError(
+                failedItems = failed,
+                validItems = prepared,
+                message = "تعذر إرفاق ${failed.size} من الملفات المحددة:\n$details"
+            )
+        }
+
+        val uris = ArrayList<Uri>(prepared.map { it.uri })
+        val mimeTypesArray = prepared.map { it.mimeType }.distinct().toTypedArray()
+
+        val baseIntent = if (prepared.size == 1) {
+            val single = prepared.first()
+            Intent(Intent.ACTION_SEND).apply {
+                type = single.mimeType
+                putExtra(Intent.EXTRA_STREAM, single.uri)
+                putExtra(Intent.EXTRA_TEXT, message)
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                clipData = ClipData(
+                    ClipDescription(single.file.name, arrayOf(single.mimeType)),
+                    ClipData.Item(single.uri)
+                )
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            val allImages = prepared.all { !it.isVideo }
+            val allVideos = prepared.all { it.isVideo }
+            val commonType = when {
+                allImages -> "image/*"
+                allVideos -> "video/*"
+                else -> "*/*"
+            }
+            val clip = ClipData(
+                ClipDescription(subject, mimeTypesArray.ifEmpty { arrayOf(commonType) }),
+                ClipData.Item(uris.first())
+            ).apply {
+                uris.drop(1).forEach { uri -> addItem(ClipData.Item(uri)) }
+            }
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = commonType
+                if (mimeTypesArray.isNotEmpty()) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, mimeTypesArray)
+                }
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_TEXT, message)
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        return OfferSharePreparation.WithMedia(baseIntent = baseIntent, items = prepared)
+    }
+
+    private fun grantUriPermissionsForIntent(context: Context, intent: Intent, uris: List<Uri>, explicitPackage: String? = null) {
+        if (uris.isEmpty()) return
+        if (!explicitPackage.isNullOrBlank()) {
+            uris.forEach { uri ->
+                runCatching { context.grantUriPermission(explicitPackage, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
+            return
+        }
+        val resolved = runCatching {
+            context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrDefault(emptyList())
+        resolved.forEach { info ->
+            val pkg = info.activityInfo?.packageName ?: return@forEach
+            uris.forEach { uri ->
+                runCatching { context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
+        }
+    }
+
+    private fun formatWhatsAppJid(phone: String): String? {
+        val digits = Formatters.toLatinDigits(phone).filter { it.isDigit() }
+        if (digits.isBlank()) return null
+        val intl = if (digits.startsWith("0") && digits.length == 10) "966${digits.drop(1)}" else digits
+        return "$intl@s.whatsapp.net"
     }
 
     fun shareOfferToWhatsApp(
         context: Context,
         message: String,
         mediaPaths: List<String>,
-        targetPhone: String = ""
-    ) {
-        val validFiles = mediaPaths.map { File(it) }.filter { it.exists() }
-        if (validFiles.isEmpty()) {
-            shareTextToWhatsApp(context, message, targetPhone)
-            return
-        }
-
-        val uris = ArrayList<Uri>(validFiles.map {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
-        })
-
-        val waIntent = if (uris.size == 1) {
-            val file = validFiles.first()
-            val mime = if (file.extension.lowercase() in listOf("mp4", "mov", "mkv", "webm", "3gp")) "video/*" else "image/*"
-            Intent(Intent.ACTION_SEND).apply {
-                type = mime
-                setPackage("com.whatsapp")
-                putExtra(Intent.EXTRA_STREAM, uris.first())
-                putExtra(Intent.EXTRA_TEXT, message)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        targetPhone: String = "",
+        preferChooser: Boolean = false
+    ): OfferShareResult {
+        return when (val prep = prepareOfferShareIntent(context, message, mediaPaths)) {
+            is OfferSharePreparation.AttachmentError -> {
+                OfferShareResult.AttachmentFailure(
+                    failedItems = prep.failedItems,
+                    message = prep.message
+                )
             }
-        } else {
-            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "*/*"
-                setPackage("com.whatsapp")
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                putExtra(Intent.EXTRA_TEXT, message)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            is OfferSharePreparation.TextOnly -> {
+                if (preferChooser) {
+                    val chooser = Intent.createChooser(prep.intent, "مشاركة العرض العقاري").apply {
+                        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    try {
+                        context.startActivity(chooser)
+                        OfferShareResult.Success(attachedCount = 0, targetPackage = null)
+                    } catch (_: Exception) {
+                        OfferShareResult.NoTargetApp("لم يتم العثور على تطبيق مراسلة متاح على الجهاز")
+                    }
+                } else {
+                    shareTextToWhatsApp(context, message, targetPhone)
+                    OfferShareResult.Success(attachedCount = 0, targetPackage = "whatsapp")
+                }
             }
-        }
+            is OfferSharePreparation.WithMedia -> {
+                val uris = prep.items.map { it.uri }
+                val jid = formatWhatsAppJid(targetPhone)
 
-        try {
-            context.startActivity(waIntent)
-        } catch (_: Exception) {
-            val fallback = Intent(waIntent).apply { setPackage(null) }
-            try {
-                context.startActivity(Intent.createChooser(fallback, "مشاركة العرض العقاري"))
-            } catch (_: Exception) {
+                if (!preferChooser) {
+                    for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                        val pkgIntent = Intent(prep.baseIntent).apply {
+                            setPackage(pkg)
+                            if (!jid.isNullOrBlank()) {
+                                putExtra("jid", jid)
+                            }
+                        }
+                        prepareStartIntent(context, pkgIntent)
+                        grantUriPermissionsForIntent(context, pkgIntent, uris, explicitPackage = pkg)
+                        val canHandle = runCatching {
+                            pkgIntent.resolveActivity(context.packageManager) != null
+                        }.getOrDefault(false)
+                        if (canHandle) {
+                            try {
+                                context.startActivity(pkgIntent)
+                                return OfferShareResult.Success(attachedCount = prep.items.size, targetPackage = pkg)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+
+                val fallback = Intent(prep.baseIntent).apply { setPackage(null) }
+                grantUriPermissionsForIntent(context, fallback, uris)
+                val chooser = Intent.createChooser(fallback, "مشاركة العرض مع الوسائط (${prep.items.size})").apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(chooser)
+                    OfferShareResult.Success(attachedCount = prep.items.size, targetPackage = null)
+                } catch (_: Exception) {
+                    OfferShareResult.NoTargetApp("لم يتم العثور على تطبيق مراسلة يدعم مشاركة الصور والفيديو")
+                }
             }
         }
     }
+
+    fun shareOfferToChooser(
+        context: Context,
+        message: String,
+        mediaPaths: List<String>
+    ): OfferShareResult = shareOfferToWhatsApp(
+        context = context,
+        message = message,
+        mediaPaths = mediaPaths,
+        targetPhone = "",
+        preferChooser = true
+    )
 
     fun shareTextToWhatsApp(
         context: Context,
         message: String,
         targetPhone: String = ""
     ) {
-        val digits = targetPhone.filter { it.isDigit() }
+        val digits = Formatters.toLatinDigits(targetPhone).filter { it.isDigit() }
         if (digits.isNotBlank()) {
             val intl = if (digits.startsWith("0") && digits.length == 10) "966${digits.drop(1)}" else digits
             val uri = Uri.parse("https://wa.me/$intl?text=${Uri.encode(message)}")
             val viewIntent = Intent(Intent.ACTION_VIEW, uri)
+            prepareStartIntent(context, viewIntent)
             try {
                 context.startActivity(viewIntent)
                 return
             } catch (_: Exception) {
             }
         }
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            setPackage("com.whatsapp")
-            putExtra(Intent.EXTRA_TEXT, message)
-        }
-        try {
-            context.startActivity(sendIntent)
-        } catch (_: Exception) {
-            val chooser = Intent(Intent.ACTION_SEND).apply {
+        for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
+                setPackage(pkg)
                 putExtra(Intent.EXTRA_TEXT, message)
             }
+            prepareStartIntent(context, sendIntent)
             try {
-                context.startActivity(Intent.createChooser(chooser, "مشاركة عبر واتساب"))
+                context.startActivity(sendIntent)
+                return
             } catch (_: Exception) {
             }
+        }
+        val chooser = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message)
+        }
+        prepareStartIntent(context, chooser)
+        try {
+            val c = Intent.createChooser(chooser, "مشاركة عبر واتساب").apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(c)
+        } catch (_: Exception) {
         }
     }
 
     fun openExternalUrl(context: Context, url: String) {
         if (url.isBlank()) return
         val normalized = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized))
+        prepareStartIntent(context, intent)
         try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
+            context.startActivity(intent)
         } catch (_: Exception) {
         }
     }
 
-    fun shareToGoogleDriveOrChooser(context: Context, file: File, title: String) {
+    fun shareToGoogleDriveOrChooser(context: Context, file: File, title: String): Boolean {
+        if (!file.exists() || file.length() == 0L) return false
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val driveIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/json"
+            type = MIME_JSON
             setPackage("com.google.android.apps.docs")
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, title)
             putExtra(Intent.EXTRA_TEXT, title)
+            clipData = ClipData.newRawUri(file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        try {
+        prepareStartIntent(context, driveIntent)
+        return try {
             context.startActivity(driveIntent)
+            true
         } catch (_: Exception) {
-            shareFile(context, file, "application/json", title)
+            shareFile(context, file, MIME_JSON, title)
         }
     }
 
-    fun openDocumentFile(context: Context, filePath: String, mimeType: String) {
+    fun openDocumentFile(context: Context, filePath: String, mimeType: String): Boolean {
         val file = File(filePath)
-        if (!file.exists()) return
-        val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType.ifBlank { "*/*" })
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return openFile(context, file, mimeType)
+    }
+
+    suspend fun saveFileToDownloads(
+        context: Context,
+        sourceFile: File,
+        mimeType: String
+    ): Uri? = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() == 0L) return@withContext null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext null
+
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, sourceFile.name)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AqarPlus")
+            put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        try {
-            context.startActivity(Intent.createChooser(intent, "فتح المستند"))
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@withContext null
+        return@withContext try {
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out)
+                }
+            } ?: error("Cannot open MediaStore output stream")
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            uri
         } catch (_: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
+
+    suspend fun saveFileToUri(
+        context: Context,
+        sourceFile: File,
+        destUri: Uri
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() == 0L) return@withContext false
+        return@withContext try {
+            context.contentResolver.openOutputStream(destUri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out)
+                }
+            } ?: return@withContext false
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -894,12 +1964,16 @@ object ReportExporter {
         val googleCalIntent = Intent(baseIntent).apply {
             setPackage("com.google.android.calendar")
         }
+        prepareStartIntent(context, googleCalIntent)
         return try {
             context.startActivity(googleCalIntent)
             true
         } catch (_: Exception) {
             try {
-                context.startActivity(Intent.createChooser(baseIntent, "مزامنة مع تقويم Google"))
+                val chooser = Intent.createChooser(baseIntent, "مزامنة مع تقويم Google").apply {
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
                 true
             } catch (_: Exception) {
                 false
@@ -911,7 +1985,7 @@ object ReportExporter {
         if (path.isBlank()) return null
         val file = File(path)
         if (!file.exists()) return null
-        return BitmapFactory.decodeFile(file.absolutePath)
+        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
     }
 
     private fun writeZipEntry(zip: ZipOutputStream, name: String, content: String) {
@@ -920,12 +1994,30 @@ object ReportExporter {
         zip.closeEntry()
     }
 
-    private fun escapeXml(text: String): String = text
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
+    private fun sanitizeXmlText(text: String): String {
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            val code = ch.code
+            val validXmlChar = code == 0x9 || code == 0xA || code == 0xD ||
+                (code in 0x20..0xD7FF) || (code in 0xE000..0xFFFD)
+            if (validXmlChar) {
+                when (ch) {
+                    '&' -> sb.append("&amp;")
+                    '<' -> sb.append("&lt;")
+                    '>' -> sb.append("&gt;")
+                    '"' -> sb.append("&quot;")
+                    '\'' -> sb.append("&apos;")
+                    else -> sb.append(ch)
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun sanitizeSheetName(name: String): String {
+        val cleaned = name.replace(Regex("[\\\\/*?\\[\\]:]"), " ").trim()
+        return cleaned.take(31).ifBlank { "Sheet" }
+    }
 
     private fun colName(index: Int): String {
         var idx = index
@@ -937,16 +2029,49 @@ object ReportExporter {
         return sb.toString()
     }
 
-    private fun worksheetXml(rows: List<List<String>>): String {
+    private fun formatXmlDouble(value: Double): String {
+        if (!value.isFinite() || value == 0.0) return "0"
+        return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+    }
+
+    private fun worksheetXml(rows: List<List<ExcelCell>>, isRtl: Boolean): String {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
-        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView rightToLeft="1" workbookViewId="0"/></sheetViews><sheetData>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+        sb.append("""<sheetViews><sheetView rightToLeft="${if (isRtl) "1" else "0"}" workbookViewId="0"/></sheetViews>""")
+
+        // Compute column widths for clean readability
+        val colCount = rows.maxOfOrNull { it.size } ?: 0
+        if (colCount > 0) {
+            sb.append("<cols>")
+            for (c in 0 until colCount) {
+                val maxLen = rows.maxOfOrNull { row -> row.getOrNull(c)?.displayLength ?: 0 } ?: 10
+                val width = (maxLen + 5).coerceIn(12, 42)
+                val colNum = c + 1
+                sb.append("""<col min="$colNum" max="$colNum" width="$width" customWidth="1"/>""")
+            }
+            sb.append("</cols>")
+        }
+
+        sb.append("<sheetData>")
         rows.forEachIndexed { rIdx, cols ->
             val rowNum = rIdx + 1
-            sb.append("""<row r="$rowNum">""")
-            cols.forEachIndexed { cIdx, value ->
+            val htAttr = if (rIdx == 0) """ ht="24" customHeight="1"""" else """ ht="20" customHeight="1""""
+            sb.append("""<row r="$rowNum"$htAttr>""")
+            cols.forEachIndexed { cIdx, cell ->
                 val ref = "${colName(cIdx)}$rowNum"
-                sb.append("""<c r="$ref" t="inlineStr"><is><t>${escapeXml(value)}</t></is></c>""")
+                val s = cell.styleIndex
+                when (cell) {
+                    is ExcelCell.Text -> {
+                        sb.append("""<c r="$ref" s="$s" t="inlineStr"><is><t xml:space="preserve">${sanitizeXmlText(cell.value)}</t></is></c>""")
+                    }
+                    is ExcelCell.Number -> {
+                        sb.append("""<c r="$ref" s="$s"><v>${formatXmlDouble(cell.value)}</v></c>""")
+                    }
+                    is ExcelCell.Integer -> {
+                        sb.append("""<c r="$ref" s="$s"><v>${String.format(Locale.US, "%d", cell.value)}</v></c>""")
+                    }
+                }
             }
             sb.append("</row>")
         }
@@ -954,48 +2079,90 @@ object ReportExporter {
         return sb.toString()
     }
 
-    private fun contentTypesXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/worksheets/sheet4.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-</Types>"""
+    private fun contentTypesXml(sheetCount: Int): String = buildString {
+        append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
+        append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
+        append("""<Default Extension="xml" ContentType="application/xml"/>""")
+        append("""<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>""")
+        append("""<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>""")
+        for (i in 1..sheetCount) {
+            append("""<Override PartName="/xl/worksheets/sheet$i.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>""")
+        }
+        append("</Types>")
+    }
 
     private fun rootRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>"""
 
-    private fun workbookXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="الملخص المالي" sheetId="1" r:id="rId1"/>
-    <sheet name="السندات والمدفوعات" sheetId="2" r:id="rId2"/>
-    <sheet name="المستأجرين والرسوم" sheetId="3" r:id="rId3"/>
-    <sheet name="الصيانات والمصاريف" sheetId="4" r:id="rId4"/>
-  </sheets>
-</workbook>"""
+    private fun workbookXml(sheetNames: List<String>): String = buildString {
+        append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        append("""<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">""")
+        append("""<bookViews><workbookView xWindow="0" yWindow="0" windowWidth="20000" windowHeight="12000" activeTab="0"/></bookViews>""")
+        append("<sheets>")
+        sheetNames.forEachIndexed { idx, name ->
+            val id = idx + 1
+            append("""<sheet name="${sanitizeXmlText(sanitizeSheetName(name))}" sheetId="$id" r:id="rId$id"/>""")
+        }
+        append("</sheets></workbook>")
+    }
 
-    private fun workbookRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
-  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
-  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/>
-  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>"""
+    private fun workbookRelsXml(sheetCount: Int): String = buildString {
+        append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
+        for (i in 1..sheetCount) {
+            append("""<Relationship Id="rId$i" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet$i.xml"/>""")
+        }
+        val stylesId = sheetCount + 1
+        append("""<Relationship Id="rId$stylesId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>""")
+        append("</Relationships>")
+    }
 
-    private fun stylesXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    private fun stylesXml(isRtl: Boolean): String {
+        val hAlign = if (isRtl) "right" else "left"
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>
-  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
-  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <numFmts count="2">
+    <numFmt numFmtId="164" formatCode="#,##0.00"/>
+    <numFmt numFmtId="165" formatCode="#,##0"/>
+  </numFmts>
+  <fonts count="3">
+    <font><sz val="11"/><color rgb="FF0F172A"/><name val="Arial"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font>
+    <font><b/><sz val="11"/><color rgb="FF146342"/><name val="Arial"/></font>
+  </fonts>
+  <fills count="5">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF146342"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFECFDF5"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFCBD5E1"/></left>
+      <right style="thin"><color rgb="FFCBD5E1"/></right>
+      <top style="thin"><color rgb="FFCBD5E1"/></top>
+      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+  <cellXfs count="10">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center"/></xf>
+    <xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center"/></xf>
+    <xf numFmtId="165" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="164" fontId="2" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="$hAlign" vertical="center"/></xf>
+  </cellXfs>
 </styleSheet>"""
+    }
 }

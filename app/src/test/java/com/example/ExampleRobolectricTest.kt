@@ -2,26 +2,34 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import com.example.data.local.AppFontOption
 import com.example.data.local.AvailableCurrencies
 import com.example.data.local.CommunicationTemplateEntity
 import com.example.data.local.CompanySettings
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.MarketingOfferEntity
+import com.example.data.local.PropertyCardColor
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.UserRole
 import com.example.ui.theme.AppThemePreset
+import com.example.ui.theme.EmeraldLightPalette
+import com.example.ui.theme.EmeraldNightPalette
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.paletteForPreset
+import com.example.ui.theme.resolvePropertyCardColors
 import com.example.utils.BackupManager
 import com.example.utils.BackupSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.max
+import kotlin.math.min
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -80,7 +88,15 @@ class ExampleRobolectricTest {
         reportShowExpensesSection = false,
         reportShowContractsSection = true
       ),
-      properties = listOf(PropertyEntity(id = 1L, name = "برج الاختبار", location = "دبي")),
+      properties = listOf(
+        PropertyEntity(
+          id = 1L,
+          name = "برج الاختبار",
+          location = "دبي",
+          imagePath = "/tmp/building_1.jpg",
+          cardColorKey = PropertyCardColor.SAGE.name
+        )
+      ),
       units = emptyList(),
       tenants = listOf(
         TenantEntity(
@@ -135,6 +151,8 @@ class ExampleRobolectricTest {
     assertFalse(decoded.settings.receiptShowNotes)
     assertFalse(decoded.settings.reportShowExpensesSection)
     assertEquals(1, decoded.properties.size)
+    assertEquals("/tmp/building_1.jpg", decoded.properties.first().imagePath)
+    assertEquals(PropertyCardColor.SAGE.name, decoded.properties.first().cardColorKey)
     val t = decoded.tenants.first()
     assertEquals("EJ-55443322", t.ejarContractNumber)
     assertTrue(t.hasAc)
@@ -155,5 +173,29 @@ class ExampleRobolectricTest {
     assertEquals(1, decoded.userAccounts.size)
     assertEquals("عبدالله عبدالحميد", decoded.userAccounts.first().fullName)
     assertTrue(decoded.userAccounts.first().isCurrent)
+  }
+
+  private fun contrastRatio(fg: Color, bg: Color): Float {
+    val l1 = fg.luminance()
+    val l2 = bg.luminance()
+    return (max(l1, l2) + 0.05f) / (min(l1, l2) + 0.05f)
+  }
+
+  @Test
+  fun `property card colors stay calm and preserve high text contrast in light and dark modes`() {
+    val defaultLight = resolvePropertyCardColors(PropertyCardColor.DEFAULT, EmeraldLightPalette)
+    assertFalse(defaultLight.isCustom)
+    assertEquals(EmeraldLightPalette.surface, defaultLight.container)
+
+    listOf(EmeraldLightPalette, EmeraldNightPalette).forEach { palette ->
+      PropertyCardColor.entries.filter { it != PropertyCardColor.DEFAULT }.forEach { option ->
+        val resolved = resolvePropertyCardColors(option, palette)
+        assertTrue(resolved.isCustom)
+        val primaryContrast = contrastRatio(palette.textPrimary, resolved.container)
+        val mutedContrast = contrastRatio(palette.textMuted, resolved.container)
+        assertTrue("Primary contrast too low for ${option.name}: $primaryContrast", primaryContrast >= 7.0f)
+        assertTrue("Muted contrast too low for ${option.name}: $mutedContrast", mutedContrast >= 3.8f)
+      }
+    }
   }
 }

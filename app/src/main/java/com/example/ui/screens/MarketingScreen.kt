@@ -31,9 +31,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apartment
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventRepeat
@@ -42,12 +46,16 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Notes
+import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -84,7 +92,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.CustomScheduleDraft
+import com.example.data.local.LeadAndTenantDedupHelper
+import com.example.data.local.LeadApprovalResult
+import com.example.data.local.LeadSaveResult
+import com.example.data.local.LeadStatus
+import com.example.data.local.MarketingLeadEntity
 import com.example.data.local.MarketingOfferEntity
+import com.example.data.local.MediaBatchCopyResult
+import com.example.data.local.OfferMediaHelper
 import com.example.data.local.PaymentCycle
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
@@ -115,12 +130,35 @@ fun MarketingScreen(
     onSaveOffer: (MarketingOfferEntity) -> Unit,
     onDeleteOffer: (MarketingOfferEntity) -> Unit,
     onConvertLeadToTenant: (TenantEntity, List<CustomScheduleDraft>) -> Unit,
-    onOpenCompanyInfo: () -> Unit
+    onOpenCompanyInfo: () -> Unit,
+    onSaveLead: (MarketingLeadEntity, ((LeadSaveResult) -> Unit)?) -> Unit = { _, _ -> },
+    onUpdateLeadStatus: (MarketingLeadEntity, LeadStatus) -> Unit = { _, _ -> },
+    onDeleteLead: (MarketingLeadEntity) -> Unit = {},
+    onApproveLead: (
+        lead: MarketingLeadEntity,
+        targetUnitId: Long?,
+        leaseStartMillis: Long,
+        leaseEndMillis: Long,
+        rentAmountOverride: Double?,
+        paymentCycle: PaymentCycle,
+        brokerageFee: Double,
+        securityDeposit: Double,
+        earlyCancellationFee: Double,
+        approvalNote: String,
+        onResult: ((LeadApprovalResult) -> Unit)?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
+    onOpenTenantDetail: (Long) -> Unit = {},
+    onOpenUnitDetail: (Long) -> Unit = {},
+    onCopyOrderedMediaUris: (List<Uri>, String, (MediaBatchCopyResult) -> Unit) -> Unit = { _, _, _ -> }
 ) {
     val colors = AppColors.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var editingOffer by remember { mutableStateOf<MarketingOfferEntity?>(null) }
     var showOfferSheet by remember { mutableStateOf(false) }
+
+    var editingLead by remember { mutableStateOf<MarketingLeadEntity?>(null) }
+    var showLeadSheet by remember { mutableStateOf(false) }
+    var approvingLead by remember { mutableStateOf<MarketingLeadEntity?>(null) }
 
     Column(
         modifier = Modifier
@@ -135,19 +173,47 @@ fun MarketingScreen(
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
-                text = { Text("عروض الوحدات المتاحة", maxLines = 1) },
-                modifier = Modifier.testTag("marketing_tab_offers")
+                text = {
+                    Text(
+                        text = "المهتمون (${uiState.marketingLeads.size})",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                modifier = Modifier.testTag("marketing_tab_leads")
             )
             Tab(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
-                text = { Text("إرسال بيانات مهتم", maxLines = 1) },
+                text = { Text("العروض", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.testTag("marketing_tab_offers")
+            )
+            Tab(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2 },
+                text = { Text("تسجيل مهتم", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 modifier = Modifier.testTag("marketing_tab_lead")
             )
         }
 
-        if (selectedTab == 0) {
-            MarketingOffersTab(
+        when (selectedTab) {
+            0 -> MarketingLeadsTab(
+                uiState = uiState,
+                onCreateLead = {
+                    editingLead = null
+                    showLeadSheet = true
+                },
+                onEditLead = {
+                    editingLead = it
+                    showLeadSheet = true
+                },
+                onUpdateLeadStatus = onUpdateLeadStatus,
+                onDeleteLead = onDeleteLead,
+                onApproveLead = { approvingLead = it },
+                onOpenTenantDetail = onOpenTenantDetail,
+                onOpenUnitDetail = onOpenUnitDetail
+            )
+            1 -> MarketingOffersTab(
                 uiState = uiState,
                 onCreateOffer = {
                     editingOffer = null
@@ -159,11 +225,13 @@ fun MarketingScreen(
                 },
                 onDeleteOffer = onDeleteOffer
             )
-        } else {
-            NewLeadSubmissionTab(
+            else -> NewLeadSubmissionTab(
                 uiState = uiState,
                 onCopyDocumentUri = onCopyDocumentUri,
+                onSaveLead = onSaveLead,
+                onApproveLead = onApproveLead,
                 onConvertLeadToTenant = onConvertLeadToTenant,
+                onLeadSavedOrApproved = { selectedTab = 0 },
                 onOpenCompanyInfo = onOpenCompanyInfo
             )
         }
@@ -177,10 +245,60 @@ fun MarketingScreen(
             currency = uiState.settings.currencySymbol,
             officeName = uiState.settings.officeName,
             onCopyDocumentUri = onCopyDocumentUri,
+            onCopyOrderedMediaUris = onCopyOrderedMediaUris,
             onDismiss = { showOfferSheet = false },
             onSave = { offer ->
                 onSaveOffer(offer)
                 showOfferSheet = false
+            }
+        )
+    }
+
+    if (showLeadSheet) {
+        MarketingLeadFormSheet(
+            existing = editingLead,
+            properties = uiState.properties,
+            units = uiState.units,
+            existingLeads = uiState.marketingLeads,
+            existingTenants = uiState.tenants,
+            currency = uiState.settings.currencySymbol,
+            onCopyDocumentUri = onCopyDocumentUri,
+            onDismiss = { showLeadSheet = false },
+            onSave = { lead, onResult ->
+                onSaveLead(lead) { result ->
+                    onResult(result)
+                }
+            }
+        )
+    }
+
+    approvingLead?.let { targetLead ->
+        ApproveLeadBottomSheet(
+            lead = targetLead,
+            properties = uiState.properties,
+            units = uiState.units,
+            existingTenants = uiState.tenants,
+            currency = uiState.settings.currencySymbol,
+            onDismiss = { approvingLead = null },
+            onOpenExistingTenant = { tenantId ->
+                approvingLead = null
+                onOpenTenantDetail(tenantId)
+            },
+            onConfirmApprove = { unitId, startMs, endMs, rentOverride, cycle, brok, sec, early, note, onResult ->
+                onApproveLead(
+                    targetLead,
+                    unitId,
+                    startMs,
+                    endMs,
+                    rentOverride,
+                    cycle,
+                    brok,
+                    sec,
+                    early,
+                    note
+                ) { res ->
+                    onResult(res)
+                }
             }
         )
     }
@@ -197,6 +315,7 @@ private fun MarketingOffersTab(
     val context = LocalContext.current
     val currency = uiState.settings.currencySymbol
     val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
+    var shareErrorDialog by remember { mutableStateOf<Pair<MarketingOfferEntity, String>?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -218,7 +337,7 @@ private fun MarketingOffersTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("قوالب تسويق الوحدات المتاحة", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                         Text(
-                            "جهز العرض بالصور والفيديو والرسالة التسويقية لإرساله بنقرة عبر واتساب (${vacantUnits.size} وحدة شاغرة)",
+                            "جهز العرض بعدة صور وفيديوهات مع النص الإعلاني لمشاركتها بالترتيب عبر واتساب وتطبيقات المراسلة (${vacantUnits.size} وحدة شاغرة)",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
@@ -243,18 +362,21 @@ private fun MarketingOffersTab(
                 EmptyStateCard(
                     icon = Icons.Rounded.Campaign,
                     title = "لا توجد قوالب عروض محفوظة بعد",
-                    subtitle = "أضف قالب عرض لوحدة شاغرة يتضمن صوراً وفيديو ورسالة جاهزة لإرسالها للعملاء المهتمين على واتساب.",
+                    subtitle = "أضف قالب عرض لوحدة شاغرة يتضمن صوراً وفيديوهات متعددة ورسالة جاهزة لإرسالها للعملاء المهتمين.",
                     actionLabel = "إنشاء قالب عرض الآن",
                     onActionClick = onCreateOffer
                 )
             }
         } else {
             items(uiState.marketingOffers, key = { it.id }) { offer ->
+                val orderedMedia = offer.orderedMediaPaths
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.surface,
                     border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("offer_card_${offer.id}")
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -279,32 +401,79 @@ private fun MarketingOffersTab(
                             }
                         }
 
-                        if (offer.photoPaths.isNotEmpty() || offer.videoPath.isNotBlank()) {
+                        if (orderedMedia.isNotEmpty()) {
+                            val photosCount = orderedMedia.count { !OfferMediaHelper.isVideoPath(it) }
+                            val videosCount = orderedMedia.count { OfferMediaHelper.isVideoPath(it) }
+                            Text(
+                                text = "الوسائط المرفقة بالترتيب: ${photosCount} صورة • ${videosCount} فيديو",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted
+                            )
                             Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                offer.photoPaths.forEach { path ->
-                                    AsyncImage(
-                                        model = File(path),
-                                        contentDescription = "صورة وحدة",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(72.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                    )
-                                }
-                                if (offer.videoPath.isNotBlank()) {
+                                orderedMedia.forEachIndexed { idx, path ->
+                                    val file = File(path)
+                                    val isMissing = !file.exists() || file.length() <= 0L
+                                    val isVideo = OfferMediaHelper.isVideoPath(path)
                                     Box(
                                         modifier = Modifier
-                                            .size(72.dp)
+                                            .size(76.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(colors.primary.copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center
+                                            .background(
+                                                when {
+                                                    isMissing -> colors.errorContainer
+                                                    isVideo -> colors.primary.copy(alpha = 0.14f)
+                                                    else -> colors.canvasBg
+                                                }
+                                            )
                                     ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Icon(Icons.Rounded.VideoLibrary, contentDescription = "فيديو", tint = colors.primary)
-                                            Text("فيديو", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                                        when {
+                                            isMissing -> {
+                                                Column(
+                                                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.Center
+                                                ) {
+                                                    Icon(Icons.Rounded.BrokenImage, contentDescription = "ملف تالف", tint = colors.error, modifier = Modifier.size(20.dp))
+                                                    Text("مفقود", style = MaterialTheme.typography.labelSmall, color = colors.error)
+                                                }
+                                            }
+                                            isVideo -> {
+                                                Column(
+                                                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.Center
+                                                ) {
+                                                    Icon(Icons.Rounded.VideoLibrary, contentDescription = "فيديو ${idx + 1}", tint = colors.primary)
+                                                    Text("فيديو", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                                                }
+                                            }
+                                            else -> {
+                                                AsyncImage(
+                                                    model = file,
+                                                    contentDescription = "صورة ${idx + 1}",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (isMissing) colors.error else colors.primary,
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onPrimary,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -327,28 +496,54 @@ private fun MarketingOffersTab(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Button(
                                 onClick = {
-                                    val media = buildList {
-                                        addAll(offer.photoPaths)
-                                        if (offer.videoPath.isNotBlank()) add(offer.videoPath)
-                                    }
-                                    ReportExporter.shareOfferToWhatsApp(
+                                    when (val result = ReportExporter.shareOfferToWhatsApp(
                                         context = context,
                                         message = offer.offerMessage,
-                                        mediaPaths = media
-                                    )
+                                        mediaPaths = orderedMedia
+                                    )) {
+                                        is ReportExporter.OfferShareResult.Success -> Unit
+                                        is ReportExporter.OfferShareResult.AttachmentFailure -> {
+                                            shareErrorDialog = offer to result.message
+                                        }
+                                        is ReportExporter.OfferShareResult.NoTargetApp -> {
+                                            shareErrorDialog = offer to result.message
+                                        }
+                                    }
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("share_offer_whatsapp_${offer.id}")
                             ) {
                                 WhatsAppIcon(contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("إرسال عبر واتساب", color = colors.onPrimary)
+                                Text("إرسال عبر واتساب", color = colors.onPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(
+                                onClick = {
+                                    when (val result = ReportExporter.shareOfferToChooser(
+                                        context = context,
+                                        message = offer.offerMessage,
+                                        mediaPaths = orderedMedia
+                                    )) {
+                                        is ReportExporter.OfferShareResult.Success -> Unit
+                                        is ReportExporter.OfferShareResult.AttachmentFailure -> {
+                                            shareErrorDialog = offer to result.message
+                                        }
+                                        is ReportExporter.OfferShareResult.NoTargetApp -> {
+                                            shareErrorDialog = offer to result.message
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("share_offer_apps_${offer.id}")
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = "مشاركة لتطبيقات أخرى", tint = colors.primary)
                             }
                             IconButton(onClick = { onEditOffer(offer) }) {
                                 Icon(Icons.Rounded.Edit, contentDescription = "تعديل", tint = colors.primary)
@@ -363,23 +558,89 @@ private fun MarketingOffersTab(
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
+
+    shareErrorDialog?.let { (failedOffer, errorMessage) ->
+        AlertDialog(
+            onDismissRequest = { shareErrorDialog = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.error)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("تعذر إرسال مرفقات العرض", color = colors.textPrimary)
+                }
+            },
+            text = {
+                Text(
+                    text = "$errorMessage\n\nلم يتم الإرسال بنص فقط حفاظاً على ظهور الوسائط للعميل. يمكنك تعديل العرض لإعادة إرفاق الملفات أو حذف الملف التالف.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        shareErrorDialog = null
+                        onEditOffer(failedOffer)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    modifier = Modifier.testTag("fix_offer_media_button")
+                ) {
+                    Text("تعديل المرفقات", color = colors.onPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { shareErrorDialog = null }) {
+                    Text("إغلاق", color = colors.textPrimary)
+                }
+            },
+            modifier = Modifier.testTag("offer_share_error_dialog")
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MarketingOfferFormSheet(
+fun MarketingOfferFormSheet(
     existing: MarketingOfferEntity?,
     properties: List<PropertyEntity>,
     units: List<UnitEntity>,
     currency: String,
     officeName: String,
     onCopyDocumentUri: (Uri, String, (String, String) -> Unit) -> Unit,
+    onCopyOrderedMediaUris: (List<Uri>, String, (MediaBatchCopyResult) -> Unit) -> Unit = { uris, prefix, onComplete ->
+        // Fallback compatibility path if caller didn't wire batch copy
+        if (uris.isEmpty()) {
+            onComplete(MediaBatchCopyResult(emptyList(), emptyList()))
+        } else {
+            val collected = mutableListOf<com.example.data.local.CopiedMediaItem>()
+            var remaining = uris.size
+            uris.forEachIndexed { idx, uri ->
+                onCopyDocumentUri(uri, prefix) { path, mime ->
+                    val isVid = mime.startsWith("video/") || OfferMediaHelper.isVideoPath(path)
+                    collected.add(
+                        com.example.data.local.CopiedMediaItem(
+                            filePath = path,
+                            mimeType = mime,
+                            displayName = File(path).name.ifBlank { "media_$idx" },
+                            isVideo = isVid
+                        )
+                    )
+                    remaining--
+                    if (remaining == 0) {
+                        onComplete(MediaBatchCopyResult(collected, emptyList()))
+                    }
+                }
+            }
+        }
+    },
     onDismiss: () -> Unit,
     onSave: (MarketingOfferEntity) -> Unit
 ) {
     val colors = AppColors.current
-    val vacantFirst = remember(units) {
-        units.sortedBy { if (it.statusEnum == UnitStatus.VACANT) 0 else 1 }
+    val vacantFirst = remember(units, existing) {
+        units
+            .filter { it.statusEnum.isLeasable || it.id == existing?.unitId }
+            .sortedBy { if (it.statusEnum == UnitStatus.VACANT) 0 else 1 }
     }
     var selectedUnit by remember {
         mutableStateOf(units.find { it.id == existing?.unitId } ?: vacantFirst.firstOrNull())
@@ -400,36 +661,54 @@ private fun MarketingOfferFormSheet(
             )
         )
     }
-    val photoPaths = remember {
+    val orderedMediaPaths = remember {
         mutableStateListOf<String>().apply {
-            existing?.photoPaths?.let { addAll(it) }
+            existing?.orderedMediaPaths?.let { addAll(it) }
         }
     }
-    var videoPath by remember { mutableStateOf(existing?.videoPath ?: "") }
+    var mediaErrorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun handlePickedMedia(uris: List<Uri>, prefix: String) {
+        if (uris.isEmpty()) return
+        onCopyOrderedMediaUris(uris, prefix) { batch ->
+            batch.copiedItems.forEach { item ->
+                if (!orderedMediaPaths.contains(item.filePath)) {
+                    orderedMediaPaths.add(item.filePath)
+                }
+            }
+            mediaErrorMsg = if (batch.failedItems.isNotEmpty()) {
+                val reasons = batch.failedItems.joinToString("\n") { "• ${it.reason}" }
+                "فشل إرفاق ${batch.failedItems.size} ملف:\n$reasons"
+            } else {
+                null
+            }
+        }
+    }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 15)
     ) { uris ->
-        uris.forEach { uri ->
-            onCopyDocumentUri(uri, "offer_img") { path, _ ->
-                if (!photoPaths.contains(path)) photoPaths.add(path)
-            }
-        }
+        handlePickedMedia(uris, "offer_img")
     }
 
-    val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            onCopyDocumentUri(uri, "offer_vid") { path, _ ->
-                videoPath = path
-            }
-        }
+    val multiVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+    ) { uris ->
+        handlePickedMedia(uris, "offer_vid")
+    }
+
+    val mixedMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 15)
+    ) { uris ->
+        handlePickedMedia(uris, "offer_media")
     }
 
     val titleFocus = remember { FocusRequester() }
     val rentFocus = remember { FocusRequester() }
     val messageFocus = remember { FocusRequester() }
+
+    val photosCount = orderedMediaPaths.count { !OfferMediaHelper.isVideoPath(it) }
+    val videosCount = orderedMediaPaths.count { OfferMediaHelper.isVideoPath(it) }
 
     EmeraldFormBottomSheet(
         onDismiss = onDismiss,
@@ -489,7 +768,13 @@ private fun MarketingOfferFormSheet(
                 nextFocusRequester = messageFocus
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "الوسائط المرفقة ($photosCount صور • $videosCount فيديو)",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textPrimary
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = {
                         multiPhotoPicker.launch(
@@ -498,32 +783,194 @@ private fun MarketingOfferFormSheet(
                     },
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, colors.primary),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("offer_pick_photos_button")
                 ) {
                     Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("إضافة صور (${photoPaths.size})", color = colors.primary)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("صور ($photosCount)", color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = {
-                        videoPicker.launch(
+                        multiVideoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                         )
                     },
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (videoPath.isNotBlank()) colors.successBorder else colors.border),
-                    modifier = Modifier.weight(1f)
+                    border = BorderStroke(1.dp, if (videosCount > 0) colors.successBorder else colors.primary),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("offer_pick_videos_button")
                 ) {
                     Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (videoPath.isNotBlank()) "تم إرفاق فيديو ✓" else "إرفاق فيديو", color = colors.textPrimary)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("فيديوهات ($videosCount)", color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    mixedMediaPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("offer_pick_mixed_button")
+            ) {
+                Icon(Icons.Rounded.PermMedia, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("إضافة صور وفيديوهات معاً بالترتيب", color = colors.textPrimary)
+            }
+
+            if (mediaErrorMsg != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.errorContainer,
+                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("offer_media_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = mediaErrorMsg!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { mediaErrorMsg = null }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "إغلاق التنبيه", tint = colors.error, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            if (orderedMediaPaths.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("offer_ordered_media_list")
+                ) {
+                    Text(
+                        text = "ترتيب الإرسال الفعلي (يمكنك تقديم أو تأخير أي ملف):",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted
+                    )
+                    orderedMediaPaths.forEachIndexed { idx, path ->
+                        val file = File(path)
+                        val isMissing = !file.exists() || file.length() <= 0L
+                        val isVideo = OfferMediaHelper.isVideoPath(path)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isMissing) colors.errorContainer else colors.canvasBg,
+                            border = BorderStroke(1.dp, if (isMissing) colors.error else colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("offer_media_item_$idx")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isMissing) colors.error else colors.primary
+                                ) {
+                                    Text(
+                                        text = "#${idx + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (isMissing) {
+                                    Icon(Icons.Rounded.BrokenImage, contentDescription = "ملف تالف", tint = colors.error, modifier = Modifier.size(36.dp))
+                                } else if (isVideo) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.primary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.VideoLibrary, contentDescription = "فيديو", tint = colors.primary, modifier = Modifier.size(20.dp))
+                                    }
+                                } else {
+                                    AsyncImage(
+                                        model = file,
+                                        contentDescription = "صورة",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isVideo) "فيديو #${idx + 1}" else "صورة #${idx + 1}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isMissing) colors.error else colors.textPrimary
+                                    )
+                                    Text(
+                                        text = if (isMissing) "الملف غير متاح أو فارغ — يرجى إزالته" else file.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMissing) colors.error else colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (idx > 0) {
+                                            val item = orderedMediaPaths.removeAt(idx)
+                                            orderedMediaPaths.add(idx - 1, item)
+                                        }
+                                    },
+                                    enabled = idx > 0,
+                                    modifier = Modifier.testTag("offer_media_move_up_$idx")
+                                ) {
+                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "تقديم الترتيب", tint = if (idx > 0) colors.primary else colors.textMuted.copy(alpha = 0.35f))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (idx < orderedMediaPaths.lastIndex) {
+                                            val item = orderedMediaPaths.removeAt(idx)
+                                            orderedMediaPaths.add(idx + 1, item)
+                                        }
+                                    },
+                                    enabled = idx < orderedMediaPaths.lastIndex,
+                                    modifier = Modifier.testTag("offer_media_move_down_$idx")
+                                ) {
+                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "تأخير الترتيب", tint = if (idx < orderedMediaPaths.lastIndex) colors.primary else colors.textMuted.copy(alpha = 0.35f))
+                                }
+                                IconButton(
+                                    onClick = { orderedMediaPaths.removeAt(idx) },
+                                    modifier = Modifier.testTag("offer_media_remove_$idx")
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف المرفق", tint = colors.error)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             EmeraldTextField(
                 value = message,
                 onValueChange = { message = it },
-                label = "رسالة العرض الجاهزة للواتساب",
+                label = "رسالة العرض الجاهزة للواتساب وتطبيقات المراسلة",
                 placeholder = "اكتب تفاصيل الوحدة والمميزات والسعر...",
                 imeAction = ImeAction.Done,
                 focusRequester = messageFocus,
@@ -532,7 +979,18 @@ private fun MarketingOfferFormSheet(
 
             Button(
                 onClick = {
+                    val missingItems = orderedMediaPaths.filter {
+                        val f = File(it)
+                        !f.exists() || f.length() <= 0L
+                    }
+                    if (missingItems.isNotEmpty()) {
+                        mediaErrorMsg = "يوجد ${missingItems.size} مرفق غير صالح أو مفقود. يرجى إزالته أو استبداله قبل الحفظ."
+                        return@Button
+                    }
                     val prop = properties.find { it.id == selectedUnit?.propertyId }
+                    val orderedList = orderedMediaPaths.toList()
+                    val photosOnly = orderedList.filterNot { OfferMediaHelper.isVideoPath(it) }
+                    val videosOnly = orderedList.filter { OfferMediaHelper.isVideoPath(it) }
                     onSave(
                         MarketingOfferEntity(
                             id = existing?.id ?: 0L,
@@ -543,14 +1001,18 @@ private fun MarketingOfferFormSheet(
                             unitNumberSnapshot = selectedUnit?.unitNumber ?: "",
                             rentAmount = rentText.toDoubleOrNull() ?: 0.0,
                             offerMessage = message.trim(),
-                            photoPathsJoined = photoPaths.joinToString("|"),
-                            videoPath = videoPath
+                            photoPathsJoined = photosOnly.joinToString("|"),
+                            videoPath = videosOnly.joinToString("|"),
+                            orderedMediaPathsJoined = orderedList.joinToString("|")
                         )
                     )
                 },
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                modifier = Modifier.fillMaxWidth().height(50.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("save_offer_button")
             ) {
                 Text("حفظ قالب العرض", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
             }
@@ -578,7 +1040,22 @@ private fun buildDefaultOfferMessage(
 private fun NewLeadSubmissionTab(
     uiState: MainUiState,
     onCopyDocumentUri: (Uri, String, (String, String) -> Unit) -> Unit,
+    onSaveLead: (MarketingLeadEntity, ((LeadSaveResult) -> Unit)?) -> Unit,
+    onApproveLead: (
+        lead: MarketingLeadEntity,
+        targetUnitId: Long?,
+        leaseStartMillis: Long,
+        leaseEndMillis: Long,
+        rentAmountOverride: Double?,
+        paymentCycle: PaymentCycle,
+        brokerageFee: Double,
+        securityDeposit: Double,
+        earlyCancellationFee: Double,
+        approvalNote: String,
+        onResult: ((LeadApprovalResult) -> Unit)?
+    ) -> Unit,
     onConvertLeadToTenant: (TenantEntity, List<CustomScheduleDraft>) -> Unit,
+    onLeadSavedOrApproved: () -> Unit,
     onOpenCompanyInfo: () -> Unit
 ) {
     val colors = AppColors.current
@@ -590,7 +1067,8 @@ private fun NewLeadSubmissionTab(
     val selectedUnitIds = remember { mutableStateListOf<Long>() }
     val propertyUnits = remember(selectedProperty, uiState.units) {
         val pid = selectedProperty?.id
-        if (pid == null) uiState.units else uiState.units.filter { it.propertyId == pid }
+        val base = if (pid == null) uiState.units else uiState.units.filter { it.propertyId == pid }
+        base.filter { it.statusEnum.isLeasable }
     }
 
     var leadName by remember { mutableStateOf("") }
@@ -609,6 +1087,68 @@ private fun NewLeadSubmissionTab(
     var earlyCancelFeeText by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val liveDupLead = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.marketingLeads) {
+        LeadAndTenantDedupHelper.findDuplicateLead(
+            primaryPhone = primaryPhone,
+            secondaryPhone = secondaryPhone,
+            nationalIdNumber = nationalIdNumber,
+            existingLeads = uiState.marketingLeads
+        )
+    }
+    val liveDupTenant = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.tenants) {
+        LeadAndTenantDedupHelper.findDuplicateTenant(
+            primaryPhone = primaryPhone,
+            secondaryPhone = secondaryPhone,
+            nationalIdNumber = nationalIdNumber,
+            existingTenants = uiState.tenants
+        )
+    }
+
+    fun buildLeadEntity(status: LeadStatus = LeadStatus.NEW): MarketingLeadEntity {
+        val primaryUnitId = selectedUnitIds.firstOrNull()
+        val unitObj = propertyUnits.find { it.id == primaryUnitId } ?: uiState.units.find { it.id == primaryUnitId }
+        val propObj = selectedProperty ?: unitObj?.let { u -> uiState.properties.find { it.id == u.propertyId } }
+        val proposedRent = rentAmountText.toDoubleOrNull() ?: unitObj?.rentAmount ?: 0.0
+        return MarketingLeadEntity(
+            fullName = leadName.trim(),
+            primaryPhone = primaryPhone.trim(),
+            secondaryPhone = secondaryPhone.trim(),
+            nationalIdNumber = nationalIdNumber.trim(),
+            birthDateMillis = birthDateMillis,
+            idDocumentPath = idDocPath,
+            propertyId = propObj?.id,
+            propertyNameSnapshot = propObj?.name ?: "",
+            unitId = unitObj?.id,
+            unitNumberSnapshot = unitObj?.unitNumber ?: "",
+            desiredUnitIdsJoined = selectedUnitIds.joinToString(","),
+            proposedRentAmount = proposedRent,
+            paymentCycle = paymentCycle.name,
+            customScheduleNote = customScheduleNote.trim(),
+            brokerageFee = brokerageFeeText.toDoubleOrNull() ?: 0.0,
+            securityDeposit = securityDepositText.toDoubleOrNull() ?: 0.0,
+            earlyCancellationFee = earlyCancelFeeText.toDoubleOrNull() ?: 0.0,
+            status = status.name,
+            notes = notes.trim()
+        )
+    }
+
+    fun resetForm() {
+        leadName = ""
+        primaryPhone = ""
+        secondaryPhone = ""
+        nationalIdNumber = ""
+        idDocPath = ""
+        birthDateMillis = null
+        rentAmountText = ""
+        customScheduleNote = ""
+        brokerageFeeText = ""
+        securityDepositText = ""
+        earlyCancelFeeText = ""
+        notes = ""
+        selectedUnitIds.clear()
+        errorMsg = null
+    }
 
     val idImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -922,6 +1462,20 @@ private fun NewLeadSubmissionTab(
                         testTag = "lead_notes_input"
                     )
 
+                    if (liveDupLead != null) {
+                        Text(
+                            text = liveDupLead.second,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.error
+                        )
+                    } else if (liveDupTenant != null) {
+                        Text(
+                            text = "تنبيه: ${liveDupTenant.second}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.amberText
+                        )
+                    }
+
                     if (errorMsg != null) {
                         Text(errorMsg!!, style = MaterialTheme.typography.labelMedium, color = colors.error)
                     }
@@ -934,14 +1488,53 @@ private fun NewLeadSubmissionTab(
                                 errorMsg = "يرجى إدخال اسم المهتم ورقم الجوال الأساسي"
                                 return@Button
                             }
+                            if (liveDupLead != null) {
+                                errorMsg = liveDupLead.second
+                                return@Button
+                            }
+                            onSaveLead(buildLeadEntity(LeadStatus.NEW)) { res ->
+                                when (res) {
+                                    is LeadSaveResult.Success -> {
+                                        resetForm()
+                                        onLeadSavedOrApproved()
+                                    }
+                                    is LeadSaveResult.ValidationError -> errorMsg = res.message
+                                    is LeadSaveResult.DuplicateLead -> errorMsg = res.reason
+                                    is LeadSaveResult.AlreadyApprovedLocked -> errorMsg = "هذا المهتم معتمد مسبقاً"
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_lead_to_list_button")
+                    ) {
+                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("حفظ في قائمة المهتمين", color = colors.onPrimary, fontWeight = FontWeight.Bold)
+                    }
+
+                    Button(
+                        onClick = {
+                            if (leadName.isBlank() || primaryPhone.isBlank()) {
+                                errorMsg = "يرجى إدخال اسم المهتم ورقم الجوال الأساسي"
+                                return@Button
+                            }
                             val msg = buildLeadSummaryMessage()
                             if (idDocPath.isNotBlank()) {
-                                ReportExporter.shareOfferToWhatsApp(
+                                val res = ReportExporter.shareOfferToWhatsApp(
                                     context = context,
                                     message = msg,
                                     mediaPaths = listOf(idDocPath),
                                     targetPhone = settings.leadRecipientPhone
                                 )
+                                when (res) {
+                                    is ReportExporter.OfferShareResult.AttachmentFailure -> errorMsg = res.message
+                                    is ReportExporter.OfferShareResult.NoTargetApp -> errorMsg = res.message
+                                    is ReportExporter.OfferShareResult.Success -> Unit
+                                }
                             } else {
                                 ReportExporter.shareTextToWhatsApp(
                                     context = context,
@@ -980,36 +1573,55 @@ private fun NewLeadSubmissionTab(
                                     errorMsg = "يرجى إدخال اسم المهتم ورقم الجوال لتحويله لمستأجر"
                                     return@OutlinedButton
                                 }
-                                val now = System.currentTimeMillis()
-                                val yearLater = Calendar.getInstance().apply { add(Calendar.YEAR, 1) }.timeInMillis
+                                if (liveDupLead != null) {
+                                    errorMsg = liveDupLead.second
+                                    return@OutlinedButton
+                                }
+                                if (liveDupTenant != null) {
+                                    errorMsg = liveDupTenant.second
+                                    return@OutlinedButton
+                                }
                                 val primaryUnitId = selectedUnitIds.firstOrNull()
                                 val unitObj = propertyUnits.find { it.id == primaryUnitId }
-                                val rent = rentAmountText.toDoubleOrNull() ?: unitObj?.rentAmount ?: 0.0
-                                onConvertLeadToTenant(
-                                    TenantEntity(
-                                        fullName = leadName.trim(),
-                                        primaryPhone = primaryPhone.trim(),
-                                        secondaryPhone = secondaryPhone.trim(),
-                                        nationalIdNumber = nationalIdNumber.trim(),
-                                        unitId = primaryUnitId,
-                                        propertyId = selectedProperty?.id ?: unitObj?.propertyId,
-                                        leaseStartMillis = now,
-                                        leaseEndMillis = yearLater,
-                                        rentAmount = rent,
-                                        paymentCycle = paymentCycle.name,
-                                        brokerageFee = brokerageFeeText.toDoubleOrNull() ?: 0.0,
-                                        earlyCancellationFee = earlyCancelFeeText.toDoubleOrNull() ?: 0.0,
-                                        securityDeposit = securityDepositText.toDoubleOrNull() ?: 0.0,
-                                        birthDateMillis = birthDateMillis,
-                                        idDocumentPath = idDocPath,
-                                        notes = notes.trim()
-                                    ),
-                                    emptyList()
-                                )
+                                    ?: uiState.units.find { it.id == primaryUnitId }
+                                if (unitObj == null || unitObj.statusEnum != UnitStatus.VACANT) {
+                                    errorMsg = "يرجى اختيار وحدة شاغرة لاعتماد المهتم وتحويله لمستأجر"
+                                    return@OutlinedButton
+                                }
+                                val now = System.currentTimeMillis()
+                                val yearLater = Calendar.getInstance().apply { add(Calendar.YEAR, 1) }.timeInMillis
+                                val rent = rentAmountText.toDoubleOrNull() ?: unitObj.rentAmount
+                                val leadCandidate = buildLeadEntity(LeadStatus.NEW)
+                                onApproveLead(
+                                    leadCandidate,
+                                    unitObj.id,
+                                    now,
+                                    yearLater,
+                                    rent,
+                                    paymentCycle,
+                                    brokerageFeeText.toDoubleOrNull() ?: 0.0,
+                                    securityDepositText.toDoubleOrNull() ?: 0.0,
+                                    earlyCancelFeeText.toDoubleOrNull() ?: 0.0,
+                                    "اعتماد مباشر من نموذج تسجيل المهتم"
+                                ) { res ->
+                                    when (res) {
+                                        is LeadApprovalResult.Success -> {
+                                            resetForm()
+                                            onLeadSavedOrApproved()
+                                        }
+                                        is LeadApprovalResult.ValidationError -> errorMsg = res.message
+                                        is LeadApprovalResult.DuplicateLead -> errorMsg = res.reason
+                                        is LeadApprovalResult.DuplicateTenant -> errorMsg = res.reason
+                                        is LeadApprovalResult.AlreadyApproved -> errorMsg = "تم اعتماد هذا المهتم مسبقاً"
+                                        is LeadApprovalResult.UnitNotAvailable -> errorMsg = res.reason
+                                    }
+                                }
                             },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("approve_lead_from_form_button")
                         ) {
                             Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))

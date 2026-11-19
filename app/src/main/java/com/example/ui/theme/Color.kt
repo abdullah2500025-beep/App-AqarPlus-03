@@ -2,6 +2,8 @@ package com.example.ui.theme
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import com.example.data.local.PropertyCardColor
 
 enum class AppThemePreset(
     val arabicName: String,
@@ -290,3 +292,43 @@ val AmberTextDark = EmeraldLightPalette.amberText
 val SuccessGreenBg = EmeraldLightPalette.successBg
 val SuccessGreenBorder = EmeraldLightPalette.successBorder
 val SuccessGreenText = EmeraldLightPalette.successText
+
+data class PropertyCardThemeColors(
+    val container: Color,
+    val border: Color,
+    val subtleSurface: Color,
+    val accent: Color,
+    val isCustom: Boolean
+)
+
+fun resolvePropertyCardColors(
+    colorEnum: PropertyCardColor,
+    palette: AppPalette
+): PropertyCardThemeColors {
+    if (colorEnum == PropertyCardColor.DEFAULT) {
+        return PropertyCardThemeColors(
+            container = palette.surface,
+            border = palette.border,
+            subtleSurface = palette.canvasBg,
+            accent = palette.primary,
+            isCustom = false
+        )
+    }
+    val baseAccent = Color(colorEnum.hexColor)
+    val containerAlpha = if (palette.isDark) 0.16f else 0.09f
+    val subtleAlpha = if (palette.isDark) 0.10f else 0.05f
+    val borderAlpha = if (palette.isDark) 0.44f else 0.34f
+    val accentColor = if (palette.isDark) {
+        baseAccent.copy(alpha = 0.72f).compositeOver(Color.White)
+    } else {
+        baseAccent.copy(alpha = 0.85f).compositeOver(Color(0xFF0F172A))
+    }
+    return PropertyCardThemeColors(
+        container = baseAccent.copy(alpha = containerAlpha).compositeOver(palette.surface),
+        border = baseAccent.copy(alpha = borderAlpha).compositeOver(palette.border),
+        subtleSurface = baseAccent.copy(alpha = subtleAlpha).compositeOver(palette.canvasBg),
+        accent = accentColor,
+        isCustom = true
+    )
+}
+

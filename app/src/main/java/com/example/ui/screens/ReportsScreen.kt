@@ -144,7 +144,7 @@ fun ReportsScreen(
 
                             Canvas(modifier = Modifier.fillMaxSize().padding(10.dp)) {
                                 val strokeWidth = 18.dp.toPx()
-                                if (metrics.totalUnits == 0) {
+                                if (metrics.leasableUnits == 0) {
                                     drawArc(
                                         color = trackColor,
                                         startAngle = 0f,
@@ -186,18 +186,32 @@ fun ReportsScreen(
 
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             LegendMetricRow(
                                 dotColor = colors.primary,
                                 label = "وحدات مؤجرة",
-                                value = "${metrics.occupiedUnits} من ${metrics.totalUnits}"
+                                value = "${metrics.occupiedUnits} من ${metrics.leasableUnits}"
                             )
                             LegendMetricRow(
                                 dotColor = colors.tertiary,
-                                label = "وحدات شاغرة",
+                                label = "شاغرة متاحة",
                                 value = "${metrics.vacantUnits} وحدة"
                             )
+                            if (metrics.maintenanceUnits > 0) {
+                                LegendMetricRow(
+                                    dotColor = colors.error,
+                                    label = "قيد الصيانة",
+                                    value = "${metrics.maintenanceUnits} وحدة"
+                                )
+                            }
+                            if (metrics.notEligibleUnits > 0) {
+                                LegendMetricRow(
+                                    dotColor = colors.textMuted,
+                                    label = "غير مؤهلة للتأجير",
+                                    value = "${metrics.notEligibleUnits} وحدة"
+                                )
+                            }
                             LegendMetricRow(
                                 dotColor = colors.successText,
                                 label = "عقود نشطة",
@@ -482,8 +496,9 @@ fun ReportsScreen(
             items(uiState.properties, key = { it.id }) { prop ->
                 val propUnits = uiState.units.filter { it.propertyId == prop.id }
                 val occupied = propUnits.count { it.statusEnum == UnitStatus.OCCUPIED }
-                val occupancy = if (propUnits.isNotEmpty()) occupied.toFloat() / propUnits.size else 0f
-                val propCollected = uiState.payments.filter { it.propertyId == prop.id && it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
+                val leasable = propUnits.count { it.statusEnum.isLeasable }
+                val occupancy = if (leasable > 0) (occupied.toFloat() / leasable).coerceIn(0f, 1f) else 0f
+                val propCollected = uiState.payments.filter { it.propertyId == prop.id && !it.isCancelled }.sumOf { it.effectivePaidAmount }
                 val propExpenses = uiState.expenses.filter { it.propertyId == prop.id }.sumOf { it.amount }
 
                 Surface(

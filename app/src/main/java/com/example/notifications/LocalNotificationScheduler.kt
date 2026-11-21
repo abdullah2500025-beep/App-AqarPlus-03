@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.AlarmManagerCompat
-import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -19,7 +18,6 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.NotificationCategory
 import com.example.data.local.NotificationLogEntity
 import com.example.data.local.SettingsDataStore
-import com.example.domain.payments.PaymentScheduleEngine
 import com.example.ui.components.NavRoutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,25 +50,13 @@ object LocalNotificationScheduler {
         schedulePlatformAlarm: Boolean = true
     ): NotificationDispatchSummary {
         val appContext = context.applicationContext
-        NotificationChannelHelper.ensureChannels(appContext)
-
         val settings = settingsStore.settingsFlow.first()
+        NotificationChannelHelper.ensureChannels(appContext, settings.languageCode)
         if (!settings.notificationsEnabled) {
             if (schedulePlatformAlarm) {
                 cancelScheduledAlarm(appContext)
             }
             return NotificationDispatchSummary()
-        }
-
-        database.withTransaction {
-            val currentPayments = database.paymentDao().getAllPaymentsOnce()
-            for (payment in currentPayments) {
-                if (payment.isCancelled || payment.isPaidInFull) continue
-                val computed = PaymentScheduleEngine.evaluateForEntity(payment, nowMillis)
-                if (computed.name != payment.status) {
-                    database.paymentDao().updatePayment(payment.copy(status = computed.name))
-                }
-            }
         }
 
         val properties = database.propertyDao().getAllProperties().first()
@@ -91,6 +77,15 @@ object LocalNotificationScheduler {
             settings = settings,
             nowMillis = nowMillis
         )
+
+        val nextTrigger = plan.nextTriggerMillis
+        if (schedulePlatformAlarm) {
+            if (nextTrigger != null && nextTrigger > nowMillis) {
+                scheduleNextAlarm(appContext, nextTrigger)
+            } else {
+                cancelScheduledAlarm(appContext)
+            }
+        }
 
         val canPostSystem = NotificationPermissionHelper.canDispatchSystemNotifications(appContext)
         var postedCount = 0
@@ -137,15 +132,6 @@ object LocalNotificationScheduler {
                         postedCount++
                     }
                 }
-            }
-        }
-
-        val nextTrigger = plan.nextTriggerMillis
-        if (schedulePlatformAlarm) {
-            if (nextTrigger != null && nextTrigger > nowMillis) {
-                scheduleNextAlarm(appContext, nextTrigger)
-            } else {
-                cancelScheduledAlarm(appContext)
             }
         }
 
@@ -285,14 +271,21 @@ object LocalNotificationScheduler {
 
     fun dispatchTestNotification(
         context: Context,
-        poster: SystemNotificationPoster = AndroidSystemNotificationPoster
+        poster: SystemNotificationPoster = AndroidSystemNotificationPoster,
+        languageCode: String = "ar"
     ): Boolean {
+        val isEn = languageCode == "en"
+        NotificationChannelHelper.ensureChannels(context.applicationContext, languageCode)
         val item = ScheduledNotificationItem(
             dedupKey = "test_notification_${System.currentTimeMillis() / 1000}",
             notificationId = 999901,
             category = NotificationCategory.RENT_PAYMENT,
-            title = "اختبار نظام الإشعارات • Aqar Plus",
-            body = "الإشعارات المحلية مفعّلة وتعمل بنجاح حتى عند إغلاق التطبيق.",
+            title = if (isEn) "Notification System Test • Aqar Plus" else "اختبار نظام الإشعارات • Aqar Plus",
+            body = if (isEn) {
+                "Local notifications are active and working reliably even when the app is closed."
+            } else {
+                "الإشعارات المحلية مفعّلة وتعمل بنجاح حتى عند إغلاق التطبيق."
+            },
             triggerAtMillis = System.currentTimeMillis(),
             targetRoute = NavRoutes.DASHBOARD
         )
@@ -345,7 +338,6 @@ class BootCompletedReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
-            Intent.ACTION_DATE_CHANGED,
             "android.intent.action.QUICKBOOT_POWERON"
         )
         if (action !in supported) return

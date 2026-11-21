@@ -57,6 +57,21 @@ object Formatters {
         return buildNumberFormat().format(safeAmount)
     }
 
+    fun formatPercent(percent: Double): String {
+        val safeValue = if (percent.isFinite()) percent else 0.0
+        val symbols = if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
+            DecimalFormatSymbols(Locale("ar", "EG")).apply {
+                zeroDigit = '\u0660'
+                groupingSeparator = '\u066C'
+                decimalSeparator = '\u066B'
+            }
+        } else {
+            DecimalFormatSymbols(Locale.US)
+        }
+        val formatted = DecimalFormat("#,##0.#", symbols).format(safeValue)
+        return "$formatted%"
+    }
+
     fun formatCount(count: Int): String {
         val raw = count.toString()
         return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
@@ -158,4 +173,23 @@ object Formatters {
         }
         return sb.toString()
     }
+
+    fun monthNames(isEn: Boolean = !isRtl()): List<String> = if (isEn) {
+        listOf(
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December"
+        )
+    } else {
+        listOf(
+            "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+            "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
+        )
+    }
+
+    fun weekdayHeaders(isEn: Boolean = !isRtl()): List<String> = if (isEn) {
+        listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+    } else {
+        listOf("أحد", "إثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة", "سبت")
+    }
 }
+

@@ -63,6 +63,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,8 +89,20 @@ import com.example.notifications.NotificationPermissionHelper
 import com.example.notifications.NotificationPermissionState
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
+import com.example.ui.components.emeraldFilterChipBorder
+import com.example.ui.components.emeraldFilterChipColors
+import com.example.ui.components.emeraldSwitchColors
+import com.example.localization.lLang
+import com.example.localization.localizedDescription
+import com.example.localization.localizedLabel
+import com.example.localization.localizedName
+import com.example.localization.localizedSubtitle
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.AppThemePreset
+import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalThemeController
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.fontFamilyForOption
@@ -128,9 +141,11 @@ fun SettingsScreen(
     onRequestNotificationPermission: () -> Unit = {},
     onOpenSystemNotificationSettings: () -> Unit = {},
     onTestNotification: () -> Unit = {},
-    onSyncNotificationsNow: () -> Unit = {}
+    onSyncNotificationsNow: () -> Unit = {},
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val themeController = LocalThemeController.current
     val themeState = themeController.state
@@ -205,7 +220,33 @@ fun SettingsScreen(
     }
 
     val listState = rememberLazyListState()
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
 
+    ResetOnRouteLeaveEffect(
+        isRouteActive = effectiveRouteActive,
+        listState = listState
+    ) {
+        selectedLang = AppLanguageOption.fromCode(settings.languageCode)
+        selectedDateFmt = DateFormatOption.fromKey(settings.dateFormatPattern)
+        selectedNumFmt = NumberFormatOption.fromKey(settings.numberFormatMode)
+        selectedCountry = AvailableCountries.find { it.code == settings.countryCode } ?: AvailableCountries.first()
+        selectedCurrency = AvailableCurrencies.find { it.code == settings.currencyCode } ?: AvailableCurrencies.first()
+        currencySymbolText = settings.currencySymbol
+        pinEnabled = settings.pinEnabled
+        pinCode = settings.pinCode
+        pinError = null
+        showClearConfirm = false
+        notificationsEnabled = settings.notificationsEnabled
+        notifyRentDue = settings.notifyRentDue
+        notifyContractExpiry = settings.notifyContractExpiry
+        notifyTasks = settings.notifyTasks
+        notifyMaintenance = settings.notifyMaintenance
+        rentLeadDays = settings.rentReminderDaysBefore
+        contractLeadDays = settings.contractReminderDaysBefore
+        reminderHour = settings.reminderHourOfDay
+    }
+
+    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -220,6 +261,7 @@ fun SettingsScreen(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -228,15 +270,15 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(colors.primary.copy(alpha = 0.12f)),
+                                .background(colors.primaryAccent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text("السمات والمظهر (Theme Provider)", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
-                            Text("التبديل بين الوضع النهاري والليلي وألوان Material 3 الديناميكية", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("السمات والمظهر (Theme Provider)", "Themes & Appearance"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                            Text(tr("التبديل بين الوضع النهاري والليلي وألوان Material 3 الديناميكية", "Switch between light/dark modes and Material 3 dynamic colors"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
@@ -251,17 +293,14 @@ fun SettingsScreen(
                                 ThemeMode.DARK -> Icons.Rounded.DarkMode
                                 ThemeMode.SYSTEM -> Icons.Rounded.SettingsBrightness
                             }
+                            val isModeSelected = themeState.themeMode == mode
                             FilterChip(
-                                selected = themeState.themeMode == mode,
+                                selected = isModeSelected,
                                 onClick = { themeController.setThemeMode(mode) },
-                                label = { Text(mode.arabicLabel, maxLines = 1) },
+                                label = { Text(mode.localizedLabel(lang), maxLines = 1) },
                                 leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.primary,
-                                    selectedLabelColor = colors.onPrimary,
-                                    selectedLeadingIconColor = colors.onPrimary,
-                                    labelColor = colors.textPrimary
-                                ),
+                                colors = emeraldFilterChipColors(),
+                                border = emeraldFilterChipBorder(isModeSelected),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("theme_mode_${mode.name}")
@@ -284,15 +323,15 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.primary)
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.primaryAccent)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
-                                    Text("ألوان النظام الديناميكية (Material 3)", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                    Text(tr("ألوان النظام الديناميكية (Material 3)", "Dynamic System Colors (Material 3)"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                                     Text(
                                         if (themeState.supportsDynamicColor)
-                                            "استخلاص الألوان تلقائياً من خلفية جهازك"
+                                            tr("استخلاص الألوان تلقائياً من خلفية جهازك", "Automatically match colors from your device wallpaper")
                                         else
-                                            "متاح على أندرويد 12 فأحدث (يتم استخدام السمات المخصصة)",
+                                            tr("متاح على أندرويد 12 فأحدث (يتم استخدام السمات المخصصة)", "Available on Android 12+ (using curated themes)"),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = colors.textMuted
                                     )
@@ -302,7 +341,7 @@ fun SettingsScreen(
                                 checked = themeState.useDynamicColor,
                                 enabled = themeState.supportsDynamicColor,
                                 onCheckedChange = { themeController.setUseDynamicColor(it) },
-                                colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary),
+                                colors = emeraldSwitchColors(),
                                 modifier = Modifier.testTag("dynamic_color_switch")
                             )
                         }
@@ -311,7 +350,7 @@ fun SettingsScreen(
                     // Curated Brand Presets (adapt automatically to Light/Dark mode)
                     AnimatedVisibility(visible = !themeState.useDynamicColor || !themeState.supportsDynamicColor) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("سمات الهوية اللونية", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            Text(tr("سمات الهوية اللونية", "Color Identity Presets"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                             AppThemePreset.entries.chunked(2).forEach { rowPresets ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -334,155 +373,14 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Language, Date, Numbers, Country & Currency
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("اللغة والتنسيق والعملة والبلد", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
-
-                    EmeraldDropdownSelector(
-                        label = "لغة التطبيق (Language)",
-                        selectedText = selectedLang.label,
-                        options = AppLanguageOption.entries,
-                        optionLabel = { it.label },
-                        onSelect = { selectedLang = it },
-                        leadingIcon = Icons.Rounded.Language,
-                        testTag = "settings_language_dropdown"
-                    )
-
-                    EmeraldDropdownSelector(
-                        label = "تنسيق التاريخ",
-                        selectedText = selectedDateFmt.exampleArabic,
-                        options = DateFormatOption.entries,
-                        optionLabel = { it.exampleArabic },
-                        onSelect = { selectedDateFmt = it },
-                        leadingIcon = Icons.Rounded.CalendarMonth,
-                        testTag = "settings_date_format_dropdown"
-                    )
-
-                    EmeraldDropdownSelector(
-                        label = "تنسيق الأرقام",
-                        selectedText = selectedNumFmt.arabicLabel,
-                        options = NumberFormatOption.entries,
-                        optionLabel = { it.arabicLabel },
-                        onSelect = { selectedNumFmt = it },
-                        leadingIcon = Icons.Rounded.Pin,
-                        testTag = "settings_number_format_dropdown"
-                    )
-
-                    EmeraldDropdownSelector(
-                        label = "البلد",
-                        selectedText = selectedCountry.arabicName,
-                        options = AvailableCountries,
-                        optionLabel = { it.arabicName },
-                        onSelect = { country ->
-                            selectedCountry = country
-                            AvailableCurrencies.find { it.code == country.defaultCurrencyCode }?.let {
-                                selectedCurrency = it
-                                currencySymbolText = it.symbol
-                            }
-                        },
-                        leadingIcon = Icons.Rounded.Public,
-                        testTag = "settings_country_dropdown"
-                    )
-
-                    EmeraldDropdownSelector(
-                        label = "العملة المستخدمة",
-                        selectedText = "${selectedCurrency.arabicName} (${selectedCurrency.code})",
-                        options = AvailableCurrencies,
-                        optionLabel = { "${it.arabicName} (${it.symbol} - ${it.code})" },
-                        onSelect = { chosen ->
-                            selectedCurrency = chosen
-                            currencySymbolText = chosen.symbol
-                        },
-                        leadingIcon = Icons.Rounded.CurrencyExchange,
-                        testTag = "settings_currency_dropdown"
-                    )
-
-                    // Currency Symbol Selector + Custom Symbol Input + Live Preview
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("رمز العملة المعروض (اختر الرمز أو اكتب رمزاً مخصصاً)", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
-                        val quickSymbols = remember(selectedCurrency) {
-                            (selectedCurrency.altSymbols + listOf("﷼", "$", "€", "£", "₺")).distinct()
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            quickSymbols.forEach { sym ->
-                                FilterChip(
-                                    selected = currencySymbolText == sym,
-                                    onClick = { currencySymbolText = sym },
-                                    label = { Text(sym, fontWeight = FontWeight.Bold) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = colors.primary,
-                                        selectedLabelColor = colors.onPrimary,
-                                        labelColor = colors.textPrimary
-                                    )
-                                )
-                            }
-                        }
-                        EmeraldTextField(
-                            value = currencySymbolText,
-                            onValueChange = { currencySymbolText = it },
-                            label = "رمز العملة المخصص",
-                            placeholder = "مثال: ﷼ أو SAR أو $",
-                            leadingIcon = Icons.Rounded.CurrencyExchange,
-                            imeAction = ImeAction.Done,
-                            testTag = "settings_custom_currency_symbol_input"
-                        )
-                        val previewSymbol = currencySymbolText.trim().ifBlank { selectedCurrency.symbol }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.primary.copy(alpha = 0.08f),
-                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.2f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "معاينة التنسيق المالي: ${Formatters.formatAmount(3500.0, previewSymbol)}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.primary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            onSavePreferences(
-                                selectedLang.code,
-                                selectedDateFmt.key,
-                                selectedNumFmt.key,
-                                selectedCountry.code,
-                                selectedCurrency.code,
-                                currencySymbolText.trim().ifBlank { selectedCurrency.symbol }
-                            )
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("save_preferences_button")
-                    ) {
-                        Text("حفظ تفضيلات اللغة والتنسيق والعملة", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-            }
-        }
-
-        // 2B. App Font Selection & Custom Font Upload (.ttf / .otf)
+        // 2. App Font Selection & Custom Font Upload (.ttf / .otf)
         item {
             val activeFontOption = AppFontOption.fromKey(settings.appFontKey)
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -491,15 +389,15 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(colors.primary.copy(alpha = 0.12f)),
+                                .background(colors.primaryAccent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.TextFields, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.TextFields, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text("خط البرنامج والخطوط المخصصة", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
-                            Text("اختر من الخطوط المدمجة أو أضف ملف خط جديد (.ttf / .otf)", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("خط البرنامج والخطوط المخصصة", "App Typography & Custom Fonts"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                            Text(tr("اختر من الخطوط المدمجة أو أضف ملف خط جديد (.ttf / .otf)", "Choose a built-in typeface or import a custom font file (.ttf / .otf)"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
@@ -508,8 +406,8 @@ fun SettingsScreen(
                         val previewFamily = fontFamilyForOption(fontOpt.name, settings.customFontPath)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) colors.primary.copy(alpha = 0.1f) else colors.canvasBg,
-                            border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) colors.primary else colors.border),
+                            color = if (isSelected) colors.primaryAccent.copy(alpha = 0.1f) else colors.canvasBg,
+                            border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) colors.primaryAccent else colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
@@ -523,19 +421,20 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = fontOpt.arabicName,
+                                        text = fontOpt.localizedName(lang),
                                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = previewFamily),
                                         fontWeight = FontWeight.Bold,
                                         color = colors.textPrimary
                                     )
+                                    val previewPrefix = tr("معاينة", "Preview")
                                     Text(
-                                        text = "${fontOpt.description} • معاينة: 123,450 ${settings.currencySymbol}",
+                                        text = "${fontOpt.localizedDescription(lang)} • $previewPrefix: 123,450 ${settings.currencySymbol}",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontFamily = previewFamily),
                                         color = colors.textMuted
                                     )
                                 }
                                 if (isSelected) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = "مفعل", tint = colors.primary)
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = tr("مفعل", "Active"), tint = colors.primaryAccent)
                                 }
                             }
                         }
@@ -547,8 +446,8 @@ fun SettingsScreen(
                         val customFamily = fontFamilyForOption(AppFontOption.CUSTOM.name, settings.customFontPath)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isCustomSelected) colors.primary.copy(alpha = 0.1f) else colors.canvasBg,
-                            border = BorderStroke(if (isCustomSelected) 1.5.dp else 1.dp, if (isCustomSelected) colors.primary else colors.border),
+                            color = if (isCustomSelected) colors.primaryAccent.copy(alpha = 0.1f) else colors.canvasBg,
+                            border = BorderStroke(if (isCustomSelected) 1.5.dp else 1.dp, if (isCustomSelected) colors.primaryAccent else colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
@@ -561,16 +460,17 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.Rounded.FontDownload, contentDescription = null, tint = colors.primary)
+                                    Icon(Icons.Rounded.FontDownload, contentDescription = null, tint = colors.primaryAccent)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column {
+                                        val fallbackCustomName = tr("خط مخصص", "Custom Font")
                                         Text(
-                                            text = "خط مستورد: ${settings.customFontName.ifBlank { "خط مخصص" }}",
+                                            text = tr("خط مستورد: ${settings.customFontName.ifBlank { fallbackCustomName }}", "Imported Font: ${settings.customFontName.ifBlank { fallbackCustomName }}"),
                                             style = MaterialTheme.typography.titleMedium.copy(fontFamily = customFamily),
                                             color = colors.textPrimary
                                         )
                                         Text(
-                                            text = "معاينة: Aqar Plus • عقار بلس 123,450 ${settings.currencySymbol}",
+                                            text = tr("معاينة: Aqar Plus • عقار بلس 123,450 ${settings.currencySymbol}", "Preview: Aqar Plus 123,450 ${settings.currencySymbol}"),
                                             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = customFamily),
                                             color = colors.textMuted
                                         )
@@ -578,10 +478,10 @@ fun SettingsScreen(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (isCustomSelected) {
-                                        Icon(Icons.Rounded.CheckCircle, contentDescription = "مفعل", tint = colors.primary)
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = tr("مفعل", "Active"), tint = colors.primaryAccent)
                                     }
                                     IconButton(onClick = onRemoveCustomFont) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف الخط المخصص", tint = colors.error)
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف الخط المخصص", "Delete custom font"), tint = colors.error)
                                     }
                                 }
                             }
@@ -591,26 +491,193 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = { fontPicker.launch(arrayOf("font/*", "application/x-font-ttf", "application/x-font-opentype", "*/*")) },
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.primary),
+                        border = BorderStroke(1.dp, colors.primaryAccent),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("import_custom_font_button")
                     ) {
-                        Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("استيراد وتثبيت خط جديد (.ttf / .otf)", color = colors.primary)
+                        Text(tr("استيراد وتثبيت خط جديد (.ttf / .otf)", "Import & Install Custom Font (.ttf / .otf)"), color = colors.primaryAccent)
                     }
                 }
             }
         }
 
-        // 2C. Local Notifications & Background Reminders
+        // 3. Language, Date, Numbers, Country & Currency
+        item {
+            val activeCurrencySymbol = currencySymbolText.trim().ifBlank { selectedCurrency.symbol }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Language, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(tr("اللغة والتنسيق والعملة والبلد", "Language, Formatting, Country & Currency"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                            Text(tr("تخصيص لغة التطبيق وتنسيق التاريخ والأرقام ورمز العملة", "Customize app language, date & number formatting, and currency symbol"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                        }
+                    }
+
+                    EmeraldDropdownSelector(
+                        label = tr("لغة التطبيق (Language)", "App Language"),
+                        selectedText = selectedLang.localizedLabel(lang),
+                        options = AppLanguageOption.entries,
+                        optionLabel = { it.localizedLabel(lang) },
+                        onSelect = { chosenLang ->
+                            selectedLang = chosenLang
+                            onSavePreferences(
+                                chosenLang.code,
+                                selectedDateFmt.key,
+                                selectedNumFmt.key,
+                                selectedCountry.code,
+                                selectedCurrency.code,
+                                activeCurrencySymbol
+                            )
+                        },
+                        leadingIcon = Icons.Rounded.Language,
+                        testTag = "settings_language_dropdown"
+                    )
+
+                    EmeraldDropdownSelector(
+                        label = tr("تنسيق التاريخ", "Date Format"),
+                        selectedText = selectedDateFmt.localizedLabel(lang),
+                        options = DateFormatOption.entries,
+                        optionLabel = { it.localizedLabel(lang) },
+                        onSelect = { selectedDateFmt = it },
+                        leadingIcon = Icons.Rounded.CalendarMonth,
+                        testTag = "settings_date_format_dropdown"
+                    )
+
+                    EmeraldDropdownSelector(
+                        label = tr("تنسيق الأرقام", "Number Format"),
+                        selectedText = selectedNumFmt.localizedLabel(lang),
+                        options = NumberFormatOption.entries,
+                        optionLabel = { it.localizedLabel(lang) },
+                        onSelect = { selectedNumFmt = it },
+                        leadingIcon = Icons.Rounded.Pin,
+                        testTag = "settings_number_format_dropdown"
+                    )
+
+                    EmeraldDropdownSelector(
+                        label = tr("البلد", "Country"),
+                        selectedText = selectedCountry.localizedName(lang),
+                        options = AvailableCountries,
+                        optionLabel = { it.localizedName(lang) },
+                        onSelect = { country ->
+                            selectedCountry = country
+                            AvailableCurrencies.find { it.code == country.defaultCurrencyCode }?.let {
+                                selectedCurrency = it
+                                currencySymbolText = it.symbol
+                            }
+                        },
+                        leadingIcon = Icons.Rounded.Public,
+                        testTag = "settings_country_dropdown"
+                    )
+
+                    EmeraldDropdownSelector(
+                        label = tr("العملة المستخدمة", "Currency"),
+                        selectedText = activeCurrencySymbol,
+                        options = AvailableCurrencies,
+                        optionLabel = { "${it.localizedName(lang)} (${it.symbol})" },
+                        onSelect = { chosen ->
+                            selectedCurrency = chosen
+                            currencySymbolText = chosen.symbol
+                        },
+                        leadingIcon = Icons.Rounded.CurrencyExchange,
+                        testTag = "settings_currency_dropdown"
+                    )
+
+                    // Currency Symbol Selector + Custom Symbol Input + Live Preview
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(tr("رمز العملة المعروض (اختر الرمز أو اكتب رمزاً مخصصاً)", "Displayed Currency Symbol (Pick or enter custom)"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        val quickSymbols = remember(selectedCurrency) {
+                            (selectedCurrency.altSymbols + listOf("﷼", "$", "€", "£", "₺")).distinct()
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            quickSymbols.forEach { sym ->
+                                val isSymbolSelected = currencySymbolText == sym
+                                FilterChip(
+                                    selected = isSymbolSelected,
+                                    onClick = { currencySymbolText = sym },
+                                    label = { Text(sym, fontWeight = FontWeight.Bold) },
+                                    colors = emeraldFilterChipColors(),
+                                    border = emeraldFilterChipBorder(isSymbolSelected)
+                                )
+                            }
+                        }
+                        EmeraldTextField(
+                            value = currencySymbolText,
+                            onValueChange = { currencySymbolText = it },
+                            label = tr("رمز العملة المخصص", "Custom Currency Symbol"),
+                            placeholder = tr("مثال: ﷼ أو ر.س أو $", "e.g., ﷼, SAR, or $"),
+                            leadingIcon = Icons.Rounded.CurrencyExchange,
+                            imeAction = ImeAction.Done,
+                            testTag = "settings_custom_currency_symbol_input"
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.primaryAccent.copy(alpha = 0.09f),
+                            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.28f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = tr("معاينة التنسيق المالي: ", "Amount Preview: ") + Formatters.formatAmount(3500.0, activeCurrencySymbol),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primaryAccent,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            onSavePreferences(
+                                selectedLang.code,
+                                selectedDateFmt.key,
+                                selectedNumFmt.key,
+                                selectedCountry.code,
+                                selectedCurrency.code,
+                                activeCurrencySymbol
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("save_preferences_button")
+                    ) {
+                        Text(tr("حفظ تفضيلات اللغة والتنسيق والعملة", "Save Language, Formatting & Currency"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
+        }
+
+        // 4. Local Notifications & Background Reminders
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("settings_notifications_card")
@@ -626,20 +693,20 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.primary.copy(alpha = 0.12f)),
+                                    .background(colors.primaryAccent.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = if (notificationsEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
                                     contentDescription = null,
-                                    tint = colors.primary,
+                                    tint = colors.primaryAccent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text("الإشعارات والتنبيهات المحلية", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
-                                Text("تعمل تلقائياً على الهاتف حتى عند إغلاق التطبيق", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                                Text(tr("الإشعارات والتنبيهات المحلية", "Local Notifications & Reminders"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                                Text(tr("تعمل تلقائياً على الهاتف حتى عند إغلاق التطبيق", "Run automatically on-device even when the app is closed"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                             }
                         }
                         Switch(
@@ -648,7 +715,7 @@ fun SettingsScreen(
                                 notificationsEnabled = enabled
                                 persistNotifPrefs(enabled = enabled)
                             },
-                            colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary),
+                            colors = emeraldSwitchColors(),
                             modifier = Modifier.testTag("settings_notifications_master_switch")
                         )
                     }
@@ -664,7 +731,7 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        "يتطلب Android 13+ السماح بصلاحية الإشعارات لإظهار تنبيهات الاستحقاقات والمهام.",
+                                        tr("يتطلب Android 13+ السماح بصلاحية الإشعارات لإظهار تنبيهات الاستحقاقات والمهام.", "Android 13+ requires notification permission to show due date & task alerts."),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.error
                                     )
@@ -677,7 +744,7 @@ fun SettingsScreen(
                                             .height(48.dp)
                                             .testTag("settings_request_notification_permission_button")
                                     ) {
-                                        Text("السماح بصلاحية الإشعارات", color = colors.onPrimary)
+                                        Text(tr("السماح بصلاحية الإشعارات", "Allow Notification Permission"), color = colors.onPrimary)
                                     }
                                 }
                             }
@@ -691,20 +758,20 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        "الإشعارات معطلة من إعدادات نظام أندرويد لهذا التطبيق.",
+                                        tr("الإشعارات معطلة من إعدادات نظام أندرويد لهذا التطبيق.", "Notifications are disabled in Android system settings for this app."),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.amberText
                                     )
                                     OutlinedButton(
                                         onClick = onOpenSystemNotificationSettings,
                                         shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, colors.primary),
+                                        border = BorderStroke(1.dp, colors.primaryAccent),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(48.dp)
                                             .testTag("settings_open_system_notification_settings_button")
                                     ) {
-                                        Text("فتح إعدادات الإشعارات في النظام", color = colors.primary)
+                                        Text(tr("فتح إعدادات الإشعارات في النظام", "Open System Notification Settings"), color = colors.primaryAccent)
                                     }
                                 }
                             }
@@ -723,7 +790,7 @@ fun SettingsScreen(
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        "صلاحية النظام مفعّلة • الجدولة التلقائية تعمل بعد إعادة التشغيل",
+                                        tr("صلاحية النظام مفعّلة • الجدولة التلقائية تعمل بعد إعادة التشغيل", "System permission granted • Auto-scheduling survives reboot"),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = colors.successText
                                     )
@@ -735,8 +802,8 @@ fun SettingsScreen(
                     AnimatedVisibility(visible = notificationsEnabled) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             NotificationToggleRow(
-                                title = "إشعارات الإيجارات والاستحقاقات والدفعات",
-                                subtitle = "تنبيه قبل الاستحقاق، يوم السداد، والمتأخرات",
+                                title = tr("إشعارات الإيجارات والاستحقاقات والدفعات", "Rent & Payment Due Alerts"),
+                                subtitle = tr("تنبيه قبل الاستحقاق، يوم السداد، والمتأخرات", "Notify before due date, on due day, and when overdue"),
                                 checked = notifyRentDue,
                                 testTag = "settings_notify_rent_switch",
                                 onCheckedChange = {
@@ -745,8 +812,8 @@ fun SettingsScreen(
                                 }
                             )
                             NotificationToggleRow(
-                                title = "إشعارات انتهاء وتجديد العقود",
-                                subtitle = "تنبيهات متعددة قبل نهاية العقد وعند الانتهاء",
+                                title = tr("إشعارات انتهاء وتجديد العقود", "Contract Expiry & Renewal Alerts"),
+                                subtitle = tr("تنبيهات متعددة قبل نهاية العقد وعند الانتهاء", "Reminders before contract end and on expiry"),
                                 checked = notifyContractExpiry,
                                 testTag = "settings_notify_contracts_switch",
                                 onCheckedChange = {
@@ -755,8 +822,8 @@ fun SettingsScreen(
                                 }
                             )
                             NotificationToggleRow(
-                                title = "إشعارات المهام والمواعيد العقارية",
-                                subtitle = "تذكير في موعد المهمة وتنبيه المهام المتأخرة",
+                                title = tr("إشعارات المهام والمواعيد العقارية", "Tasks & Appointments Alerts"),
+                                subtitle = tr("تذكير في موعد المهمة وتنبيه المهام المتأخرة", "Remind on due time and alert for overdue tasks"),
                                 checked = notifyTasks,
                                 testTag = "settings_notify_tasks_switch",
                                 onCheckedChange = {
@@ -765,8 +832,8 @@ fun SettingsScreen(
                                 }
                             )
                             NotificationToggleRow(
-                                title = "إشعارات الصيانة والمصروفات المستحقة",
-                                subtitle = "متابعة طلبات الصيانة المعلقة والوحدات قيد الصيانة",
+                                title = tr("إشعارات الصيانة والمصروفات المستحقة", "Maintenance & Expense Alerts"),
+                                subtitle = tr("متابعة طلبات الصيانة المعلقة والوحدات قيد الصيانة", "Track pending maintenance requests and units under repair"),
                                 checked = notifyMaintenance,
                                 testTag = "settings_notify_maintenance_switch",
                                 onCheckedChange = {
@@ -775,75 +842,69 @@ fun SettingsScreen(
                                 }
                             )
 
-                            Text("التذكير المسبق للدفعات والإيجارات", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            Text(tr("التذكير المسبق للدفعات والإيجارات", "Advance Rent Reminder"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 listOf(1, 3, 7).forEach { days ->
+                                    val isSelected = rentLeadDays == days
                                     FilterChip(
-                                        selected = rentLeadDays == days,
+                                        selected = isSelected,
                                         onClick = {
                                             rentLeadDays = days
                                             persistNotifPrefs(rentDays = days)
                                         },
-                                        label = { Text(if (days == 1) "قبل يوم واحد" else "قبل $days أيام") },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = colors.primary,
-                                            selectedLabelColor = colors.onPrimary,
-                                            labelColor = colors.textPrimary
-                                        ),
+                                        label = { Text(if (days == 1) tr("قبل يوم واحد", "1 day before") else tr("قبل $days أيام", "$days days before")) },
+                                        colors = emeraldFilterChipColors(),
+                                        border = emeraldFilterChipBorder(isSelected),
                                         modifier = Modifier.testTag("settings_rent_lead_$days")
                                     )
                                 }
                             }
 
-                            Text("التذكير المسبق لانتهاء العقود", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            Text(tr("التذكير المسبق لانتهاء العقود", "Advance Contract Expiry Reminder"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 listOf(7, 15, 30).forEach { days ->
+                                    val isSelected = contractLeadDays == days
                                     FilterChip(
-                                        selected = contractLeadDays == days,
+                                        selected = isSelected,
                                         onClick = {
                                             contractLeadDays = days
                                             persistNotifPrefs(contractDays = days)
                                         },
-                                        label = { Text("قبل $days يوماً") },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = colors.primary,
-                                            selectedLabelColor = colors.onPrimary,
-                                            labelColor = colors.textPrimary
-                                        ),
+                                        label = { Text(tr("قبل $days يوماً", "$days days before")) },
+                                        colors = emeraldFilterChipColors(),
+                                        border = emeraldFilterChipBorder(isSelected),
                                         modifier = Modifier.testTag("settings_contract_lead_$days")
                                     )
                                 }
                             }
 
-                            Text("وقت إرسال التذكيرات اليومية", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            Text(tr("وقت إرسال التذكيرات اليومية", "Daily Reminder Time"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 listOf(
-                                    8 to "8 صباحاً",
-                                    9 to "9 صباحاً",
-                                    12 to "12 ظهراً",
-                                    17 to "5 مساءً"
+                                    8 to tr("8 صباحاً", "8:00 AM"),
+                                    9 to tr("9 صباحاً", "9:00 AM"),
+                                    12 to tr("12 ظهراً", "12:00 PM"),
+                                    17 to tr("5 مساءً", "5:00 PM")
                                 ).forEach { (hourVal, hourLabel) ->
+                                    val isSelected = reminderHour == hourVal
                                     FilterChip(
-                                        selected = reminderHour == hourVal,
+                                        selected = isSelected,
                                         onClick = {
                                             reminderHour = hourVal
                                             persistNotifPrefs(hour = hourVal)
                                         },
                                         label = { Text(hourLabel) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = colors.primary,
-                                            selectedLabelColor = colors.onPrimary,
-                                            labelColor = colors.textPrimary
-                                        ),
+                                        colors = emeraldFilterChipColors(),
+                                        border = emeraldFilterChipBorder(isSelected),
                                         modifier = Modifier.testTag("settings_reminder_hour_$hourVal")
                                     )
                                 }
@@ -856,7 +917,7 @@ fun SettingsScreen(
                                 Button(
                                     onClick = onTestNotification,
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
@@ -864,20 +925,20 @@ fun SettingsScreen(
                                 ) {
                                     Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("إشعار تجريبي", color = colors.onPrimary)
+                                    Text(tr("إشعار تجريبي", "Test Alert"), color = colors.onPrimary)
                                 }
                                 OutlinedButton(
                                     onClick = onSyncNotificationsNow,
                                     shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, colors.primary),
+                                    border = BorderStroke(1.dp, colors.primaryAccent),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
                                         .testTag("sync_notifications_now_button")
                                 ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("فحص وجدولة", color = colors.primary)
+                                    Text(tr("فحص وجدولة", "Scan & Schedule"), color = colors.primaryAccent)
                                 }
                             }
                         }
@@ -886,12 +947,13 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Local Security & PIN Lock
+        // 5. Local Security & PIN Lock
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -901,11 +963,19 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = colors.primary)
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                            }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text("قفل التطبيق برمز دخول (PIN)", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                Text("حماية البيانات العقارية والمالية محلياً", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                                Text(tr("قفل التطبيق برمز دخول (PIN)", "PIN App Lock"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                Text(tr("حماية البيانات العقارية والمالية محلياً", "Protect property & financial records locally"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                             }
                         }
                         Switch(
@@ -917,7 +987,7 @@ fun SettingsScreen(
                                     pinError = null
                                 }
                             },
-                            colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary)
+                            colors = emeraldSwitchColors()
                         )
                     }
 
@@ -931,7 +1001,7 @@ fun SettingsScreen(
                                         pinError = null
                                     }
                                 },
-                                label = "رمز الحماية (4 أرقام)",
+                                label = tr("رمز الحماية (4 أرقام)", "Security PIN (4 digits)"),
                                 placeholder = "••••",
                                 keyboardType = KeyboardType.NumberPassword,
                                 imeAction = ImeAction.Done,
@@ -945,24 +1015,24 @@ fun SettingsScreen(
                                 Button(
                                     onClick = {
                                         if (pinCode.length != 4) {
-                                            pinError = "يجب أن يتكون الرمز من 4 أرقام"
+                                            pinError = lLang(lang, "يجب أن يتكون الرمز من 4 أرقام", "PIN must be 4 digits")
                                         } else {
                                             onUpdatePinSecurity(true, pinCode)
                                         }
                                     },
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("تحديث الرمز", color = colors.onPrimary)
+                                    Text(tr("تحديث الرمز", "Update PIN"), color = colors.onPrimary)
                                 }
                                 OutlinedButton(
                                     onClick = onLockNow,
                                     shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, colors.primary),
+                                    border = BorderStroke(1.dp, colors.primaryAccent),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("قفل الآن", color = colors.primary)
+                                    Text(tr("قفل الآن", "Lock Now"), color = colors.primaryAccent)
                                 }
                             }
                         }
@@ -971,35 +1041,51 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Data Utilities
+        // 6. Data Utilities
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("إدارة قاعدة البيانات المحلية", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(tr("إدارة قاعدة البيانات المحلية", "Local Database Utilities"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                            Text(tr("تحميل بيانات تجريبية أو مسح التخزين المحلي", "Load sample demo data or wipe local storage"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                        }
+                    }
                     OutlinedButton(
                         onClick = onLoadDemoData,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.primary),
+                        border = BorderStroke(1.dp, colors.primaryAccent),
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
-                        Icon(Icons.Rounded.Restore, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Restore, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("تحميل بيانات تجريبية للمعاينة", color = colors.primary)
+                        Text(tr("تحميل بيانات تجريبية للمعاينة", "Load Demo Sample Data"), color = colors.primaryAccent)
                     }
                     OutlinedButton(
                         onClick = { showClearConfirm = true },
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
+                        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.6f)),
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
                         Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("مسح جميع البيانات المحلية", color = colors.error)
+                        Text(tr("مسح جميع البيانات المحلية", "Clear All Local Data"), color = colors.error)
                     }
                 }
             }
@@ -1007,21 +1093,22 @@ fun SettingsScreen(
 
         item { Spacer(modifier = Modifier.height(32.dp)) }
     }
+    }
 
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             containerColor = colors.surface,
-            title = { Text("تأكيد مسح البيانات", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
-            text = { Text("سيتم حذف كافة العقارات والوحدات والمستأجرين والسندات والمصاريف من الهاتف نهائياً.", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted) },
+            title = { Text(tr("تأكيد مسح البيانات", "Confirm Data Wipe"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            text = { Text(tr("سيتم حذف كافة العقارات والوحدات والمستأجرين والسندات والمصاريف من الهاتف نهائياً.", "All properties, units, tenants, receipts, and expenses will be permanently deleted from this device."), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted) },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
                     onClearAllData()
-                }) { Text("مسح الكل", color = colors.error, fontWeight = FontWeight.Bold) }
+                }) { Text(tr("مسح الكل", "Delete All"), color = colors.error, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("إلغاء", color = colors.textMuted) }
+                TextButton(onClick = { showClearConfirm = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
     }
@@ -1036,22 +1123,23 @@ private fun ThemePresetCard(
     modifier: Modifier = Modifier
 ) {
     val activeColors = AppColors.current
+    val lang = LocalAppLanguage.current
     val preview = paletteForPreset(preset, isDarkPreview)
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) activeColors.primary.copy(alpha = 0.08f) else activeColors.canvasBg,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) activeColors.primary else activeColors.border),
+        color = if (selected) activeColors.primaryAccent.copy(alpha = 0.1f) else activeColors.canvasBg,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) activeColors.primaryAccent else activeColors.border),
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("settings_theme_${preset.name}")
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(58.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(preview.canvasBg)
                     .border(1.dp, preview.border, RoundedCornerShape(10.dp))
@@ -1061,9 +1149,9 @@ private fun ThemePresetCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(20.dp)
+                            .height(22.dp)
                             .clip(RoundedCornerShape(5.dp))
-                            .background(preview.primary)
+                            .background(preview.heroGradientStart)
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1072,36 +1160,65 @@ private fun ThemePresetCard(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(16.dp)
+                                .height(18.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(preview.surface)
-                        )
+                                .border(0.75.dp, preview.border, RoundedCornerShape(4.dp))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(horizontal = 4.dp)
+                                    .width(14.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(preview.primaryAccent)
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(16.dp)
+                                .height(18.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(preview.surface)
-                        )
+                                .border(0.75.dp, preview.border, RoundedCornerShape(4.dp))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(horizontal = 4.dp)
+                                    .width(14.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(preview.secondaryAccent)
+                            )
+                        }
                     }
                 }
                 if (selected) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "مفعل",
-                        tint = preview.onPrimary,
+                        contentDescription = tr("مفعل", "Active"),
+                        tint = preview.onHero,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(2.dp)
+                            .padding(3.dp)
                             .size(16.dp)
                     )
                 }
             }
 
             Text(
-                text = preset.arabicName,
+                text = preset.localizedName(lang),
                 style = MaterialTheme.typography.labelLarge,
                 color = activeColors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = preset.localizedSubtitle(lang),
+                style = MaterialTheme.typography.labelSmall,
+                color = activeColors.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1138,7 +1255,7 @@ private fun NotificationToggleRow(
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
-                colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary),
+                colors = emeraldSwitchColors(),
                 modifier = Modifier.testTag(testTag)
             )
         }

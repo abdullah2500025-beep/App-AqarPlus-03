@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -105,10 +107,12 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -156,8 +160,10 @@ import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
-import com.example.domain.payments.PaymentScheduleEngine
-import com.example.domain.payments.SaudiCalendar
+import com.example.localization.formatFloorDisplay
+import com.example.localization.formatUnitDisplayNumber
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.notifications.NotificationPermissionHelper
 import com.example.notifications.NotificationPermissionState
 import com.example.notifications.NotificationPlanner
@@ -165,9 +171,40 @@ import com.example.ui.ExportedFileInfo
 import com.example.ui.MainUiState
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.LocalAppLanguage
+import com.example.ui.theme.wcagContrastRatio
 import com.example.utils.Formatters
 import java.util.Calendar
 import java.util.Locale
+
+@Composable
+fun emeraldSwitchColors() = androidx.compose.material3.SwitchDefaults.colors(
+    checkedThumbColor = AppColors.current.onPrimary,
+    checkedTrackColor = AppColors.current.primary,
+    checkedBorderColor = AppColors.current.primary,
+    uncheckedThumbColor = AppColors.current.textMuted,
+    uncheckedTrackColor = AppColors.current.surfaceSubtle,
+    uncheckedBorderColor = AppColors.current.inputBorder
+)
+
+@Composable
+fun emeraldFilterChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = AppColors.current.surfaceSubtle,
+    labelColor = AppColors.current.textPrimary,
+    iconColor = AppColors.current.textMuted,
+    selectedContainerColor = AppColors.current.primary,
+    selectedLabelColor = AppColors.current.onPrimary,
+    selectedLeadingIconColor = AppColors.current.onPrimary
+)
+
+@Composable
+fun emeraldFilterChipBorder(selected: Boolean) = FilterChipDefaults.filterChipBorder(
+    enabled = true,
+    selected = selected,
+    borderColor = AppColors.current.inputBorder.copy(alpha = 0.7f),
+    selectedBorderColor = AppColors.current.primary,
+    borderWidth = 1.dp,
+    selectedBorderWidth = 1.dp
+)
 
 object NavRoutes {
     const val DASHBOARD = "dashboard"
@@ -184,13 +221,37 @@ object NavRoutes {
     const val REPORTS = "reports"
     const val BACKUP = "backup"
     const val MARKETING = "marketing"
+    const val MARKETING_TAB_ROUTE = "marketing?tab={tab}"
     const val CALENDAR_TASKS = "calendar_tasks"
     const val COMMUNICATION_TEMPLATES = "communication_templates"
+    const val DRAFTS = "drafts"
     const val USER_ACCOUNT = "user_account"
     const val ABOUT_APP = "about_app"
 
     fun tenantDetail(tenantId: Long) = "tenant_detail/$tenantId"
     fun unitDetail(unitId: Long) = "unit_detail/$unitId"
+    fun marketing(tab: Int = 0) = "marketing?tab=$tab"
+}
+
+val LocalRouteActive = compositionLocalOf { true }
+
+@Composable
+fun ResetOnRouteLeaveEffect(
+    isRouteActive: Boolean,
+    listState: LazyListState? = null,
+    scrollStates: List<ScrollState> = emptyList(),
+    additionalLazyListStates: List<LazyListState> = emptyList(),
+    onReset: () -> Unit = {}
+) {
+    val latestReset by rememberUpdatedState(onReset)
+    LaunchedEffect(isRouteActive) {
+        if (!isRouteActive) {
+            latestReset()
+            listState?.scrollToItem(0)
+            additionalLazyListStates.forEach { it.scrollToItem(0) }
+            scrollStates.forEach { it.scrollTo(0) }
+        }
+    }
 }
 
 @Composable
@@ -273,20 +334,26 @@ fun BadgedTopBarIconButton(
             )
         }
         if (badgeCount > 0) {
+            val resolvedBadgeBg = badgeColor ?: colors.error
+            val badgeTextColor = if (wcagContrastRatio(Color.White, resolvedBadgeBg) >= 4.5) {
+                Color.White
+            } else {
+                Color(0xFF0B1118)
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 6.dp, end = 6.dp)
                     .size(18.dp)
                     .clip(CircleShape)
-                    .background(badgeColor ?: colors.error),
+                    .background(resolvedBadgeBg),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = if (badgeCount > 9) "9+" else badgeCount.toString(),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = badgeTextColor
                 )
             }
         }
@@ -400,7 +467,7 @@ fun EmeraldBottomBar(
             )
 
             // Soft multi-pass shadow rim following the notched cradle contour
-            val shadowBase = if (colors.isDark) Color.Black else Color(0xFF0F172A)
+            val shadowBase = colors.shadowColor
             listOf(
                 10.dp to 0.022f,
                 6.dp to 0.032f,
@@ -548,13 +615,13 @@ private fun BottomNavItem(
                 .width(50.dp)
                 .height(30.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (selected) colors.primary.copy(alpha = 0.13f) else Color.Transparent),
+                .background(if (selected) colors.primaryAccent.copy(alpha = 0.15f) else Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = if (selected) selectedIcon else unselectedIcon,
                 contentDescription = label,
-                tint = if (selected) colors.primary else colors.textMuted,
+                tint = if (selected) colors.primaryAccent else colors.textMuted,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -563,7 +630,7 @@ private fun BottomNavItem(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) colors.primary else colors.textMuted,
+            color = if (selected) colors.primaryAccent else colors.textMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -596,13 +663,10 @@ fun StatusPill(
 @Composable
 fun PaymentStatusPill(statusName: String, label: String) {
     val colors = AppColors.current
-    when (PaymentStatus.fromKey(statusName)) {
-        PaymentStatus.PAID -> StatusPill(label, colors.successBg, colors.successText, colors.successBorder)
-        PaymentStatus.OVERDUE -> StatusPill(label, colors.errorContainer, colors.error, colors.error.copy(alpha = 0.25f))
-        PaymentStatus.DUE -> StatusPill(label, colors.amberBackground, colors.amberText, colors.amberBorder)
-        PaymentStatus.PARTIALLY_PAID -> StatusPill(label, colors.primary.copy(alpha = 0.12f), colors.primary, colors.primary.copy(alpha = 0.35f))
-        PaymentStatus.SCHEDULED -> StatusPill(label, colors.surfaceSubtle, colors.primaryDeep, colors.border)
-        PaymentStatus.CANCELLED -> StatusPill(label, colors.surfaceSubtle, colors.textMuted, colors.border)
+    when (statusName) {
+        "PAID" -> StatusPill(label, colors.successBg, colors.successText, colors.successBorder)
+        "OVERDUE" -> StatusPill(label, colors.errorContainer, colors.error, colors.error.copy(alpha = 0.25f))
+        else -> StatusPill(label, colors.amberBackground, colors.amberText, colors.amberBorder)
     }
 }
 
@@ -743,7 +807,7 @@ fun EmeraldTextField(
                 Text(
                     text = " *",
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.primary
+                    color = colors.primaryAccent
                 )
             }
         }
@@ -760,7 +824,7 @@ fun EmeraldTextField(
                     Icon(
                         imageVector = it,
                         contentDescription = null,
-                        tint = colors.textMuted,
+                        tint = if (isFocused) colors.primaryAccent else colors.textMuted,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -780,12 +844,15 @@ fun EmeraldTextField(
             ),
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = colors.surface,
-                unfocusedContainerColor = colors.surface,
-                focusedBorderColor = colors.primary,
-                unfocusedBorderColor = colors.border,
+                focusedContainerColor = colors.fieldContainer,
+                unfocusedContainerColor = colors.fieldContainer,
+                focusedBorderColor = colors.primaryAccent,
+                unfocusedBorderColor = colors.inputBorder,
+                cursorColor = colors.primaryAccent,
                 focusedTextColor = colors.textPrimary,
-                unfocusedTextColor = colors.textPrimary
+                unfocusedTextColor = colors.textPrimary,
+                focusedPlaceholderColor = colors.textMuted,
+                unfocusedPlaceholderColor = colors.textMuted
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -810,6 +877,12 @@ fun <T> EmeraldDropdownSelector(
 ) {
     val colors = AppColors.current
     var expanded by remember { mutableStateOf(false) }
+    val routeActive = LocalRouteActive.current
+    LaunchedEffect(routeActive) {
+        if (!routeActive) {
+            expanded = false
+        }
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -825,7 +898,7 @@ fun <T> EmeraldDropdownSelector(
                 Text(
                     text = " *",
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.primary
+                    color = colors.primaryAccent
                 )
             }
         }
@@ -833,8 +906,8 @@ fun <T> EmeraldDropdownSelector(
         Box {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, if (expanded) colors.primary else colors.border),
+                color = colors.fieldContainer,
+                border = BorderStroke(if (expanded) 1.5.dp else 1.dp, if (expanded) colors.primaryAccent else colors.inputBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -872,7 +945,7 @@ fun <T> EmeraldDropdownSelector(
                     }
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "فتح القائمة",
+                        contentDescription = tr("فتح القائمة", "Open menu"),
                         tint = colors.textMuted
                     )
                 }
@@ -928,13 +1001,13 @@ fun EmptyStateCard(
                 modifier = Modifier
                     .size(64.dp)
                     .clip(CircleShape)
-                    .background(colors.primary.copy(alpha = 0.12f)),
+                    .background(colors.primaryAccent.copy(alpha = 0.13f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = colors.primary,
+                    tint = colors.primaryAccent,
                     modifier = Modifier.size(32.dp)
                 )
             }
@@ -982,7 +1055,7 @@ fun QuickAddActionSheet(
     onAddTask: () -> Unit = {}
 ) {
     val colors = AppColors.current
-    val taskAccent = if (colors.isDark) colors.secondary else colors.primaryDeep
+    val taskAccent = if (colors.isDark) colors.secondaryAccent else colors.primaryDeep
 
     EmeraldFormBottomSheet(
         onDismiss = onDismiss,
@@ -1000,17 +1073,17 @@ fun QuickAddActionSheet(
             ) {
                 QuickActionIconBadge(
                     icon = Icons.Rounded.AddCircle,
-                    accentTint = colors.primary
+                    accentTint = colors.primaryAccent
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "إضافة سريعة",
+                        text = tr("إضافة سريعة", "Quick Add"),
                         style = MaterialTheme.typography.headlineMedium,
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "اختر الإجراء المطلوب تسجيله فوراً",
+                        text = tr("اختر الإجراء المطلوب تسجيله فوراً", "Choose an action to record immediately"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textMuted
                     )
@@ -1024,7 +1097,7 @@ fun QuickAddActionSheet(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "إغلاق",
+                    contentDescription = tr("إغلاق", "Close"),
                     tint = colors.textMuted,
                     modifier = Modifier.size(20.dp)
                 )
@@ -1034,7 +1107,7 @@ fun QuickAddActionSheet(
         HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
 
         Text(
-            text = "العمليات اليومية السريعة",
+            text = tr("العمليات اليومية السريعة", "Daily Quick Actions"),
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
             color = colors.textMuted
@@ -1048,9 +1121,9 @@ fun QuickAddActionSheet(
         ) {
             QuickAddGridTile(
                 icon = Icons.Rounded.ReceiptLong,
-                title = "سند قبض / دفعة",
-                subtitle = "إيجار، مقدم، أو سعي",
-                accentTint = colors.primary,
+                title = tr("سند قبض / دفعة", "Payment Receipt"),
+                subtitle = tr("إيجار، مقدم، أو سعي", "Rent, advance, or fee"),
+                accentTint = colors.primaryAccent,
                 testTag = "quick_add_payment",
                 onClick = {
                     onDismiss()
@@ -1062,8 +1135,8 @@ fun QuickAddActionSheet(
             )
             QuickAddGridTile(
                 icon = Icons.Rounded.Build,
-                title = "صيانة أو مصروف",
-                subtitle = "إصلاحات ومرافق",
+                title = tr("صيانة أو مصروف", "Maintenance / Expense"),
+                subtitle = tr("إصلاحات ومرافق", "Repairs & utilities"),
                 accentTint = colors.tertiary,
                 testTag = "quick_add_expense",
                 onClick = {
@@ -1077,7 +1150,7 @@ fun QuickAddActionSheet(
         }
 
         Text(
-            text = "العقارات والعقود والمتابعة",
+            text = tr("العقارات والعقود والمتابعة", "Properties, Leases & Follow-up"),
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
             color = colors.textMuted,
@@ -1090,9 +1163,9 @@ fun QuickAddActionSheet(
         ) {
             QuickActionRow(
                 icon = Icons.Rounded.Apartment,
-                title = "إضافة عقار جديد",
-                subtitle = "عمارة سكنية، مجمع فلل، أو مبنى تجاري",
-                accentTint = colors.primary,
+                title = tr("إضافة عقار جديد", "Add New Property"),
+                subtitle = tr("عمارة سكنية، مجمع فلل، أو مبنى تجاري", "Apartment building, villa complex, or commercial"),
+                accentTint = colors.primaryAccent,
                 testTag = "quick_add_property",
                 onClick = {
                     onDismiss()
@@ -1101,9 +1174,9 @@ fun QuickAddActionSheet(
             )
             QuickActionRow(
                 icon = Icons.Rounded.PersonAdd,
-                title = "إضافة مستأجر وعقد جديد",
-                subtitle = "ربط بوحدة شاغرة، جدولة مرنة، ومرفقات العقد",
-                accentTint = colors.secondary,
+                title = tr("إضافة مستأجر وعقد جديد", "Add New Tenant & Lease"),
+                subtitle = tr("ربط بوحدة شاغرة، جدولة مرنة، ومرفقات العقد", "Link vacant unit, flexible schedule & attachments"),
+                accentTint = colors.secondaryAccent,
                 testTag = "quick_add_tenant",
                 onClick = {
                     onDismiss()
@@ -1112,8 +1185,8 @@ fun QuickAddActionSheet(
             )
             QuickActionRow(
                 icon = Icons.Rounded.EventNote,
-                title = "إنشاء مهمة / موعد بالتقويم",
-                subtitle = "معاينة، متابعة تحصيل، أو تذكير بموعد",
+                title = tr("إنشاء مهمة / موعد بالتقويم", "New Calendar Task / Event"),
+                subtitle = tr("معاينة، متابعة تحصيل، أو تذكير بموعد", "Viewing, collection follow-up, or reminder"),
                 accentTint = taskAccent,
                 testTag = "quick_add_task",
                 onClick = {
@@ -1230,7 +1303,7 @@ private fun QuickActionRow(
     onClick: () -> Unit
 ) {
     val colors = AppColors.current
-    val tint = accentTint ?: colors.primary
+    val tint = accentTint ?: colors.primaryAccent
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = colors.surface,
@@ -1290,14 +1363,23 @@ fun DashboardAlertsDrawerSheet(
     onOpenFinancials: () -> Unit,
     onAssignTenantToUnit: (UnitEntity) -> Unit,
     onOpenProperties: () -> Unit,
-    onOpenMarketing: () -> Unit
+    onOpenMarketing: () -> Unit,
+    isOpen: Boolean = true
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
     val currency = uiState.settings.currencySymbol
-    val nowMillis = System.currentTimeMillis()
-    val overduePayments = uiState.payments.filter { PaymentScheduleEngine.isPaymentOverdue(it, nowMillis) }
+    val overduePayments = uiState.payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
     val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
     val propMap = remember(uiState.properties) { uiState.properties.associateBy { it.id } }
+    val drawerScrollState = rememberScrollState()
+
+    LaunchedEffect(isOpen) {
+        if (!isOpen) {
+            drawerScrollState.scrollTo(0)
+        }
+    }
 
     ModalDrawerSheet(
         drawerContainerColor = colors.surface,
@@ -1308,7 +1390,7 @@ fun DashboardAlertsDrawerSheet(
                 .fillMaxHeight()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(drawerScrollState)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -1322,15 +1404,15 @@ fun DashboardAlertsDrawerSheet(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(colors.primary.copy(alpha = 0.12f)),
+                            .background(colors.primaryAccent.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.Menu, contentDescription = null, tint = colors.primary)
+                        Icon(Icons.Rounded.Menu, contentDescription = null, tint = colors.primaryAccent)
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
-                        Text("القائمة السريعة والتنبيهات", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
-                        Text("المتأخرات، الشواغر، والتسويق", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                        Text(tr("القائمة السريعة والتنبيهات", "Quick Menu & Alerts"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                        Text(tr("المتأخرات، الشواغر، والتسويق", "Overdue, Vacant & Marketing"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
                     }
                 }
             }
@@ -1338,8 +1420,8 @@ fun DashboardAlertsDrawerSheet(
             // Marketing Hub Shortcut inside the 3-line menu drawer
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = colors.primary.copy(alpha = 0.1f),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                color = colors.primaryAccent.copy(alpha = 0.1f),
+                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
@@ -1362,12 +1444,12 @@ fun DashboardAlertsDrawerSheet(
                                 .background(colors.primary),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Campaign, contentDescription = "التسويق", tint = colors.onPrimary, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.Campaign, contentDescription = tr("التسويق", "Marketing"), tint = colors.onPrimary, modifier = Modifier.size(22.dp))
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text("التسويق العقاري والمهتمين", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.primary)
-                            Text("عروض الوحدات بالصور والفيديو وإرسال بيانات المهتمين", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                            Text(tr("التسويق العقاري والمهتمين", "Real Estate Marketing & Leads"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.primaryAccent)
+                            Text(tr("عروض الوحدات بالصور والفيديو وإرسال بيانات المهتمين", "Unit offers with photos/videos & lead sharing"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                         }
                     }
                 }
@@ -1384,12 +1466,16 @@ fun DashboardAlertsDrawerSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("المتأخرات (${overduePayments.size})", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                    Text(
+                        if (isEn) "Overdue (${Formatters.formatCount(overduePayments.size)})" else "المتأخرات (${overduePayments.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
                 }
                 Text(
-                    text = "عرض المالية",
+                    text = tr("عرض المالية", "View Financials"),
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.primary,
+                    color = colors.primaryAccent,
                     modifier = Modifier.clickable {
                         onCloseDrawer()
                         onOpenFinancials()
@@ -1407,7 +1493,7 @@ fun DashboardAlertsDrawerSheet(
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("لا توجد دفعات متأخرة حالياً", style = MaterialTheme.typography.bodyMedium, color = colors.successText)
+                        Text(tr("لا توجد دفعات متأخرة حالياً", "No overdue payments right now"), style = MaterialTheme.typography.bodyMedium, color = colors.successText)
                     }
                 }
             } else {
@@ -1424,11 +1510,9 @@ fun DashboardAlertsDrawerSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                val daysLate = SaudiCalendar.daysOverdue(payment.dueDateMillis, nowMillis)
-                                val partialHint = if (payment.statusEnum == PaymentStatus.PARTIALLY_PAID) " (متبقي من ${Formatters.formatAmount(payment.amount, currency)})" else ""
                                 Text(payment.tenantNameSnapshot, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${Formatters.formatAmount(payment.effectiveRemainingAmount, currency)}$partialHint • متأخر $daysLate يوم • ${Formatters.formatDate(payment.dueDateMillis)}",
+                                    "${Formatters.formatAmount(payment.amount, currency)} • ${Formatters.formatDate(payment.dueDateMillis)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.error
                                 )
@@ -1444,7 +1528,7 @@ fun DashboardAlertsDrawerSheet(
                                     }
                             ) {
                                 Text(
-                                    "تحصيل",
+                                    tr("تحصيل", "Collect"),
                                     color = colors.onPrimary,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
@@ -1467,12 +1551,16 @@ fun DashboardAlertsDrawerSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.DoorFront, contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("الشواغر (${vacantUnits.size})", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                    Text(
+                        if (isEn) "Vacant (${Formatters.formatCount(vacantUnits.size)})" else "الشواغر (${vacantUnits.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
                 }
                 Text(
-                    text = "كل الوحدات",
+                    text = tr("كل الوحدات", "All Units"),
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.primary,
+                    color = colors.primaryAccent,
                     modifier = Modifier.clickable {
                         onCloseDrawer()
                         onOpenProperties()
@@ -1490,12 +1578,12 @@ fun DashboardAlertsDrawerSheet(
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("جميع الوحدات مؤجرة بالكامل", style = MaterialTheme.typography.bodyMedium, color = colors.successText)
+                        Text(tr("جميع الوحدات مؤجرة بالكامل", "All units are fully occupied"), style = MaterialTheme.typography.bodyMedium, color = colors.successText)
                     }
                 }
             } else {
                 vacantUnits.forEach { unit ->
-                    val propName = propMap[unit.propertyId]?.name ?: "عقار"
+                    val propName = propMap[unit.propertyId]?.name ?: tr("عقار", "Property")
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.amberBackground,
@@ -1508,9 +1596,16 @@ fun DashboardAlertsDrawerSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("$propName - وحدة ${unit.unitNumber}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "إيجار ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel})",
+                                    if (isEn) "$propName - Unit ${formatUnitDisplayNumber(unit.unitNumber, lang)}" else "$propName - وحدة ${unit.unitNumber}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    if (isEn) "Rent ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)})"
+                                    else "إيجار ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel})",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.amberText
                                 )
@@ -1518,7 +1613,7 @@ fun DashboardAlertsDrawerSheet(
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = colors.surface,
-                                border = BorderStroke(1.dp, colors.primary),
+                                border = BorderStroke(1.dp, colors.primaryAccent),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
@@ -1527,8 +1622,8 @@ fun DashboardAlertsDrawerSheet(
                                     }
                             ) {
                                 Text(
-                                    "تسكين",
-                                    color = colors.primary,
+                                    tr("تسكين", "Assign"),
+                                    color = colors.primaryAccent,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1542,11 +1637,11 @@ fun DashboardAlertsDrawerSheet(
     }
 }
 
-private enum class NotificationSheetFilter(val arabicLabel: String) {
-    ALL("الكل"),
-    RENT("الإيجارات"),
-    CONTRACTS("العقود"),
-    TASKS_MAINT("المهام والصيانة")
+private enum class NotificationSheetFilter(val arabicLabel: String, val englishLabel: String) {
+    ALL("الكل", "All"),
+    RENT("الإيجارات", "Rent"),
+    CONTRACTS("العقود", "Leases"),
+    TASKS_MAINT("المهام والصيانة", "Tasks & Maint.")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1567,12 +1662,14 @@ fun NotificationsSheet(
     onMarkAllRead: () -> Unit = {},
     onDismissLog: (Long) -> Unit = {}
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
     val context = LocalContext.current
     val currency = uiState.settings.currencySymbol
     val now = System.currentTimeMillis()
-    val todayStart = SaudiCalendar.startOfDay(now)
-    val dayMillis = SaudiCalendar.DAY_MILLIS
+    val todayStart = NotificationPlanner.startOfDay(now)
+    val dayMillis = 86_400_000L
 
     var selectedFilter by remember { mutableStateOf(NotificationSheetFilter.ALL) }
     val permissionState = NotificationPermissionHelper.resolvePermissionState(context)
@@ -1581,14 +1678,12 @@ fun NotificationsSheet(
     val contractLeadDays = uiState.settings.contractReminderDaysBefore.coerceIn(1, 90)
 
     val overduePayments = uiState.payments.filter {
-        PaymentScheduleEngine.isPaymentOverdue(it, now)
+        it.statusEnum != PaymentStatus.PAID &&
+            (it.statusEnum == PaymentStatus.OVERDUE || NotificationPlanner.startOfDay(it.dueDateMillis) < todayStart)
     }
     val dueSoonPayments = uiState.payments.filter {
-        !it.isCancelled &&
-            !it.isPaidInFull &&
-            it.effectiveRemainingAmount > 0.0 &&
-            !PaymentScheduleEngine.isPaymentOverdue(it, now) &&
-            SaudiCalendar.startOfDay(it.dueDateMillis) in todayStart..(todayStart + rentLeadDays * dayMillis)
+        it.statusEnum == PaymentStatus.PENDING &&
+            NotificationPlanner.startOfDay(it.dueDateMillis) in todayStart..(todayStart + rentLeadDays * dayMillis)
     }
     val expiredActiveTenants = uiState.tenants.filter {
         it.isActive && NotificationPlanner.startOfDay(it.leaseEndMillis) < todayStart
@@ -1629,6 +1724,9 @@ fun NotificationsSheet(
             (showTasksMaintSection && (dueOpenTasks.isNotEmpty() || pendingExpenses.isNotEmpty() || maintenanceUnits.isNotEmpty())) ||
             (showVacantSection && vacantUnits.isNotEmpty())
 
+    val activeAlertsTotal = overduePayments.size + dueSoonPayments.size + expiringTenants.size +
+        expiredActiveTenants.size + dueOpenTasks.size + pendingExpenses.size
+
     EmeraldFormBottomSheet(
         onDismiss = onDismiss,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
@@ -1641,12 +1739,12 @@ fun NotificationsSheet(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Rounded.Notifications, contentDescription = null, tint = colors.primary)
+                Icon(Icons.Rounded.Notifications, contentDescription = null, tint = colors.primaryAccent)
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
-                    Text("مركز الإشعارات والتنبيهات", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    Text(tr("مركز الإشعارات والتنبيهات", "Notifications & Alerts Center"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                     Text(
-                        "${overduePayments.size + dueSoonPayments.size + expiringTenants.size + expiredActiveTenants.size + dueOpenTasks.size + pendingExpenses.size} تنبيه نشط",
+                        if (isEn) "${Formatters.formatCount(activeAlertsTotal)} active alerts" else "$activeAlertsTotal تنبيه نشط",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textMuted
                     )
@@ -1657,7 +1755,7 @@ fun NotificationsSheet(
                     onClick = onSyncNow,
                     modifier = Modifier.testTag("notifications_sync_now_button")
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "فحص وجدولة الإشعارات", tint = colors.primary)
+                    Icon(Icons.Rounded.Refresh, contentDescription = tr("فحص وجدولة الإشعارات", "Scan & Schedule Notifications"), tint = colors.primaryAccent)
                 }
                 IconButton(
                     onClick = {
@@ -1666,7 +1764,7 @@ fun NotificationsSheet(
                     },
                     modifier = Modifier.testTag("notifications_open_settings_button")
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "إعدادات الإشعارات", tint = colors.textMuted)
+                    Icon(Icons.Rounded.Settings, contentDescription = tr("إعدادات الإشعارات", "Notification Settings"), tint = colors.textMuted)
                 }
             }
         }
@@ -1691,15 +1789,15 @@ fun NotificationsSheet(
                             Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = colors.amberText)
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
-                                Text("الإشعارات المحلية متوقفة", style = MaterialTheme.typography.titleMedium, color = colors.amberText)
-                                Text("فعّلها من الإعدادات لاستلام التنبيهات حتى عند إغلاق التطبيق", style = MaterialTheme.typography.labelSmall, color = colors.amberText)
+                                Text(tr("الإشعارات المحلية متوقفة", "Local Notifications Paused"), style = MaterialTheme.typography.titleMedium, color = colors.amberText)
+                                Text(tr("فعّلها من الإعدادات لاستلام التنبيهات حتى عند إغلاق التطبيق", "Enable in settings to receive alerts even when closed"), style = MaterialTheme.typography.labelSmall, color = colors.amberText)
                             }
                         }
                         TextButton(onClick = {
                             onDismiss()
                             onOpenSettings()
                         }) {
-                            Text("تفعيل", color = colors.primary, fontWeight = FontWeight.Bold)
+                            Text(tr("تفعيل", "Enable"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1718,9 +1816,9 @@ fun NotificationsSheet(
                             Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.error)
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("يلزم السماح بصلاحية الإشعارات", style = MaterialTheme.typography.titleMedium, color = colors.error)
+                                Text(tr("يلزم السماح بصلاحية الإشعارات", "Notification Permission Required"), style = MaterialTheme.typography.titleMedium, color = colors.error)
                                 Text(
-                                    "امنح التطبيق صلاحية الإشعارات لوصول تنبيهات الإيجار والعقود والمهام عند إغلاق التطبيق.",
+                                    tr("امنح التطبيق صلاحية الإشعارات لوصول تنبيهات الإيجار والعقود والمهام عند إغلاق التطبيق.", "Grant notification permission to receive rent, lease, and task alerts."),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textPrimary
                                 )
@@ -1735,7 +1833,7 @@ fun NotificationsSheet(
                                 .height(48.dp)
                                 .testTag("notifications_grant_permission_button")
                         ) {
-                            Text("منح صلاحية الإشعارات الآن", color = colors.onPrimary, fontWeight = FontWeight.Bold)
+                            Text(tr("منح صلاحية الإشعارات الآن", "Grant Permission Now"), color = colors.onPrimary, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1754,20 +1852,20 @@ fun NotificationsSheet(
                             Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = colors.amberText)
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("إشعارات التطبيق محظورة من الجهاز", style = MaterialTheme.typography.titleMedium, color = colors.amberText)
-                                Text("افتح إعدادات النظام وفعّل الإشعارات لاستقبال التنبيهات المجدولة.", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                                Text(tr("إشعارات التطبيق محظورة من الجهاز", "Notifications Blocked by Device"), style = MaterialTheme.typography.titleMedium, color = colors.amberText)
+                                Text(tr("افتح إعدادات النظام وفعّل الإشعارات لاستقبال التنبيهات المجدولة.", "Open system settings and enable notifications for scheduled alerts."), style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
                             }
                         }
                         OutlinedButton(
                             onClick = onOpenSystemNotificationSettings,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.primary),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
                                 .testTag("notifications_open_system_settings_button")
                         ) {
-                            Text("فتح إعدادات الإشعارات في الجهاز", color = colors.primary)
+                            Text(tr("فتح إعدادات الإشعارات في الجهاز", "Open Device Notification Settings"), color = colors.primaryAccent)
                         }
                     }
                 }
@@ -1790,7 +1888,7 @@ fun NotificationsSheet(
                             Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                "الإشعارات المحلية مفعّلة وتعمل بالخلفية",
+                                tr("الإشعارات المحلية مفعّلة وتعمل بالخلفية", "Local notifications active in background"),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.successText
                             )
@@ -1799,7 +1897,7 @@ fun NotificationsSheet(
                             onClick = onTestNotification,
                             modifier = Modifier.testTag("notifications_test_button")
                         ) {
-                            Text("إشعار تجريبي", color = colors.primary, fontWeight = FontWeight.Bold)
+                            Text(tr("إشعار تجريبي", "Test Alert"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1814,15 +1912,13 @@ fun NotificationsSheet(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             NotificationSheetFilter.entries.forEach { filter ->
+                val isSelected = selectedFilter == filter
                 FilterChip(
-                    selected = selectedFilter == filter,
+                    selected = isSelected,
                     onClick = { selectedFilter = filter },
-                    label = { Text(filter.arabicLabel) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.primary,
-                        selectedLabelColor = colors.onPrimary,
-                        labelColor = colors.textPrimary
-                    ),
+                    label = { Text(if (isEn) filter.englishLabel else filter.arabicLabel) },
+                    colors = emeraldFilterChipColors(),
+                    border = emeraldFilterChipBorder(isSelected),
                     modifier = Modifier.testTag("notif_filter_${filter.name}")
                 )
             }
@@ -1831,19 +1927,21 @@ fun NotificationsSheet(
         if (!hasLiveAlerts && visibleLogs.isEmpty()) {
             EmptyStateCard(
                 icon = Icons.Rounded.CheckCircle,
-                title = "لا توجد تنبيهات جديدة",
-                subtitle = "جميع العقود والمدفوعات والمهام والوحدات في حالة مستقرة وممتازة."
+                title = tr("لا توجد تنبيهات جديدة", "No New Alerts"),
+                subtitle = tr("جميع العقود والمدفوعات والمهام والوحدات في حالة مستقرة وممتازة.", "All leases, payments, tasks, and units are in good standing.")
             )
         } else {
             if (showRentSection) {
                 overduePayments.forEach { p ->
-                    val daysLate = SaudiCalendar.daysOverdue(p.dueDateMillis, now)
-                    val partialNote = if (p.statusEnum == PaymentStatus.PARTIALLY_PAID) " (متبقي)" else ""
                     NotificationItemCard(
                         icon = Icons.Rounded.WarningAmber,
                         tint = colors.error,
-                        title = "دفعة متأخرة ($daysLate يوم): ${p.tenantNameSnapshot}",
-                        subtitle = "مبلغ ${Formatters.formatAmount(p.effectiveRemainingAmount, currency)}$partialNote • استحقاق ${Formatters.formatDate(p.dueDateMillis)}",
+                        title = if (isEn) "Overdue Payment: ${p.tenantNameSnapshot}" else "دفعة متأخرة: ${p.tenantNameSnapshot}",
+                        subtitle = if (isEn) {
+                            "Amount ${Formatters.formatAmount(p.amount, currency)} • Due ${Formatters.formatDate(p.dueDateMillis)}"
+                        } else {
+                            "مبلغ ${Formatters.formatAmount(p.amount, currency)} • استحقاق ${Formatters.formatDate(p.dueDateMillis)}"
+                        },
                         onClick = {
                             onDismiss()
                             onOpenFinancials()
@@ -1852,13 +1950,20 @@ fun NotificationsSheet(
                 }
                 dueSoonPayments.forEach { p ->
                     val days = Formatters.daysRemaining(p.dueDateMillis).coerceAtLeast(0L)
-                    val timing = if (days == 0L) "تستحق اليوم" else "متبقي $days يوم"
-                    val partialNote = if (p.statusEnum == PaymentStatus.PARTIALLY_PAID) " (متبقي)" else ""
+                    val timing = if (isEn) {
+                        if (days == 0L) "Due today" else "${Formatters.formatCount(days.toInt())}d left"
+                    } else {
+                        if (days == 0L) "تستحق اليوم" else "متبقي $days يوم"
+                    }
                     NotificationItemCard(
                         icon = Icons.Rounded.ReceiptLong,
                         tint = colors.tertiary,
-                        title = "استحقاق إيجار قريب: ${p.tenantNameSnapshot}",
-                        subtitle = "$timing • مبلغ ${Formatters.formatAmount(p.effectiveRemainingAmount, currency)}$partialNote (${Formatters.formatDate(p.dueDateMillis)})",
+                        title = if (isEn) "Rent Due Soon: ${p.tenantNameSnapshot}" else "استحقاق إيجار قريب: ${p.tenantNameSnapshot}",
+                        subtitle = if (isEn) {
+                            "$timing • Amount ${Formatters.formatAmount(p.amount, currency)} (${Formatters.formatDate(p.dueDateMillis)})"
+                        } else {
+                            "$timing • مبلغ ${Formatters.formatAmount(p.amount, currency)} (${Formatters.formatDate(p.dueDateMillis)})"
+                        },
                         onClick = {
                             onDismiss()
                             onOpenFinancials()
@@ -1872,8 +1977,12 @@ fun NotificationsSheet(
                     NotificationItemCard(
                         icon = Icons.Rounded.EventBusy,
                         tint = colors.error,
-                        title = "عقد إيجار منتهٍ: ${t.fullName}",
-                        subtitle = "انتهى في ${Formatters.formatDate(t.leaseEndMillis)} • يرجى التجديد أو الأرشفة",
+                        title = if (isEn) "Expired Lease: ${t.fullName}" else "عقد إيجار منتهٍ: ${t.fullName}",
+                        subtitle = if (isEn) {
+                            "Expired ${Formatters.formatDate(t.leaseEndMillis)} • Please renew or archive"
+                        } else {
+                            "انتهى في ${Formatters.formatDate(t.leaseEndMillis)} • يرجى التجديد أو الأرشفة"
+                        },
                         onClick = {
                             onDismiss()
                             onOpenArchive()
@@ -1885,8 +1994,16 @@ fun NotificationsSheet(
                     NotificationItemCard(
                         icon = Icons.Rounded.EventBusy,
                         tint = colors.tertiary,
-                        title = if (days == 0L) "عقد ينتهي اليوم: ${t.fullName}" else "عقد قريب الانتهاء: ${t.fullName}",
-                        subtitle = "متبقي $days يوم • ينتهي في ${Formatters.formatDate(t.leaseEndMillis)}",
+                        title = if (isEn) {
+                            if (days == 0L) "Lease Expires Today: ${t.fullName}" else "Lease Expiring Soon: ${t.fullName}"
+                        } else {
+                            if (days == 0L) "عقد ينتهي اليوم: ${t.fullName}" else "عقد قريب الانتهاء: ${t.fullName}"
+                        },
+                        subtitle = if (isEn) {
+                            "${Formatters.formatCount(days.toInt())}d remaining • Ends ${Formatters.formatDate(t.leaseEndMillis)}"
+                        } else {
+                            "متبقي $days يوم • ينتهي في ${Formatters.formatDate(t.leaseEndMillis)}"
+                        },
                         onClick = {
                             onDismiss()
                             onOpenArchive()
@@ -1901,9 +2018,13 @@ fun NotificationsSheet(
                     val isOverdueTask = taskDay < todayStart
                     NotificationItemCard(
                         icon = Icons.Rounded.EventNote,
-                        tint = if (isOverdueTask) colors.error else colors.primary,
-                        title = "${if (isOverdueTask) "مهمة متأخرة" else "تذكير مهمة"}: ${task.title}",
-                        subtitle = "${task.categoryEnum.arabicLabel} • ${Formatters.formatDate(task.dueDateMillis)}",
+                        tint = if (isOverdueTask) colors.error else colors.primaryAccent,
+                        title = if (isEn) {
+                            "${if (isOverdueTask) "Overdue Task" else "Task Reminder"}: ${task.title}"
+                        } else {
+                            "${if (isOverdueTask) "مهمة متأخرة" else "تذكير مهمة"}: ${task.title}"
+                        },
+                        subtitle = "${task.categoryEnum.localizedLabel(lang)} • ${Formatters.formatDate(task.dueDateMillis)}",
                         onClick = {
                             onDismiss()
                             onOpenTasks()
@@ -1914,8 +2035,12 @@ fun NotificationsSheet(
                     NotificationItemCard(
                         icon = Icons.Rounded.Build,
                         tint = colors.tertiary,
-                        title = "صيانة / مصروف مستحق: ${e.title}",
-                        subtitle = "المبلغ: ${Formatters.formatAmount(e.amount, currency)} • ${Formatters.formatDate(e.dateMillis)}",
+                        title = if (isEn) "Pending Maint./Expense: ${e.title}" else "صيانة / مصروف مستحق: ${e.title}",
+                        subtitle = if (isEn) {
+                            "Amount: ${Formatters.formatAmount(e.amount, currency)} • ${Formatters.formatDate(e.dateMillis)}"
+                        } else {
+                            "المبلغ: ${Formatters.formatAmount(e.amount, currency)} • ${Formatters.formatDate(e.dateMillis)}"
+                        },
                         onClick = {
                             onDismiss()
                             onOpenFinancials()
@@ -1926,8 +2051,12 @@ fun NotificationsSheet(
                     NotificationItemCard(
                         icon = Icons.Rounded.Build,
                         tint = colors.tertiary,
-                        title = "وحدة قيد الصيانة: ${u.unitNumber}",
-                        subtitle = "الدور ${u.floor} • يرجى متابعة أعمال الصيانة",
+                        title = if (isEn) "Unit Under Maintenance: ${formatUnitDisplayNumber(u.unitNumber, lang)}" else "وحدة قيد الصيانة: ${u.unitNumber}",
+                        subtitle = if (isEn) {
+                            "${formatFloorDisplay(u.floor, lang)} • Follow up on maintenance work"
+                        } else {
+                            "الدور ${u.floor} • يرجى متابعة أعمال الصيانة"
+                        },
                         onClick = {
                             onDismiss()
                             onOpenProperties()
@@ -1940,9 +2069,13 @@ fun NotificationsSheet(
                 vacantUnits.forEach { u ->
                     NotificationItemCard(
                         icon = Icons.Rounded.DoorFront,
-                        tint = colors.primary,
-                        title = "وحدة شاغرة: ${u.unitNumber}",
-                        subtitle = "الدور ${u.floor} • الإيجار المحدد ${Formatters.formatAmount(u.rentAmount, currency)}",
+                        tint = colors.primaryAccent,
+                        title = if (isEn) "Vacant Unit: ${formatUnitDisplayNumber(u.unitNumber, lang)}" else "وحدة شاغرة: ${u.unitNumber}",
+                        subtitle = if (isEn) {
+                            "${formatFloorDisplay(u.floor, lang)} • Set rent ${Formatters.formatAmount(u.rentAmount, currency)}"
+                        } else {
+                            "الدور ${u.floor} • الإيجار المحدد ${Formatters.formatAmount(u.rentAmount, currency)}"
+                        },
                         onClick = {
                             onDismiss()
                             onOpenProperties()
@@ -1960,15 +2093,15 @@ fun NotificationsSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "سجل الإشعارات المرسلة (${visibleLogs.size})",
+                        text = if (isEn) "Sent Notifications Log (${Formatters.formatCount(visibleLogs.size)})" else "سجل الإشعارات المرسلة (${visibleLogs.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary
                     )
                     if (visibleLogs.any { !it.isRead }) {
                         TextButton(onClick = onMarkAllRead) {
-                            Icon(Icons.Rounded.DoneAll, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.DoneAll, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("تحديد كمقروء", color = colors.primary)
+                            Text(tr("تحديد كمقروء", "Mark Read"), color = colors.primaryAccent)
                         }
                     }
                 }
@@ -1976,7 +2109,7 @@ fun NotificationsSheet(
                     val logTint = when (log.categoryEnum) {
                         NotificationCategory.RENT_PAYMENT -> colors.error
                         NotificationCategory.CONTRACT_EXPIRY -> colors.tertiary
-                        NotificationCategory.TASK_REMINDER -> colors.primary
+                        NotificationCategory.TASK_REMINDER -> colors.primaryAccent
                         NotificationCategory.MAINTENANCE -> colors.tertiary
                     }
                     NotificationLogCard(
@@ -2016,8 +2149,8 @@ private fun NotificationLogCard(
     val colors = AppColors.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (isUnread) colors.primary.copy(alpha = 0.06f) else colors.canvasBg,
-        border = BorderStroke(1.dp, if (isUnread) colors.primary.copy(alpha = 0.3f) else colors.border),
+        color = if (isUnread) colors.primaryAccent.copy(alpha = 0.08f) else colors.canvasBg,
+        border = BorderStroke(1.dp, if (isUnread) colors.primaryAccent.copy(alpha = 0.35f) else colors.border),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -2044,7 +2177,7 @@ private fun NotificationLogCard(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(colors.primary)
+                                .background(colors.primaryAccent)
                         )
                     }
                     Text(
@@ -2060,7 +2193,7 @@ private fun NotificationLogCard(
                 Text(timestampLabel, style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
             }
             IconButton(onClick = onDismissLog) {
-                Icon(Icons.Rounded.Close, contentDescription = "إخفاء الإشعار", tint = colors.textMuted, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Close, contentDescription = tr("إخفاء الإشعار", "Dismiss notification"), tint = colors.textMuted, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -2124,7 +2257,7 @@ private enum class DatePickerViewMode { CALENDAR, MONTHS, YEARS }
 
 @Composable
 fun EmeraldDatePickerDialog(
-    title: String = "اختيار التاريخ",
+    title: String? = null,
     initialDateMillis: Long,
     minYear: Int = 1950,
     maxYear: Int = 2045,
@@ -2132,6 +2265,8 @@ fun EmeraldDatePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (Long) -> Unit
 ) {
+    val isEn = LocalAppLanguage.current == "en"
+    val resolvedTitle = title ?: if (isEn) "Select Date" else "اختيار التاريخ"
     val colors = AppColors.current
     val initialCal = remember(initialDateMillis) {
         Calendar.getInstance().apply { timeInMillis = initialDateMillis }
@@ -2149,23 +2284,30 @@ fun EmeraldDatePickerDialog(
     var displayedMonth by remember(initialDateMillis) { mutableIntStateOf(selectedMonth) }
     var viewMode by remember { mutableStateOf(DatePickerViewMode.CALENDAR) }
 
-    val arabicMonths = remember {
-        listOf(
-            "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
-            "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
-        )
-    }
-    val weekHeaders = remember { listOf("سبت", "أحد", "إثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة") }
-    val arabicWeekdays = remember {
-        mapOf(
-            Calendar.SATURDAY to "السبت",
-            Calendar.SUNDAY to "الأحد",
-            Calendar.MONDAY to "الإثنين",
-            Calendar.TUESDAY to "الثلاثاء",
-            Calendar.WEDNESDAY to "الأربعاء",
-            Calendar.THURSDAY to "الخميس",
-            Calendar.FRIDAY to "الجمعة"
-        )
+    val monthNames = remember(isEn) { Formatters.monthNames(isEn) }
+    val weekHeaders = remember(isEn) { Formatters.weekdayHeaders(isEn) }
+    val weekdayNames = remember(isEn) {
+        if (isEn) {
+            mapOf(
+                Calendar.SATURDAY to "Sat",
+                Calendar.SUNDAY to "Sun",
+                Calendar.MONDAY to "Mon",
+                Calendar.TUESDAY to "Tue",
+                Calendar.WEDNESDAY to "Wed",
+                Calendar.THURSDAY to "Thu",
+                Calendar.FRIDAY to "Fri"
+            )
+        } else {
+            mapOf(
+                Calendar.SATURDAY to "السبت",
+                Calendar.SUNDAY to "الأحد",
+                Calendar.MONDAY to "الإثنين",
+                Calendar.TUESDAY to "الثلاثاء",
+                Calendar.WEDNESDAY to "الأربعاء",
+                Calendar.THURSDAY to "الخميس",
+                Calendar.FRIDAY to "الجمعة"
+            )
+        }
     }
 
     fun clampDayForMonth(y: Int, m: Int, d: Int): Int {
@@ -2180,8 +2322,12 @@ fun EmeraldDatePickerDialog(
             set(Calendar.MILLISECOND, 0)
         }
     }
-    val selectedWeekdayName = arabicWeekdays[selectedCal.get(Calendar.DAY_OF_WEEK)] ?: ""
-    val headerFormatted = "$selectedWeekdayName، ${selectedCal.get(Calendar.DAY_OF_MONTH)} ${arabicMonths[selectedMonth]} $selectedYear"
+    val selectedWeekdayName = weekdayNames[selectedCal.get(Calendar.DAY_OF_WEEK)] ?: ""
+    val headerFormatted = if (isEn) {
+        "$selectedWeekdayName, ${monthNames[selectedMonth]} ${selectedCal.get(Calendar.DAY_OF_MONTH)}, $selectedYear"
+    } else {
+        "$selectedWeekdayName، ${selectedCal.get(Calendar.DAY_OF_MONTH)} ${monthNames[selectedMonth]} $selectedYear"
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -2206,7 +2352,7 @@ fun EmeraldDatePickerDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = title,
+                        text = resolvedTitle,
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.onPrimary.copy(alpha = 0.85f)
                     )
@@ -2247,13 +2393,13 @@ fun EmeraldDatePickerDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = arabicMonths[displayedMonth],
+                                        text = monthNames[displayedMonth],
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (viewMode == DatePickerViewMode.MONTHS) colors.onPrimary else colors.textPrimary
                                     )
                                     Icon(
                                         Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = "تغيير الشهر",
+                                        contentDescription = tr("تغيير الشهر", "Change Month"),
                                         tint = if (viewMode == DatePickerViewMode.MONTHS) colors.onPrimary else colors.textMuted,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -2281,7 +2427,7 @@ fun EmeraldDatePickerDialog(
                                     )
                                     Icon(
                                         Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = "تغيير السنة",
+                                        contentDescription = tr("تغيير السنة", "Change Year"),
                                         tint = if (viewMode == DatePickerViewMode.YEARS) colors.onPrimary else colors.textMuted,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -2304,7 +2450,7 @@ fun EmeraldDatePickerDialog(
                                 },
                                 modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "الشهر السابق", tint = colors.primary)
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = tr("الشهر السابق", "Previous Month"), tint = colors.primaryAccent)
                             }
                             IconButton(
                                 onClick = {
@@ -2320,7 +2466,7 @@ fun EmeraldDatePickerDialog(
                                 },
                                 modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "الشهر التالي", tint = colors.primary)
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = tr("الشهر التالي", "Next Month"), tint = colors.primaryAccent)
                             }
                         }
                     }
@@ -2355,7 +2501,7 @@ fun EmeraldDatePickerDialog(
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Text(
-                                                text = arabicMonths[mIdx],
+                                                text = monthNames[mIdx],
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = if (isCurrent) colors.onPrimary else colors.textPrimary
                                             )
@@ -2454,10 +2600,10 @@ fun EmeraldDatePickerDialog(
                                                     shape = CircleShape,
                                                     color = when {
                                                         isSelected -> colors.primary
-                                                        isToday -> colors.primary.copy(alpha = 0.1f)
+                                                        isToday -> colors.primaryAccent.copy(alpha = 0.14f)
                                                         else -> Color.Transparent
                                                     },
-                                                    border = if (isToday && !isSelected) BorderStroke(1.dp, colors.primary) else null,
+                                                    border = if (isToday && !isSelected) BorderStroke(1.dp, colors.primaryAccent) else null,
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .height(38.dp)
@@ -2505,21 +2651,21 @@ fun EmeraldDatePickerDialog(
                                 viewMode = DatePickerViewMode.CALENDAR
                             }
                         ) {
-                            Icon(Icons.Rounded.Today, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Today, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("اليوم", color = colors.primary)
+                            Text(tr("اليوم", "Today"), color = colors.primaryAccent)
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = onDismiss) {
-                                Text("إلغاء", color = colors.textMuted)
+                                Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
                             }
                             Button(
                                 onClick = { onConfirm(selectedCal.timeInMillis) },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                             ) {
-                                Text("تأكيد", color = colors.onPrimary)
+                                Text(tr("تأكيد", "Confirm"), color = colors.onPrimary)
                             }
                         }
                     }
@@ -2566,13 +2712,13 @@ fun ExportedFileActionSheet(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(colors.primary.copy(alpha = 0.14f)),
+                        .background(colors.primaryAccent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isExcel) Icons.Rounded.TableChart else Icons.Rounded.PictureAsPdf,
                         contentDescription = fileInfo.formatLabel,
-                        tint = colors.primary,
+                        tint = colors.primaryAccent,
                         modifier = Modifier.size(26.dp)
                     )
                 }
@@ -2593,7 +2739,7 @@ fun ExportedFileActionSheet(
                     Text(
                         text = "${fileInfo.title} • $sizeText",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.primary,
+                        color = colors.primaryAccent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2623,17 +2769,17 @@ fun ExportedFileActionSheet(
             OutlinedButton(
                 onClick = onSaveToDownloads,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, colors.primary),
+                border = BorderStroke(1.dp, colors.primaryAccent),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("export_sheet_save_button")
             ) {
-                Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isEn) "Save" else "حفظ بالتنزيلات",
-                    color = colors.primary,
+                    color = colors.primaryAccent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2641,17 +2787,17 @@ fun ExportedFileActionSheet(
             OutlinedButton(
                 onClick = onShareFile,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, colors.primary),
+                border = BorderStroke(1.dp, colors.primaryAccent),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("export_sheet_share_button")
             ) {
-                Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isEn) "Share" else "مشاركة",
-                    color = colors.primary,
+                    color = colors.primaryAccent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2668,7 +2814,7 @@ fun ExportedFileActionSheet(
                     .height(48.dp)
                     .testTag("export_sheet_whatsapp_button")
             ) {
-                WhatsAppIcon(contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isEn) "WhatsApp" else "واتساب",
@@ -2685,7 +2831,7 @@ fun ExportedFileActionSheet(
                     .height(48.dp)
                     .testTag("export_sheet_email_button")
             ) {
-                Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isEn) "Email" else "بريد إلكتروني",

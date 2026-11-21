@@ -47,46 +47,16 @@ enum class PaymentCategory(val arabicLabel: String) {
 }
 
 enum class PaymentStatus(val arabicLabel: String) {
-    SCHEDULED("مجدولة"),
-    DUE("مستحقة"),
-    OVERDUE("متأخرة"),
-    PARTIALLY_PAID("مدفوعة جزئياً"),
-    PAID("مدفوعة"),
-    CANCELLED("ملغاة");
-
-    val isSettled: Boolean
-        get() = this == PAID || this == CANCELLED
-
-    val isActiveDebt: Boolean
-        get() = this == SCHEDULED || this == DUE || this == OVERDUE || this == PARTIALLY_PAID
-
-    companion object {
-        @Deprecated("Use SCHEDULED instead", ReplaceWith("SCHEDULED"))
-        val PENDING: PaymentStatus
-            get() = SCHEDULED
-
-        fun fromKey(key: String?): PaymentStatus = when (key?.trim()?.uppercase()) {
-            "PENDING", "SCHEDULED" -> SCHEDULED
-            "DUE" -> DUE
-            "OVERDUE" -> OVERDUE
-            "PARTIALLY_PAID" -> PARTIALLY_PAID
-            "PAID" -> PAID
-            "CANCELLED" -> CANCELLED
-            else -> SCHEDULED
-        }
-    }
+    PAID("مدفوع"),
+    PENDING("معلق"),
+    OVERDUE("متأخر")
 }
 
 enum class PaymentMethod(val arabicLabel: String) {
     BANK_TRANSFER("تحويل بنكي"),
     MADA("شبكة / مدى"),
     CASH("نقداً"),
-    CHEQUE("شيك");
-
-    companion object {
-        fun fromKey(key: String?): PaymentMethod =
-            entries.find { it.name == key } ?: BANK_TRANSFER
-    }
+    CHEQUE("شيك")
 }
 
 enum class PropertyCardColor(val arabicLabel: String, val hexColor: Long) {
@@ -105,7 +75,12 @@ enum class PropertyCardColor(val arabicLabel: String, val hexColor: Long) {
     }
 }
 
-@Entity(tableName = "properties")
+@Entity(
+    tableName = "properties",
+    indices = [
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
+)
 data class PropertyEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -117,13 +92,19 @@ data class PropertyEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val imagePath: String = "",
     val cardColorKey: String = PropertyCardColor.DEFAULT.name,
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val sourceSystem: String = "",
+    val sourceListId: String = "",
+    val sourceKey: String? = null,
+    val sourceContentHash: String = "",
+    val lastSyncedAtMillis: Long? = null,
+    val isManuallyEdited: Boolean = false
 ) {
     val typeEnum: PropertyType
         get() = PropertyType.entries.find { it.name == propertyType } ?: PropertyType.APARTMENT_BUILDING
     val cardColorEnum: PropertyCardColor
         get() = PropertyCardColor.fromKey(cardColorKey)
+    val isImportedFromMicrosoft: Boolean
+        get() = sourceSystem == "MICROSOFT_TODO"
 }
 
 @Entity(
@@ -136,7 +117,10 @@ data class PropertyEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("propertyId")]
+    indices = [
+        Index("propertyId"),
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
 )
 data class UnitEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -147,13 +131,20 @@ data class UnitEntity(
     val rentAmount: Double,
     val rentBasis: String = RentBasis.ANNUAL.name,
     val notes: String = "",
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val sourceSystem: String = "",
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val sourceKey: String? = null,
+    val sourceContentHash: String = "",
+    val lastSyncedAtMillis: Long? = null,
+    val isManuallyEdited: Boolean = false
 ) {
     val statusEnum: UnitStatus
         get() = UnitStatus.entries.find { it.name == status } ?: UnitStatus.VACANT
     val rentBasisEnum: RentBasis
         get() = RentBasis.entries.find { it.name == rentBasis } ?: RentBasis.ANNUAL
+    val isImportedFromMicrosoft: Boolean
+        get() = sourceSystem == "MICROSOFT_TODO"
 }
 
 object UnitNumberingHelper {
@@ -289,21 +280,6 @@ object UnitNumberingHelper {
     }
 }
 
-enum class TenantAvatarIcon(val arabicLabel: String) {
-    PERSON("فرد / شخص"),
-    FAMILY("عائلة"),
-    COMPANY("شركة / مؤسسة"),
-    EMPLOYEE("موظف"),
-    WORKER("فني / عامل"),
-    VIP("مستثمر / VIP"),
-    STUDENT("طالب");
-
-    companion object {
-        fun fromKey(key: String?): TenantAvatarIcon =
-            entries.find { it.name == key } ?: PERSON
-    }
-}
-
 @Entity(
     tableName = "tenants",
     foreignKeys = [
@@ -314,7 +290,10 @@ enum class TenantAvatarIcon(val arabicLabel: String) {
             onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index("unitId")]
+    indices = [
+        Index("unitId"),
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
 )
 data class TenantEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -347,19 +326,19 @@ data class TenantEntity(
     val includesWater: Boolean = false,
     val waterMeterNumber: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val totalContractRent: Double = 0.0,
-    val firstDueDateMillis: Long? = null,
-    val installmentsCount: Int = 0,
-    val contractVersion: Int = 1,
-    val iconKey: String = TenantAvatarIcon.PERSON.name,
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val sourceSystem: String = "",
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val sourceKey: String? = null,
+    val sourceContentHash: String = "",
+    val lastSyncedAtMillis: Long? = null,
+    val isManuallyEdited: Boolean = false
 ) {
     val cycleEnum: PaymentCycle
         get() = PaymentCycle.entries.find { it.name == paymentCycle } ?: PaymentCycle.MONTHLY
 
-    val iconEnum: TenantAvatarIcon
-        get() = TenantAvatarIcon.fromKey(iconKey)
+    val isImportedFromMicrosoft: Boolean
+        get() = sourceSystem == "MICROSOFT_TODO"
 
     val extraDocuments: List<Pair<String, String>>
         get() = extraDocumentsJoined
@@ -390,8 +369,7 @@ data class CustomScheduleItemEntity(
     val tenantId: Long,
     val dueDateMillis: Long,
     val amount: Double,
-    val label: String = "دفعة مجدولة",
-    val installmentIndex: Int = 0
+    val label: String = "دفعة مجدولة"
 )
 
 @Entity(
@@ -400,7 +378,7 @@ data class CustomScheduleItemEntity(
         Index("tenantId"),
         Index("unitId"),
         Index("propertyId"),
-        Index(value = ["scheduleUid"], unique = true)
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
     ]
 )
 data class PaymentEntity(
@@ -420,108 +398,21 @@ data class PaymentEntity(
     val paymentMethod: String = PaymentMethod.BANK_TRANSFER.name,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val scheduleUid: String? = null,
-    val installmentNumber: Int = 0,
-    val installmentsTotal: Int = 0,
-    val paidAmount: Double = 0.0,
-    val isManuallyEdited: Boolean = false,
-    val contractVersion: Int = 1,
-    val cancelledAtMillis: Long? = null,
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val sourceSystem: String = "",
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val sourceKey: String? = null,
+    val sourceContentHash: String = "",
+    val lastSyncedAtMillis: Long? = null,
+    val isManuallyEdited: Boolean = false
 ) {
     val categoryEnum: PaymentCategory
         get() = PaymentCategory.entries.find { it.name == category } ?: PaymentCategory.RENT
     val statusEnum: PaymentStatus
-        get() = PaymentStatus.fromKey(status)
-    val methodEnum: PaymentMethod
-        get() = PaymentMethod.entries.find { it.name == paymentMethod } ?: PaymentMethod.BANK_TRANSFER
-
-    val isCancelled: Boolean
-        get() = statusEnum == PaymentStatus.CANCELLED
-
-    val effectivePaidAmount: Double
-        get() = when {
-            isCancelled -> 0.0
-            statusEnum == PaymentStatus.PAID && paidAmount <= 0.0 -> amount.coerceAtLeast(0.0)
-            else -> paidAmount.coerceIn(0.0, amount.coerceAtLeast(0.0))
-        }
-
-    val effectiveRemainingAmount: Double
-        get() = when {
-            isCancelled || statusEnum == PaymentStatus.PAID -> 0.0
-            else -> com.example.domain.payments.MoneyMath.subtract(amount, effectivePaidAmount)
-        }
-
-    val isPaidInFull: Boolean
-        get() = !isCancelled && (
-            statusEnum == PaymentStatus.PAID ||
-                (com.example.domain.payments.MoneyMath.toHalalas(amount) > 0L &&
-                    com.example.domain.payments.MoneyMath.toHalalas(effectivePaidAmount) >=
-                    com.example.domain.payments.MoneyMath.toHalalas(amount))
-            )
-
-    val hasCollections: Boolean
-        get() = !isCancelled && com.example.domain.payments.MoneyMath.toHalalas(effectivePaidAmount) > 0L
-}
-
-@Entity(
-    tableName = "payment_collections",
-    foreignKeys = [
-        ForeignKey(
-            entity = PaymentEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["paymentId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
-    indices = [
-        Index("paymentId"),
-        Index("tenantId"),
-        Index("propertyId"),
-        Index("unitId"),
-        Index(value = ["receiptNumber"], unique = true)
-    ]
-)
-data class PaymentCollectionEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val paymentId: Long,
-    val receiptNumber: String,
-    val tenantId: Long? = null,
-    val propertyId: Long? = null,
-    val unitId: Long? = null,
-    val amount: Double,
-    val paymentMethod: String = PaymentMethod.BANK_TRANSFER.name,
-    val collectedAtMillis: Long = System.currentTimeMillis(),
-    val notes: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
-) {
+        get() = PaymentStatus.entries.find { it.name == status } ?: PaymentStatus.PAID
     val methodEnum: PaymentMethod
         get() = PaymentMethod.entries.find { it.name == paymentMethod } ?: PaymentMethod.BANK_TRANSFER
 }
-
-@Entity(
-    tableName = "contract_audit_logs",
-    foreignKeys = [
-        ForeignKey(
-            entity = TenantEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["tenantId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
-    indices = [Index("tenantId"), Index("createdAt")]
-)
-data class ContractAuditLogEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val tenantId: Long,
-    val contractVersion: Int = 1,
-    val actionType: String,
-    val summary: String,
-    val createdAt: Long = System.currentTimeMillis()
-)
 
 enum class ExpenseCategory(val arabicLabel: String) {
     MAINTENANCE("صيانة وإصلاح"),
@@ -538,7 +429,11 @@ enum class ExpenseStatus(val arabicLabel: String) {
 
 @Entity(
     tableName = "expenses",
-    indices = [Index("propertyId"), Index("unitId")]
+    indices = [
+        Index("propertyId"),
+        Index("unitId"),
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
 )
 data class ExpenseEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -554,8 +449,13 @@ data class ExpenseEntity(
     val status: String = ExpenseStatus.PAID.name,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val sourceSystem: String = "",
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val sourceKey: String? = null,
+    val sourceContentHash: String = "",
+    val lastSyncedAtMillis: Long? = null,
+    val isManuallyEdited: Boolean = false
 ) {
     val categoryEnum: ExpenseCategory
         get() = ExpenseCategory.entries.find { it.name == category } ?: ExpenseCategory.MAINTENANCE
@@ -576,9 +476,7 @@ data class MarketingOfferEntity(
     val photoPathsJoined: String = "",
     val videoPath: String = "",
     val orderedMediaPathsJoined: String = "",
-    val createdAt: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val createdAt: Long = System.currentTimeMillis()
 ) {
     val photoPaths: List<String>
         get() = photoPathsJoined.split("|").filter { it.isNotBlank() }
@@ -643,7 +541,12 @@ enum class TaskCategory(val arabicLabel: String) {
     GENERAL("مهمة عامة")
 }
 
-@Entity(tableName = "task_events")
+@Entity(
+    tableName = "task_events",
+    indices = [
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
+)
 data class TaskEventEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -652,8 +555,13 @@ data class TaskEventEntity(
     val isCompleted: Boolean = false,
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val sourceSystem: String = "",
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val sourceKey: String? = null,
+    val sourceContentHash: String = "",
+    val lastSyncedAtMillis: Long? = null,
+    val isManuallyEdited: Boolean = false
 ) {
     val categoryEnum: TaskCategory
         get() = TaskCategory.entries.find { it.name == category } ?: TaskCategory.GENERAL
@@ -674,9 +582,7 @@ data class CommunicationTemplateEntity(
     val title: String,
     val category: String = TemplateCategory.CUSTOM.name,
     val body: String,
-    val createdAt: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val createdAt: Long = System.currentTimeMillis()
 ) {
     val categoryEnum: TemplateCategory
         get() = TemplateCategory.entries.find { it.name == category } ?: TemplateCategory.CUSTOM
@@ -698,9 +604,7 @@ data class UserAccountEntity(
     val role: String = UserRole.OWNER.name,
     val pinCode: String = "",
     val isCurrent: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val createdAt: Long = System.currentTimeMillis()
 ) {
     val roleEnum: UserRole
         get() = UserRole.entries.find { it.name == role } ?: UserRole.OWNER
@@ -749,9 +653,7 @@ data class MarketingLeadEntity(
     val approvedAtMillis: Long? = null,
     val approvalNote: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false,
-    val deletedAtMillis: Long? = null
+    val updatedAt: Long = System.currentTimeMillis()
 ) {
     val statusEnum: LeadStatus
         get() = LeadStatus.entries.find { it.name == status } ?: LeadStatus.NEW
@@ -800,20 +702,39 @@ object LeadAndTenantDedupHelper {
             .lowercase()
     }
 
-    fun normalizeNameKey(name: String): String {
-        return normalizeDigits(name)
-            .trim()
-            .replace(multiSpaceRegex, " ")
-            .lowercase()
+    fun normalizeArabicComparable(input: String): String {
+        val digits = normalizeDigits(input)
+        val sb = StringBuilder(digits.length)
+        for (ch in digits) {
+            when (ch) {
+                '\u0640' -> Unit // tatweel
+                in '\u064B'..'\u065F', '\u0670' -> Unit // tashkeel / harakat
+                'أ', 'إ', 'آ', 'ٱ' -> sb.append('ا')
+                'ى' -> sb.append('ي')
+                'ة' -> sb.append('ه')
+                'ؤ' -> sb.append('و')
+                'ئ' -> sb.append('ي')
+                else -> if (ch.isLetterOrDigit() || ch.isWhitespace()) {
+                    sb.append(ch.lowercaseChar())
+                } else {
+                    sb.append(' ')
+                }
+            }
+        }
+        return sb.toString().trim().replace(multiSpaceRegex, " ")
     }
+
+    fun normalizeNameKey(name: String): String = normalizeArabicComparable(name)
 
     fun findDuplicateLead(
         primaryPhone: String,
         secondaryPhone: String = "",
         nationalIdNumber: String = "",
         existingLeads: List<MarketingLeadEntity>,
-        excludeLeadId: Long = 0L
+        excludeLeadId: Long = 0L,
+        languageCode: String = "ar"
     ): Pair<MarketingLeadEntity, String>? {
+        val isEn = languageCode == "en"
         val phoneKeys = listOf(normalizePhoneKey(primaryPhone), normalizePhoneKey(secondaryPhone))
             .filter { it.isNotBlank() }
             .toSet()
@@ -825,11 +746,21 @@ object LeadAndTenantDedupHelper {
                 .filter { it.isNotBlank() }
                 .toSet()
             if (phoneKeys.isNotEmpty() && phoneKeys.any { it in otherPhones }) {
-                return other to "رقم الجوال مسجل مسبقاً لمهتم آخر (${other.fullName})"
+                val msg = if (isEn) {
+                    "Phone number is already registered for another lead (${other.fullName})"
+                } else {
+                    "رقم الجوال مسجل مسبقاً لمهتم آخر (${other.fullName})"
+                }
+                return other to msg
             }
             val otherIdKey = normalizeNationalIdKey(other.nationalIdNumber)
             if (idKey.isNotBlank() && idKey == otherIdKey) {
-                return other to "رقم الهوية مسجل مسبقاً لمهتم آخر (${other.fullName})"
+                val msg = if (isEn) {
+                    "National ID is already registered for another lead (${other.fullName})"
+                } else {
+                    "رقم الهوية مسجل مسبقاً لمهتم آخر (${other.fullName})"
+                }
+                return other to msg
             }
         }
         return null
@@ -840,8 +771,10 @@ object LeadAndTenantDedupHelper {
         secondaryPhone: String = "",
         nationalIdNumber: String = "",
         existingTenants: List<TenantEntity>,
-        excludeTenantId: Long = 0L
+        excludeTenantId: Long = 0L,
+        languageCode: String = "ar"
     ): Pair<TenantEntity, String>? {
+        val isEn = languageCode == "en"
         val phoneKeys = listOf(normalizePhoneKey(primaryPhone), normalizePhoneKey(secondaryPhone))
             .filter { it.isNotBlank() }
             .toSet()
@@ -853,13 +786,31 @@ object LeadAndTenantDedupHelper {
                 .filter { it.isNotBlank() }
                 .toSet()
             if (phoneKeys.isNotEmpty() && phoneKeys.any { it in otherPhones }) {
-                val statusTag = if (other.isActive) "نشط" else "مؤرشف"
-                return other to "رقم الجوال مسجل مسبقاً للمستأجر (${other.fullName} - $statusTag)"
+                val statusTag = if (isEn) {
+                    if (other.isActive) "Active" else "Archived"
+                } else {
+                    if (other.isActive) "نشط" else "مؤرشف"
+                }
+                val msg = if (isEn) {
+                    "Phone number is already registered for tenant (${other.fullName} - $statusTag)"
+                } else {
+                    "رقم الجوال مسجل مسبقاً للمستأجر (${other.fullName} - $statusTag)"
+                }
+                return other to msg
             }
             val otherIdKey = normalizeNationalIdKey(other.nationalIdNumber)
             if (idKey.isNotBlank() && idKey == otherIdKey) {
-                val statusTag = if (other.isActive) "نشط" else "مؤرشف"
-                return other to "رقم الهوية مسجل مسبقاً للمستأجر (${other.fullName} - $statusTag)"
+                val statusTag = if (isEn) {
+                    if (other.isActive) "Active" else "Archived"
+                } else {
+                    if (other.isActive) "نشط" else "مؤرشف"
+                }
+                val msg = if (isEn) {
+                    "National ID is already registered for tenant (${other.fullName} - $statusTag)"
+                } else {
+                    "رقم الهوية مسجل مسبقاً للمستأجر (${other.fullName} - $statusTag)"
+                }
+                return other to msg
             }
         }
         return null
@@ -919,81 +870,237 @@ data class NotificationLogEntity(
         get() = NotificationCategory.entries.find { it.name == category } ?: NotificationCategory.RENT_PAYMENT
 }
 
-enum class ActivityOperationType(val arabicLabel: String, val isUndoVerb: Boolean = false) {
-    PROPERTY_CREATE("إضافة عقار"),
-    PROPERTY_UPDATE("تعديل عقار"),
-    PROPERTY_DELETE("حذف عقار"),
-    UNIT_CREATE("إضافة وحدة"),
-    UNIT_UPDATE("تعديل وحدة"),
-    UNIT_DELETE("حذف وحدة"),
-    UNIT_STATUS_CHANGE("تغيير حالة وحدة"),
-    TENANT_CREATE("إضافة مستأجر وعقد"),
-    TENANT_UPDATE("تعديل بيانات مستأجر"),
-    TENANT_DELETE("حذف مستأجر"),
-    TENANT_VACATE("إخلاء وحدة"),
-    TENANT_RENEW("تجديد عقد"),
-    PAYMENT_CREATE("إنشاء دفعة / سند"),
-    PAYMENT_UPDATE("تعديل دفعة"),
-    PAYMENT_DELETE("حذف دفعة"),
-    PAYMENT_COLLECT("تحصيل دفعة مالية"),
-    INSTALLMENT_CANCEL("إلغاء دفعة مجدولة"),
-    EXPENSE_CREATE("تسجيل مصروف / صيانة"),
-    EXPENSE_UPDATE("تعديل مصروف / صيانة"),
-    EXPENSE_MARK_PAID("سداد مصروف"),
-    EXPENSE_DELETE("حذف مصروف / صيانة"),
-    TASK_CREATE("إضافة مهمة"),
-    TASK_UPDATE("تعديل مهمة"),
-    TASK_TOGGLE("تغيير حالة مهمة"),
-    TASK_DELETE("حذف مهمة"),
-    OFFER_DELETE("حذف عرض تسويقي"),
-    LEAD_DELETE("حذف مهتم"),
-    TEMPLATE_DELETE("حذف قالب تواصل"),
-    USER_DELETE("حذف مستخدم"),
-    UNDO_ACTION("تراجع عن نشاط", isUndoVerb = true);
+enum class UnitPersonRole(val arabicLabel: String, val englishLabel: String) {
+    CONTRACT_HOLDER("حامل العقد", "Contract Holder"),
+    TENANT("مستأجر", "Tenant"),
+    OWNER("مالك", "Owner"),
+    RESIDENCE_MANAGER("مدير السكن", "Residence Manager"),
+    RESIDENT("ساكن", "Resident"),
+    CONTACT_PERSON("جهة تواصل", "Contact Person"),
+    PAYMENT_MANAGER("مسؤول الدفع", "Payment Manager"),
+    ADDITIONAL_PERSON("شخص إضافي", "Additional Person");
 
     companion object {
-        fun fromKey(key: String?): ActivityOperationType =
-            entries.find { it.name == key } ?: UNDO_ACTION
+        fun fromKey(key: String?): UnitPersonRole =
+            entries.find { it.name == key } ?: TENANT
     }
 }
 
-object ActivityEntityType {
-    const val PROPERTY = "PROPERTY"
-    const val UNIT = "UNIT"
-    const val TENANT = "TENANT"
-    const val PAYMENT = "PAYMENT"
-    const val EXPENSE = "EXPENSE"
-    const val TASK = "TASK"
-    const val MARKETING_OFFER = "MARKETING_OFFER"
-    const val MARKETING_LEAD = "MARKETING_LEAD"
-    const val TEMPLATE = "TEMPLATE"
-    const val USER_ACCOUNT = "USER_ACCOUNT"
+@Entity(
+    tableName = "lease_groups",
+    indices = [
+        Index("propertyId"),
+        Index("sourceBatchId"),
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
+)
+data class LeaseGroupEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val propertyId: Long? = null,
+    val title: String,
+    val rentAmount: Double = 0.0,
+    val currencyCode: String = "SAR",
+    val paymentCycle: String = PaymentCycle.MONTHLY.name,
+    val dueDayOfMonth: Int? = null,
+    val dueMonthOfYear: Int? = null,
+    val reminderHour: Int? = null,
+    val reminderMinute: Int? = null,
+    val notes: String = "",
+    val sourceSystem: String = "MICROSOFT_TODO",
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val sourceKey: String? = null,
+    val sourceContentHash: String = "",
+    val sourceBatchId: Long? = null,
+    val lastSyncedAtMillis: Long? = null,
+    val isManuallyEdited: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val cycleEnum: PaymentCycle
+        get() = PaymentCycle.entries.find { it.name == paymentCycle } ?: PaymentCycle.MONTHLY
 }
 
 @Entity(
-    tableName = "activity_logs",
-    indices = [Index("entityType"), Index("entityId"), Index("createdAt")]
+    tableName = "lease_group_units",
+    foreignKeys = [
+        ForeignKey(
+            entity = LeaseGroupEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["leaseGroupId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = UnitEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["unitId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["leaseGroupId", "unitId"], unique = true),
+        Index("unitId")
+    ]
 )
-data class ActivityLogEntity(
+data class LeaseGroupUnitCrossRef(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val actionUid: String,
-    val operationType: String,
-    val entityType: String,
-    val entityId: Long,
-    val title: String,
-    val summary: String,
-    val beforeSnapshotJson: String = "",
-    val afterSnapshotJson: String = "",
-    val isUndoable: Boolean = true,
-    val nonUndoableReason: String = "",
-    val isUndone: Boolean = false,
-    val undoneAtMillis: Long? = null,
-    val undoneByLogId: Long? = null,
+    val leaseGroupId: Long,
+    val unitId: Long
+)
+
+@Entity(
+    tableName = "person_unit_roles",
+    foreignKeys = [
+        ForeignKey(
+            entity = TenantEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tenantId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = UnitEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["unitId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index("tenantId"),
+        Index("unitId"),
+        Index("leaseGroupId"),
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
+)
+data class PersonUnitRoleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tenantId: Long,
+    val unitId: Long? = null,
+    val leaseGroupId: Long? = null,
+    val role: String = UnitPersonRole.TENANT.name,
+    val isPrimaryContact: Boolean = false,
+    val whatsappLink: String = "",
+    val phoneOverride: String = "",
+    val notes: String = "",
+    val sourceSystem: String = "MICROSOFT_TODO",
+    val sourceTaskId: String = "",
+    val sourceKey: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 ) {
-    val operationEnum: ActivityOperationType
-        get() = ActivityOperationType.fromKey(operationType)
+    val roleEnum: UnitPersonRole
+        get() = UnitPersonRole.fromKey(role)
 }
 
+@Entity(
+    tableName = "imported_attachments",
+    indices = [
+        Index("tenantId"),
+        Index("unitId"),
+        Index("propertyId"),
+        Index("leaseGroupId"),
+        Index("sha256"),
+        Index("sourceAttachmentId"),
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
+)
+data class ImportedAttachmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val propertyId: Long? = null,
+    val unitId: Long? = null,
+    val tenantId: Long? = null,
+    val leaseGroupId: Long? = null,
+    val fileName: String,
+    val localPath: String = "",
+    val mimeType: String = "application/octet-stream",
+    val category: String = "GENERAL",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val validationStatus: String = "VERIFIED",
+    val failureReason: String = "",
+    val externalUrl: String = "",
+    val sourceSystem: String = "MICROSOFT_TODO",
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val sourceAttachmentId: String = "",
+    val sourceKey: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
 
+@Entity(tableName = "import_batches")
+data class ImportBatchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sourceSystem: String = "MICROSOFT_TODO",
+    val accountEmail: String = "",
+    val accountName: String = "",
+    val status: String = "IN_PROGRESS",
+    val totalItems: Int = 0,
+    val processedItems: Int = 0,
+    val importedProperties: Int = 0,
+    val importedUnits: Int = 0,
+    val importedTenants: Int = 0,
+    val importedLeaseGroups: Int = 0,
+    val importedPayments: Int = 0,
+    val importedAttachments: Int = 0,
+    val skippedDuplicates: Int = 0,
+    val needsReviewCount: Int = 0,
+    val failedFilesCount: Int = 0,
+    val rawSnapshotJson: String = "",
+    val checkpointJson: String = "",
+    val startedAt: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null
+)
+
+@Entity(
+    tableName = "import_item_logs",
+    foreignKeys = [
+        ForeignKey(
+            entity = ImportBatchEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["batchId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index("batchId"),
+        Index(value = ["sourceSystem", "sourceKey"], unique = true)
+    ]
+)
+data class ImportItemLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val batchId: Long,
+    val sourceSystem: String = "MICROSOFT_TODO",
+    val sourceKey: String,
+    val contentHash: String = "",
+    val entityType: String,
+    val targetEntityId: Long? = null,
+    val status: String,
+    val message: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "form_drafts",
+    indices = [
+        Index(value = ["draftUuid"], unique = true),
+        Index(value = ["formType", "status"])
+    ]
+)
+data class FormDraftEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val draftUuid: String,
+    val formType: String,
+    val targetRecordId: Long? = null,
+    val status: String = "DRAFT",
+    val displayTitle: String = "",
+    val summarySubtitle: String = "",
+    val payloadJson: String = "{}",
+    val customFieldsJson: String = "{}",
+    val relationsJson: String = "{}",
+    val attachmentsJson: String = "{}",
+    val currentSectionIndex: Int = 0,
+    val lastFocusedFieldKey: String = "",
+    val schemaVersion: Int = 1,
+    val convertedEntityId: Long? = null,
+    val approvedAtMillis: Long? = null,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
 

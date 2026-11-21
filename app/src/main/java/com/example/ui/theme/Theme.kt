@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import java.util.Locale
 
 enum class ThemeMode(val arabicLabel: String, val englishLabel: String) {
     LIGHT("نهاري", "Light"),
@@ -107,10 +108,10 @@ fun ThemeProvider(
             darkColorScheme(
                 primary = presetPalette.primary,
                 onPrimary = presetPalette.onPrimary,
-                primaryContainer = presetPalette.primaryDeep,
-                onPrimaryContainer = Color.White,
+                primaryContainer = presetPalette.heroGradientEnd,
+                onPrimaryContainer = presetPalette.onHero,
                 secondary = presetPalette.secondary,
-                onSecondary = Color.White,
+                onSecondary = presetPalette.onSecondary,
                 secondaryContainer = presetPalette.surfaceSubtle,
                 onSecondaryContainer = presetPalette.textPrimary,
                 tertiary = presetPalette.tertiary,
@@ -123,10 +124,10 @@ fun ThemeProvider(
                 onSurface = presetPalette.textPrimary,
                 surfaceVariant = presetPalette.surfaceSubtle,
                 onSurfaceVariant = presetPalette.textMuted,
-                outline = presetPalette.border,
+                outline = presetPalette.inputBorder,
                 outlineVariant = presetPalette.border,
                 error = presetPalette.error,
-                onError = Color.White,
+                onError = presetPalette.onError,
                 errorContainer = presetPalette.errorContainer,
                 onErrorContainer = Color(0xFFFFDAD6)
             )
@@ -134,10 +135,10 @@ fun ThemeProvider(
             lightColorScheme(
                 primary = presetPalette.primary,
                 onPrimary = presetPalette.onPrimary,
-                primaryContainer = presetPalette.primaryDeep,
-                onPrimaryContainer = Color.White,
+                primaryContainer = presetPalette.heroGradientEnd,
+                onPrimaryContainer = presetPalette.onHero,
                 secondary = presetPalette.secondary,
-                onSecondary = Color.White,
+                onSecondary = presetPalette.onSecondary,
                 secondaryContainer = presetPalette.surfaceSubtle,
                 onSecondaryContainer = presetPalette.textPrimary,
                 tertiary = presetPalette.tertiary,
@@ -150,10 +151,10 @@ fun ThemeProvider(
                 onSurface = presetPalette.textPrimary,
                 surfaceVariant = presetPalette.surfaceSubtle,
                 onSurfaceVariant = presetPalette.textMuted,
-                outline = presetPalette.border,
+                outline = presetPalette.inputBorder,
                 outlineVariant = presetPalette.border,
                 error = presetPalette.error,
-                onError = Color.White,
+                onError = presetPalette.onError,
                 errorContainer = presetPalette.errorContainer,
                 onErrorContainer = Color(0xFF93000A)
             )
@@ -183,8 +184,9 @@ fun ThemeProvider(
     )
 
     val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
+    SideEffect {
+        Locale.setDefault(if (languageCode == "en") Locale.ENGLISH else Locale("ar"))
+        if (!view.isInEditMode) {
             val window = (view.context as? Activity)?.window
             if (window != null) {
                 val insetsController = WindowCompat.getInsetsController(window, view)

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -101,9 +102,17 @@ import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
+import com.example.ui.components.emeraldFilterChipBorder
+import com.example.ui.components.emeraldFilterChipColors
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import java.util.Calendar
@@ -121,9 +130,22 @@ fun MarketingLeadsTab(
     onOpenUnitDetail: (Long) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<LeadStatus?>(null) }
     var pendingDeleteLead by remember { mutableStateOf<MarketingLeadEntity?>(null) }
+    val listState = rememberLazyListState()
+    val filterRowScrollState = rememberScrollState()
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current,
+        listState = listState,
+        scrollStates = listOf(filterRowScrollState)
+    ) {
+        searchQuery = ""
+        statusFilter = null
+        pendingDeleteLead = null
+    }
 
     val leads = uiState.marketingLeads
     val activeCount = remember(leads) { leads.count { it.statusEnum.isActionable } }
@@ -145,6 +167,7 @@ fun MarketingLeadsTab(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -153,8 +176,8 @@ fun MarketingLeadsTab(
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = colors.primary.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+                color = colors.primaryAccent.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -165,13 +188,13 @@ fun MarketingLeadsTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "قائمة المهتمين بالعقارات والوحدات",
+                                text = tr("قائمة المهتمين بالعقارات والوحدات", "Property & Unit Leads"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "متابعة المهتمين واعتمادهم كمستأجرين مع حفظ سجل التحويل",
+                                text = tr("متابعة المهتمين واعتمادهم كمستأجرين مع حفظ سجل التحويل", "Track leads, convert to tenants, and keep conversion audit logs"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textMuted
                             )
@@ -185,7 +208,7 @@ fun MarketingLeadsTab(
                         ) {
                             Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("مهتم جديد", color = colors.onPrimary)
+                            Text(tr("مهتم جديد", "New Lead"), color = colors.onPrimary)
                         }
                     }
 
@@ -194,21 +217,21 @@ fun MarketingLeadsTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         LeadMetricChip(
-                            label = "الإجمالي",
+                            label = tr("الإجمالي", "Total"),
                             count = leads.size,
                             containerColor = colors.surface,
                             contentColor = colors.textPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         LeadMetricChip(
-                            label = "قيد المتابعة",
+                            label = tr("قيد المتابعة", "In Progress"),
                             count = activeCount,
                             containerColor = colors.amberBackground,
                             contentColor = colors.amberText,
                             modifier = Modifier.weight(1f)
                         )
                         LeadMetricChip(
-                            label = "معتمد / محول",
+                            label = tr("معتمد / محول", "Converted"),
                             count = approvedCount,
                             containerColor = colors.successBg,
                             contentColor = colors.successText,
@@ -223,8 +246,8 @@ fun MarketingLeadsTab(
         item {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
+                color = colors.fieldContainer,
+                border = BorderStroke(1.dp, colors.inputBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OutlinedTextField(
@@ -232,7 +255,7 @@ fun MarketingLeadsTab(
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            "بحث بالاسم، الجوال، الهوية، أو الوحدة...",
+                            tr("بحث بالاسم، الجوال، الهوية، أو الوحدة...", "Search by name, phone, ID, or unit..."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
@@ -244,10 +267,11 @@ fun MarketingLeadsTab(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
-                        focusedContainerColor = colors.surface,
-                        unfocusedContainerColor = colors.surface,
+                        focusedContainerColor = colors.fieldContainer,
+                        unfocusedContainerColor = colors.fieldContainer,
                         focusedTextColor = colors.textPrimary,
-                        unfocusedTextColor = colors.textPrimary
+                        unfocusedTextColor = colors.textPrimary,
+                        cursorColor = colors.primaryAccent
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -261,18 +285,15 @@ fun MarketingLeadsTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(filterRowScrollState),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
                     selected = statusFilter == null,
                     onClick = { statusFilter = null },
-                    label = { Text("الكل (${leads.size})") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.primary,
-                        selectedLabelColor = colors.onPrimary,
-                        labelColor = colors.textPrimary
-                    ),
+                    label = { Text(tr("الكل (${leads.size})", "All (${leads.size})")) },
+                    colors = emeraldFilterChipColors(),
+                    border = emeraldFilterChipBorder(statusFilter == null),
                     modifier = Modifier.testTag("lead_filter_ALL")
                 )
                 LeadStatus.entries.forEach { st ->
@@ -280,12 +301,9 @@ fun MarketingLeadsTab(
                     FilterChip(
                         selected = statusFilter == st,
                         onClick = { statusFilter = st },
-                        label = { Text("${st.arabicLabel} ($count)") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.primary,
-                            selectedLabelColor = colors.onPrimary,
-                            labelColor = colors.textPrimary
-                        ),
+                        label = { Text("${st.localizedLabel(lang)} ($count)") },
+                        colors = emeraldFilterChipColors(),
+                        border = emeraldFilterChipBorder(statusFilter == st),
                         modifier = Modifier.testTag("lead_filter_${st.name}")
                     )
                 }
@@ -296,13 +314,16 @@ fun MarketingLeadsTab(
             item {
                 EmptyStateCard(
                     icon = Icons.Rounded.Person,
-                    title = if (leads.isEmpty()) "لا يوجد مهتمون مسجلون بعد" else "لا توجد نتائج مطابقة للبحث",
+                    title = if (leads.isEmpty()) tr("لا يوجد مهتمون مسجلون بعد", "No leads registered yet") else tr("لا توجد نتائج مطابقة للبحث", "No matching leads found"),
                     subtitle = if (leads.isEmpty()) {
-                        "سجل بيانات العملاء المهتمين بالعقارات والوحدات لمتابعتهم واعتمادهم كمستأجرين بضغطة زر."
+                        tr(
+                            "سجل بيانات العملاء المهتمين بالعقارات والوحدات لمتابعتهم واعتمادهم كمستأجرين بضغطة زر.",
+                            "Record prospective tenants to follow up and convert them into active leases with one tap."
+                        )
                     } else {
-                        "جرب تغيير كلمات البحث أو تصفية الحالة لعرض المهتمين."
+                        tr("جرب تغيير كلمات البحث أو تصفية الحالة لعرض المهتمين.", "Try changing your search query or status filter.")
                     },
-                    actionLabel = if (leads.isEmpty()) "إضافة مهتم جديد" else null,
+                    actionLabel = if (leads.isEmpty()) tr("إضافة مهتم جديد", "Add New Lead") else null,
                     onActionClick = if (leads.isEmpty()) onCreateLead else null
                 )
             }
@@ -338,8 +359,8 @@ fun MarketingLeadsTab(
     pendingDeleteLead?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteLead = null },
-            title = { Text("حذف سجل المهتم") },
-            text = { Text("هل تريد حذف سجل المهتم \"${target.fullName}\"؟") },
+            title = { Text(tr("حذف سجل المهتم", "Delete Lead Record")) },
+            text = { Text(tr("هل تريد حذف سجل المهتم \"${target.fullName}\"؟", "Delete lead record \"${target.fullName}\"?")) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -347,12 +368,12 @@ fun MarketingLeadsTab(
                         pendingDeleteLead = null
                     }
                 ) {
-                    Text("حذف", color = colors.error)
+                    Text(tr("حذف", "Delete"), color = colors.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteLead = null }) {
-                    Text("إلغاء", color = colors.textPrimary)
+                    Text(tr("إلغاء", "Cancel"), color = colors.textPrimary)
                 }
             }
         )
@@ -409,15 +430,16 @@ private fun MarketingLeadCard(
     onOpenUnitDetail: (Long) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val statusEnum = lead.statusEnum
 
     val (pillBg, pillFg, pillBorder) = when (statusEnum) {
         LeadStatus.APPROVED -> Triple(colors.successBg, colors.successText, colors.successBorder)
-        LeadStatus.VIEWING_SCHEDULED -> Triple(colors.primary.copy(alpha = 0.12f), colors.primary, colors.primary.copy(alpha = 0.3f))
+        LeadStatus.VIEWING_SCHEDULED -> Triple(colors.primaryAccent.copy(alpha = 0.12f), colors.primaryAccent, colors.primaryAccent.copy(alpha = 0.3f))
         LeadStatus.CONTACTED -> Triple(colors.amberBackground, colors.amberText, colors.amberBorder)
         LeadStatus.CANCELLED -> Triple(colors.errorContainer, colors.error, colors.error.copy(alpha = 0.25f))
-        LeadStatus.NEW -> Triple(colors.secondary.copy(alpha = 0.14f), colors.secondary, colors.secondary.copy(alpha = 0.35f))
+        LeadStatus.NEW -> Triple(colors.secondaryAccent.copy(alpha = 0.14f), colors.secondaryAccent, colors.secondaryAccent.copy(alpha = 0.35f))
     }
 
     Surface(
@@ -453,7 +475,7 @@ private fun MarketingLeadCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = lead.fullName.take(1).ifBlank { "م" },
+                            text = lead.fullName.take(1).ifBlank { tr("م", "L") },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = pillFg
@@ -481,7 +503,7 @@ private fun MarketingLeadCard(
                         )
                         if (lead.nationalIdNumber.isNotBlank()) {
                             Text(
-                                text = "هوية: ${lead.nationalIdNumber}",
+                                text = tr("هوية: ${lead.nationalIdNumber}", "ID: ${lead.nationalIdNumber}"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
                             )
@@ -491,7 +513,7 @@ private fun MarketingLeadCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(modifier = Modifier.testTag("lead_status_pill_${lead.id}")) {
                     StatusPill(
-                        text = statusEnum.arabicLabel,
+                        text = statusEnum.localizedLabel(lang),
                         containerColor = pillBg,
                         contentColor = pillFg,
                         borderColor = pillBorder
@@ -514,15 +536,17 @@ private fun MarketingLeadCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.Home, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Home, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
                                 text = when {
-                                    propertyLabel.isNotBlank() && unitLabel.isNotBlank() -> "$propertyLabel • وحدة $unitLabel"
-                                    unitLabel.isNotBlank() -> "وحدة $unitLabel"
-                                    propertyLabel.isNotBlank() -> "$propertyLabel • لم تُحدد وحدة"
-                                    else -> "لم تُحدد وحدة مطلوبة بعد"
+                                    propertyLabel.isNotBlank() && unitLabel.isNotBlank() ->
+                                        tr("$propertyLabel • وحدة $unitLabel", "$propertyLabel • Unit $unitLabel")
+                                    unitLabel.isNotBlank() -> tr("وحدة $unitLabel", "Unit $unitLabel")
+                                    propertyLabel.isNotBlank() ->
+                                        tr("$propertyLabel • لم تُحدد وحدة", "$propertyLabel • Unit not specified")
+                                    else -> tr("لم تُحدد وحدة مطلوبة بعد", "No requested unit selected yet")
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
@@ -531,7 +555,10 @@ private fun MarketingLeadCard(
                             val rentToShow = if (lead.proposedRentAmount > 0.0) lead.proposedRentAmount else liveUnit?.rentAmount ?: 0.0
                             if (rentToShow > 0.0) {
                                 Text(
-                                    text = "الإيجار المقترح: ${Formatters.formatAmount(rentToShow, currency)} • ${lead.cycleEnum.arabicLabel}",
+                                    text = tr(
+                                        "الإيجار المقترح: ${Formatters.formatAmount(rentToShow, currency)} • ${lead.cycleEnum.arabicLabel}",
+                                        "Proposed Rent: ${Formatters.formatAmount(rentToShow, currency)} • ${lead.cycleEnum.localizedLabel(lang)}"
+                                    ),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.textMuted
                                 )
@@ -543,11 +570,11 @@ private fun MarketingLeadCard(
                         val (uBg, uFg, uBrd) = when (uStatus) {
                             UnitStatus.VACANT -> Triple(colors.successBg, colors.successText, colors.successBorder)
                             UnitStatus.OCCUPIED -> Triple(colors.amberBackground, colors.amberText, colors.amberBorder)
-                            UnitStatus.MAINTENANCE -> Triple(colors.primary.copy(alpha = 0.1f), colors.primary, colors.primary.copy(alpha = 0.25f))
+                            UnitStatus.MAINTENANCE -> Triple(colors.primaryAccent.copy(alpha = 0.1f), colors.primaryAccent, colors.primaryAccent.copy(alpha = 0.25f))
                             UnitStatus.NOT_ELIGIBLE -> Triple(colors.errorContainer, colors.error, colors.error.copy(alpha = 0.25f))
                         }
                         StatusPill(
-                            text = uStatus.arabicLabel,
+                            text = uStatus.localizedLabel(lang),
                             containerColor = uBg,
                             contentColor = uFg,
                             borderColor = uBrd
@@ -558,7 +585,7 @@ private fun MarketingLeadCard(
 
             if (lead.notes.isNotBlank()) {
                 Text(
-                    text = "ملاحظات: ${lead.notes}",
+                    text = tr("ملاحظات: ${lead.notes}", "Notes: ${lead.notes}"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textMuted
                 )
@@ -582,7 +609,7 @@ private fun MarketingLeadCard(
                             Icon(Icons.Rounded.Verified, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "سجل الاعتماد والتحويل لمستأجر",
+                                text = tr("سجل الاعتماد والتحويل لمستأجر", "Approval & Tenant Conversion Log"),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.successText
@@ -590,7 +617,7 @@ private fun MarketingLeadCard(
                         }
                         lead.approvedAtMillis?.let { ts ->
                             Text(
-                                text = "تاريخ الاعتماد: ${Formatters.formatDate(ts)}",
+                                text = tr("تاريخ الاعتماد: ${Formatters.formatDate(ts)}", "Approved Date: ${Formatters.formatDate(ts)}"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textPrimary
                             )
@@ -599,21 +626,27 @@ private fun MarketingLeadCard(
                         val convUnit = lead.convertedUnitNumberSnapshot.ifBlank { unitLabel }
                         if (convUnit.isNotBlank()) {
                             Text(
-                                text = "الوحدة المرتبطة: ${if (convProp.isNotBlank()) "$convProp • " else ""}وحدة $convUnit (مؤجرة)",
+                                text = tr(
+                                    "الوحدة المرتبطة: ${if (convProp.isNotBlank()) "$convProp • " else ""}وحدة $convUnit (مؤجرة)",
+                                    "Linked Unit: ${if (convProp.isNotBlank()) "$convProp • " else ""}Unit $convUnit (Occupied)"
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textPrimary
                             )
                         }
                         if (lead.convertedTenantId != null) {
                             Text(
-                                text = "المستأجر: ${convertedTenant?.fullName ?: lead.fullName} (#${lead.convertedTenantId})",
+                                text = tr(
+                                    "المستأجر: ${convertedTenant?.fullName ?: lead.fullName} (#${lead.convertedTenantId})",
+                                    "Tenant: ${convertedTenant?.fullName ?: lead.fullName} (#${lead.convertedTenantId})"
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textPrimary
                             )
                         }
                         if (lead.approvalNote.isNotBlank()) {
                             Text(
-                                text = "ملاحظة الاعتماد: ${lead.approvalNote}",
+                                text = tr("ملاحظة الاعتماد: ${lead.approvalNote}", "Approval Note: ${lead.approvalNote}"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
                             )
@@ -633,7 +666,7 @@ private fun MarketingLeadCard(
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = colors.successText, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("ملف المستأجر", color = colors.successText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(tr("ملف المستأجر", "Tenant Profile"), color = colors.successText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             val targetUid = lead.convertedUnitId ?: lead.unitId
@@ -646,7 +679,7 @@ private fun MarketingLeadCard(
                                         .weight(1f)
                                         .testTag("open_converted_unit_${lead.id}")
                                 ) {
-                                    Text("عرض الوحدة", color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(tr("عرض الوحدة", "View Unit"), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -667,12 +700,14 @@ private fun MarketingLeadCard(
                         FilterChip(
                             selected = statusEnum == st,
                             onClick = { if (statusEnum != st) onUpdateStatus(st) },
-                            label = { Text(st.arabicLabel, style = MaterialTheme.typography.labelSmall) },
+                            label = { Text(st.localizedLabel(lang), style = MaterialTheme.typography.labelSmall) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.primary.copy(alpha = 0.16f),
-                                selectedLabelColor = colors.primary,
+                                containerColor = colors.surfaceSubtle,
+                                selectedContainerColor = colors.primaryAccent.copy(alpha = 0.16f),
+                                selectedLabelColor = colors.primaryAccent,
                                 labelColor = colors.textMuted
                             ),
+                            border = emeraldFilterChipBorder(statusEnum == st),
                             modifier = Modifier.testTag("lead_quick_status_${lead.id}_${st.name}")
                         )
                     }
@@ -698,12 +733,15 @@ private fun MarketingLeadCard(
                     ) {
                         Icon(Icons.Rounded.HowToReg, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("اعتماد المهتم", color = colors.onPrimary, maxLines = 1)
+                        Text(tr("اعتماد المهتم", "Approve Lead"), color = colors.onPrimary, maxLines = 1)
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                 } else {
                     Text(
-                        text = "تم الحفظ في سجل التحويل • ${Formatters.formatDate(lead.createdAt)}",
+                        text = tr(
+                            "تم الحفظ في سجل التحويل • ${Formatters.formatDate(lead.createdAt)}",
+                            "Saved in conversion log • ${Formatters.formatDate(lead.createdAt)}"
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textMuted,
                         modifier = Modifier.weight(1f)
@@ -715,13 +753,17 @@ private fun MarketingLeadCard(
                         onClick = {
                             ReportExporter.shareTextToWhatsApp(
                                 context = context,
-                                message = "السلام عليكم ${lead.fullName}، بخصوص استفساركم عن ${if (unitLabel.isNotBlank()) "وحدة $unitLabel" else "العقار"}",
+                                message = if (lang == "en") {
+                                    "Hello ${lead.fullName}, regarding your inquiry about ${if (unitLabel.isNotBlank()) "Unit $unitLabel" else "the property"}"
+                                } else {
+                                    "السلام عليكم ${lead.fullName}، بخصوص استفساركم عن ${if (unitLabel.isNotBlank()) "وحدة $unitLabel" else "العقار"}"
+                                },
                                 targetPhone = lead.primaryPhone
                             )
                         },
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
-                        WhatsAppIcon(contentDescription = "واتساب المهتم", tint = colors.secondary, modifier = Modifier.size(19.dp))
+                        WhatsAppIcon(contentDescription = tr("واتساب المهتم", "WhatsApp Lead"), tint = colors.secondaryAccent, modifier = Modifier.size(19.dp))
                     }
                     IconButton(
                         onClick = {
@@ -730,7 +772,7 @@ private fun MarketingLeadCard(
                         },
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
-                        Icon(Icons.Rounded.Call, contentDescription = "اتصال بالمهتم", tint = colors.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.Call, contentDescription = tr("اتصال بالمهتم", "Call Lead"), tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                     }
                     if (!lead.isApproved) {
                         IconButton(
@@ -739,7 +781,7 @@ private fun MarketingLeadCard(
                                 .minimumInteractiveComponentSize()
                                 .testTag("edit_lead_button_${lead.id}")
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "تعديل المهتم", tint = colors.primary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = tr("تعديل المهتم", "Edit Lead"), tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                         }
                         IconButton(
                             onClick = onRequestDelete,
@@ -747,7 +789,7 @@ private fun MarketingLeadCard(
                                 .minimumInteractiveComponentSize()
                                 .testTag("delete_lead_button_${lead.id}")
                         ) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف المهتم", tint = colors.error, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف المهتم", "Delete Lead"), tint = colors.error, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -769,6 +811,7 @@ fun MarketingLeadFormSheet(
     onSave: (MarketingLeadEntity, (LeadSaveResult) -> Unit) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val leasableUnits = remember(units, existing) {
         units.filter { it.statusEnum.isLeasable || it.id == existing?.unitId }
             .sortedBy { if (it.statusEnum == UnitStatus.VACANT) 0 else 1 }
@@ -811,21 +854,23 @@ fun MarketingLeadFormSheet(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     // Live duplicate warning
-    val liveDuplicateLead = remember(primaryPhone, secondaryPhone, nationalIdNumber, existingLeads, existing) {
+    val liveDuplicateLead = remember(primaryPhone, secondaryPhone, nationalIdNumber, existingLeads, existing, lang) {
         LeadAndTenantDedupHelper.findDuplicateLead(
             primaryPhone = primaryPhone,
             secondaryPhone = secondaryPhone,
             nationalIdNumber = nationalIdNumber,
             existingLeads = existingLeads,
-            excludeLeadId = existing?.id ?: 0L
+            excludeLeadId = existing?.id ?: 0L,
+            languageCode = lang
         )
     }
-    val liveDuplicateTenant = remember(primaryPhone, secondaryPhone, nationalIdNumber, existingTenants) {
+    val liveDuplicateTenant = remember(primaryPhone, secondaryPhone, nationalIdNumber, existingTenants, lang) {
         LeadAndTenantDedupHelper.findDuplicateTenant(
             primaryPhone = primaryPhone,
             secondaryPhone = secondaryPhone,
             nationalIdNumber = nationalIdNumber,
-            existingTenants = existingTenants
+            existingTenants = existingTenants,
+            languageCode = lang
         )
     }
 
@@ -852,21 +897,25 @@ fun MarketingLeadFormSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = if (existing == null) "تسجيل مهتم جديد" else "تعديل بيانات المهتم",
+            text = if (existing == null) tr("تسجيل مهتم جديد", "Register New Lead") else tr("تعديل بيانات المهتم", "Edit Lead Details"),
             style = MaterialTheme.typography.headlineMedium,
             color = colors.textPrimary
         )
 
         val unitOptionLabel: (UnitEntity?) -> String = { u ->
-            if (u == null) "غير محددة بعد (اهتمام عام)"
+            if (u == null) lLang(lang, "غير محددة بعد (اهتمام عام)", "Not specified yet (general inquiry)")
             else {
                 val prop = properties.find { it.id == u.propertyId }
-                "${prop?.name ?: "عقار"} - وحدة ${u.unitNumber} (${u.statusEnum.arabicLabel})"
+                if (lang == "en") {
+                    "${prop?.name ?: "Property"} - Unit ${u.unitNumber} (${u.statusEnum.localizedLabel(lang)})"
+                } else {
+                    "${prop?.name ?: "عقار"} - وحدة ${u.unitNumber} (${u.statusEnum.arabicLabel})"
+                }
             }
         }
 
         EmeraldDropdownSelector(
-            label = "الوحدة المطلوبة",
+            label = tr("الوحدة المطلوبة", "Requested Unit"),
             selectedText = unitOptionLabel(selectedUnit),
             options = listOf<UnitEntity?>(null) + leasableUnits,
             optionLabel = unitOptionLabel,
@@ -885,8 +934,8 @@ fun MarketingLeadFormSheet(
 
         if (selectedUnit == null && properties.isNotEmpty()) {
             EmeraldDropdownSelector(
-                label = "العقار المهتم به",
-                selectedText = selectedProperty?.name ?: "اختر العقار",
+                label = tr("العقار المهتم به", "Property of Interest"),
+                selectedText = selectedProperty?.name ?: tr("اختر العقار", "Select Property"),
                 options = properties,
                 optionLabel = { "${it.name} (${it.location})" },
                 onSelect = { selectedProperty = it },
@@ -897,8 +946,8 @@ fun MarketingLeadFormSheet(
         EmeraldTextField(
             value = fullName,
             onValueChange = { fullName = it; errorMsg = null },
-            label = "اسم المهتم الكامل",
-            placeholder = "الاسم الثلاثي أو الرباعي",
+            label = tr("اسم المهتم الكامل", "Full Lead Name"),
+            placeholder = tr("الاسم الثلاثي أو الرباعي", "Full name"),
             required = true,
             leadingIcon = Icons.Rounded.Person,
             imeAction = ImeAction.Next,
@@ -911,7 +960,7 @@ fun MarketingLeadFormSheet(
             EmeraldTextField(
                 value = primaryPhone,
                 onValueChange = { primaryPhone = it; errorMsg = null },
-                label = "الجوال الأساسي",
+                label = tr("الجوال الأساسي", "Primary Phone"),
                 placeholder = "05XXXXXXXX",
                 required = true,
                 keyboardType = KeyboardType.Phone,
@@ -925,7 +974,7 @@ fun MarketingLeadFormSheet(
             EmeraldTextField(
                 value = secondaryPhone,
                 onValueChange = { secondaryPhone = it; errorMsg = null },
-                label = "جوال إضافي",
+                label = tr("جوال إضافي", "Secondary Phone"),
                 placeholder = "05XXXXXXXX",
                 keyboardType = KeyboardType.Phone,
                 leadingIcon = Icons.Rounded.PhoneInTalk,
@@ -940,7 +989,7 @@ fun MarketingLeadFormSheet(
             EmeraldTextField(
                 value = nationalIdNumber,
                 onValueChange = { nationalIdNumber = it; errorMsg = null },
-                label = "رقم الهوية",
+                label = tr("رقم الهوية", "National ID"),
                 placeholder = "10XXXXXXXX",
                 keyboardType = KeyboardType.Number,
                 leadingIcon = Icons.Rounded.Badge,
@@ -957,17 +1006,17 @@ fun MarketingLeadFormSheet(
                     )
                 },
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, if (idDocPath.isNotBlank()) colors.successBorder else colors.primary),
+                border = BorderStroke(1.dp, if (idDocPath.isNotBlank()) colors.successBorder else colors.primaryAccent),
                 modifier = Modifier.height(52.dp)
             ) {
                 Icon(
                     imageVector = if (idDocPath.isNotBlank()) Icons.Rounded.CheckCircle else Icons.Rounded.Image,
-                    contentDescription = "صورة الهوية",
-                    tint = if (idDocPath.isNotBlank()) colors.successText else colors.primary,
+                    contentDescription = tr("صورة الهوية", "ID Photo"),
+                    tint = if (idDocPath.isNotBlank()) colors.successText else colors.primaryAccent,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text(if (idDocPath.isNotBlank()) "الهوية ✓" else "صورة الهوية", color = colors.textPrimary)
+                Text(if (idDocPath.isNotBlank()) tr("الهوية ✓", "ID ✓") else tr("صورة الهوية", "ID Photo"), color = colors.textPrimary)
             }
         }
 
@@ -997,7 +1046,7 @@ fun MarketingLeadFormSheet(
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        "تنبيه: ${liveDuplicateTenant.second}",
+                        tr("تنبيه: ${liveDuplicateTenant.second}", "Notice: ${liveDuplicateTenant.second}"),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.amberText
                     )
@@ -1006,22 +1055,22 @@ fun MarketingLeadFormSheet(
         }
 
         OptionalDatePickerField(
-            label = "تاريخ الميلاد (اختياري)",
+            label = tr("تاريخ الميلاد (اختياري)", "Date of Birth (Optional)"),
             dateMillis = birthDateMillis,
             onClick = { showBirthDatePicker = true },
             onClear = { birthDateMillis = null }
         )
 
         EmeraldDropdownSelector(
-            label = "حالة الاهتمام والمتابعة",
-            selectedText = leadStatus.arabicLabel,
+            label = tr("حالة الاهتمام والمتابعة", "Follow-up Status"),
+            selectedText = leadStatus.localizedLabel(lang),
             options = listOf(
                 LeadStatus.NEW,
                 LeadStatus.CONTACTED,
                 LeadStatus.VIEWING_SCHEDULED,
                 LeadStatus.CANCELLED
             ),
-            optionLabel = { it.arabicLabel },
+            optionLabel = { it.localizedLabel(lang) },
             onSelect = { leadStatus = it },
             leadingIcon = Icons.Rounded.Verified
         )
@@ -1030,7 +1079,7 @@ fun MarketingLeadFormSheet(
             EmeraldTextField(
                 value = proposedRentText,
                 onValueChange = { proposedRentText = it },
-                label = "الإيجار المتفق عليه ($currency)",
+                label = tr("الإيجار المتفق عليه ($currency)", "Agreed Rent ($currency)"),
                 placeholder = "3500",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Handshake,
@@ -1042,7 +1091,7 @@ fun MarketingLeadFormSheet(
             EmeraldTextField(
                 value = brokerageFeeText,
                 onValueChange = { brokerageFeeText = it },
-                label = "قيمة السعي",
+                label = tr("قيمة السعي", "Brokerage Fee"),
                 placeholder = "0",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Handshake,
@@ -1052,10 +1101,10 @@ fun MarketingLeadFormSheet(
         }
 
         EmeraldDropdownSelector(
-            label = "دورة السداد المقترحة",
-            selectedText = paymentCycle.arabicLabel,
+            label = tr("دورة السداد المقترحة", "Proposed Payment Cycle"),
+            selectedText = paymentCycle.localizedLabel(lang),
             options = PaymentCycle.entries,
-            optionLabel = { it.arabicLabel },
+            optionLabel = { it.localizedLabel(lang) },
             onSelect = { paymentCycle = it },
             leadingIcon = Icons.Rounded.EventRepeat
         )
@@ -1064,7 +1113,7 @@ fun MarketingLeadFormSheet(
             EmeraldTextField(
                 value = securityDepositText,
                 onValueChange = { securityDepositText = it },
-                label = "التأمين (اختياري)",
+                label = tr("التأمين (اختياري)", "Deposit (Optional)"),
                 placeholder = "0",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Security,
@@ -1073,7 +1122,7 @@ fun MarketingLeadFormSheet(
             EmeraldTextField(
                 value = earlyCancelFeeText,
                 onValueChange = { earlyCancelFeeText = it },
-                label = "رسوم الفسخ المبكر",
+                label = tr("رسوم الفسخ المبكر", "Early Cancel Fee"),
                 placeholder = "0",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Gavel,
@@ -1084,8 +1133,8 @@ fun MarketingLeadFormSheet(
         EmeraldTextField(
             value = notes,
             onValueChange = { notes = it },
-            label = "ملاحظات المهتم",
-            placeholder = "أوقات التفرغ للمعاينة، المتطلبات الخاصة...",
+            label = tr("ملاحظات المهتم", "Lead Notes"),
+            placeholder = tr("أوقات التفرغ للمعاينة، المتطلبات الخاصة...", "Preferred viewing times, special requests..."),
             leadingIcon = Icons.Rounded.Notes,
             imeAction = ImeAction.Done,
             focusRequester = notesFocus,
@@ -1100,7 +1149,7 @@ fun MarketingLeadFormSheet(
         Button(
             onClick = {
                 if (fullName.isBlank() || primaryPhone.isBlank()) {
-                    errorMsg = "يرجى إدخال اسم المهتم ورقم الجوال الأساسي"
+                    errorMsg = lLang(lang, "يرجى إدخال اسم المهتم ورقم الجوال الأساسي", "Please enter the lead's name and primary phone")
                     return@Button
                 }
                 if (liveDuplicateLead != null) {
@@ -1134,7 +1183,7 @@ fun MarketingLeadFormSheet(
                         is LeadSaveResult.Success -> onDismiss()
                         is LeadSaveResult.ValidationError -> errorMsg = result.message
                         is LeadSaveResult.DuplicateLead -> errorMsg = result.reason
-                        is LeadSaveResult.AlreadyApprovedLocked -> errorMsg = "هذا المهتم معتمد مسبقاً"
+                        is LeadSaveResult.AlreadyApprovedLocked -> errorMsg = lLang(lang, "هذا المهتم معتمد مسبقاً", "This lead is already approved")
                     }
                 }
             },
@@ -1147,7 +1196,7 @@ fun MarketingLeadFormSheet(
                 .testTag("save_lead_form_button")
         ) {
             Text(
-                text = if (existing == null) "حفظ في قائمة المهتمين" else "حفظ التعديلات",
+                text = if (existing == null) tr("حفظ في قائمة المهتمين", "Save to Leads List") else tr("حفظ التعديلات", "Save Changes"),
                 color = colors.onPrimary,
                 style = MaterialTheme.typography.titleMedium
             )
@@ -1157,7 +1206,7 @@ fun MarketingLeadFormSheet(
     if (showBirthDatePicker) {
         val defaultBirth = birthDateMillis ?: Calendar.getInstance().apply { add(Calendar.YEAR, -30) }.timeInMillis
         EmeraldDatePickerDialog(
-            title = "تاريخ الميلاد",
+            title = tr("تاريخ الميلاد", "Date of Birth"),
             initialDateMillis = defaultBirth,
             minYear = 1940,
             maxYear = 2030,
@@ -1194,6 +1243,7 @@ fun ApproveLeadBottomSheet(
     ) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val vacantUnits = remember(units) { units.filter { it.statusEnum == UnitStatus.VACANT } }
     val requestedUnit = remember(units, lead) { lead.unitId?.let { id -> units.find { it.id == id } } }
     val requestedUnitUnavailable = requestedUnit != null && requestedUnit.statusEnum != UnitStatus.VACANT
@@ -1233,12 +1283,13 @@ fun ApproveLeadBottomSheet(
     var duplicateTenantId by remember { mutableStateOf<Long?>(null) }
     var showDateTarget by remember { mutableStateOf<String?>(null) }
 
-    val preDetectedDupTenant = remember(lead, existingTenants) {
+    val preDetectedDupTenant = remember(lead, existingTenants, lang) {
         LeadAndTenantDedupHelper.findDuplicateTenant(
             primaryPhone = lead.primaryPhone,
             secondaryPhone = lead.secondaryPhone,
             nationalIdNumber = lead.nationalIdNumber,
-            existingTenants = existingTenants
+            existingTenants = existingTenants,
+            languageCode = lang
         )
     }
 
@@ -1248,7 +1299,7 @@ fun ApproveLeadBottomSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "اعتماد المهتم وتحويله لمستأجر",
+            text = tr("اعتماد المهتم وتحويله لمستأجر", "Approve Lead & Convert to Tenant"),
             style = MaterialTheme.typography.headlineMedium,
             color = colors.textPrimary
         )
@@ -1262,9 +1313,9 @@ fun ApproveLeadBottomSheet(
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(lead.fullName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                Text("الجوال: ${lead.primaryPhone}", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                Text(tr("الجوال: ${lead.primaryPhone}", "Phone: ${lead.primaryPhone}"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                 if (lead.nationalIdNumber.isNotBlank()) {
-                    Text("رقم الهوية: ${lead.nationalIdNumber}", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                    Text(tr("رقم الهوية: ${lead.nationalIdNumber}", "National ID: ${lead.nationalIdNumber}"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                 }
             }
         }
@@ -1283,13 +1334,13 @@ fun ApproveLeadBottomSheet(
                         Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "منع التكرار: ${preDetectedDupTenant.second}",
+                            text = tr("منع التكرار: ${preDetectedDupTenant.second}", "Duplicate Prevention: ${preDetectedDupTenant.second}"),
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.error
                         )
                     }
                     TextButton(onClick = { onOpenExistingTenant(preDetectedDupTenant.first.id) }) {
-                        Text("فتح ملف المستأجر المسجل", color = colors.primary, fontWeight = FontWeight.Bold)
+                        Text(tr("فتح ملف المستأجر المسجل", "Open Registered Tenant Profile"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1306,7 +1357,10 @@ fun ApproveLeadBottomSheet(
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "الوحدة المطلوبة (${requestedUnit?.unitNumber}) حالتها حالياً «${requestedUnit?.statusEnum?.arabicLabel}». اختر وحدة شاغرة بديلة أدناه.",
+                        text = tr(
+                            "الوحدة المطلوبة (${requestedUnit?.unitNumber}) حالتها حالياً «${requestedUnit?.statusEnum?.arabicLabel}». اختر وحدة شاغرة بديلة أدناه.",
+                            "Requested unit (${requestedUnit?.unitNumber}) is currently «${requestedUnit?.statusEnum?.localizedLabel(lang)}». Choose an available vacant unit below."
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.amberText
                     )
@@ -1322,7 +1376,10 @@ fun ApproveLeadBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "لا توجد وحدات شاغرة متاحة للتأجير حالياً. يرجى إضافة وحدة شاغرة أو إخلاء وحدة قائمة أولاً.",
+                    text = tr(
+                        "لا توجد وحدات شاغرة متاحة للتأجير حالياً. يرجى إضافة وحدة شاغرة أو إخلاء وحدة قائمة أولاً.",
+                        "No vacant units available for lease right now. Add a vacant unit or vacate an existing one first."
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.error,
                     modifier = Modifier.padding(12.dp)
@@ -1330,14 +1387,18 @@ fun ApproveLeadBottomSheet(
             }
         } else {
             val unitLabel: (UnitEntity?) -> String = { u ->
-                if (u == null) "اختر الوحدة الشاغرة"
+                if (u == null) lLang(lang, "اختر الوحدة الشاغرة", "Select Vacant Unit")
                 else {
                     val prop = properties.find { it.id == u.propertyId }
-                    "${prop?.name ?: "عقار"} - وحدة ${u.unitNumber} (${Formatters.formatAmount(u.rentAmount, currency)})"
+                    if (lang == "en") {
+                        "${prop?.name ?: "Property"} - Unit ${u.unitNumber} (${Formatters.formatAmount(u.rentAmount, currency)})"
+                    } else {
+                        "${prop?.name ?: "عقار"} - وحدة ${u.unitNumber} (${Formatters.formatAmount(u.rentAmount, currency)})"
+                    }
                 }
             }
             EmeraldDropdownSelector(
-                label = "الوحدة الشاغرة للربط والتأجير",
+                label = tr("الوحدة الشاغرة للربط والتأجير", "Vacant Unit for Lease"),
                 selectedText = unitLabel(selectedUnit),
                 options = vacantUnits,
                 optionLabel = { u -> unitLabel(u) },
@@ -1356,9 +1417,14 @@ fun ApproveLeadBottomSheet(
 
         // Contract duration quick presets
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("مدة العقد وتواريخ الإيجار", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+            Text(tr("مدة العقد وتواريخ الإيجار", "Contract Duration & Dates"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("3 أشهر" to 3, "6 أشهر" to 6, "سنة" to 12, "سنتان" to 24).forEach { (lbl, months) ->
+                listOf(
+                    tr("3 أشهر", "3 Months") to 3,
+                    tr("6 أشهر", "6 Months") to 6,
+                    tr("سنة", "1 Year") to 12,
+                    tr("سنتان", "2 Years") to 24
+                ).forEach { (lbl, months) ->
                     FilterChip(
                         selected = selectedMonths == months,
                         onClick = {
@@ -1369,23 +1435,20 @@ fun ApproveLeadBottomSheet(
                             }.timeInMillis
                         },
                         label = { Text(lbl) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.primary,
-                            selectedLabelColor = colors.onPrimary,
-                            labelColor = colors.textPrimary
-                        )
+                        colors = emeraldFilterChipColors(),
+                        border = emeraldFilterChipBorder(selectedMonths == months)
                     )
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DatePickerField(
-                    label = "بداية العقد",
+                    label = tr("بداية العقد", "Lease Start"),
                     dateMillis = leaseStartMillis,
                     onClick = { showDateTarget = "START" },
                     modifier = Modifier.weight(1f)
                 )
                 DatePickerField(
-                    label = "نهاية العقد",
+                    label = tr("نهاية العقد", "Lease End"),
                     dateMillis = leaseEndMillis,
                     onClick = { showDateTarget = "END" },
                     modifier = Modifier.weight(1f)
@@ -1397,7 +1460,7 @@ fun ApproveLeadBottomSheet(
             EmeraldTextField(
                 value = rentText,
                 onValueChange = { rentText = it; errorMsg = null },
-                label = "قيمة الإيجار ($currency)",
+                label = tr("قيمة الإيجار ($currency)", "Rent Amount ($currency)"),
                 placeholder = "3500",
                 required = true,
                 keyboardType = KeyboardType.Decimal,
@@ -1408,7 +1471,7 @@ fun ApproveLeadBottomSheet(
             EmeraldTextField(
                 value = brokerageText,
                 onValueChange = { brokerageText = it },
-                label = "السعي",
+                label = tr("السعي", "Brokerage"),
                 placeholder = "0",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Handshake,
@@ -1417,10 +1480,10 @@ fun ApproveLeadBottomSheet(
         }
 
         EmeraldDropdownSelector(
-            label = "دورة السداد",
-            selectedText = paymentCycle.arabicLabel,
+            label = tr("دورة السداد", "Payment Cycle"),
+            selectedText = paymentCycle.localizedLabel(lang),
             options = PaymentCycle.entries,
-            optionLabel = { it.arabicLabel },
+            optionLabel = { it.localizedLabel(lang) },
             onSelect = { paymentCycle = it },
             leadingIcon = Icons.Rounded.EventRepeat
         )
@@ -1429,7 +1492,7 @@ fun ApproveLeadBottomSheet(
             EmeraldTextField(
                 value = securityText,
                 onValueChange = { securityText = it },
-                label = "التأمين",
+                label = tr("التأمين", "Deposit"),
                 placeholder = "0",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Security,
@@ -1438,7 +1501,7 @@ fun ApproveLeadBottomSheet(
             EmeraldTextField(
                 value = earlyCancelText,
                 onValueChange = { earlyCancelText = it },
-                label = "رسوم الفسخ المبكر",
+                label = tr("رسوم الفسخ المبكر", "Early Cancel Fee"),
                 placeholder = "0",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Gavel,
@@ -1449,8 +1512,8 @@ fun ApproveLeadBottomSheet(
         EmeraldTextField(
             value = approvalNote,
             onValueChange = { approvalNote = it },
-            label = "ملاحظة الاعتماد والتحويل (اختياري)",
-            placeholder = "مثال: تم تسليم المفاتيح وتوثيق العقد",
+            label = tr("ملاحظة الاعتماد والتحويل (اختياري)", "Approval & Conversion Note (Optional)"),
+            placeholder = tr("مثال: تم تسليم المفاتيح وتوثيق العقد", "e.g., Keys handed over & lease documented"),
             leadingIcon = Icons.Rounded.Notes,
             imeAction = ImeAction.Done,
             singleLine = false,
@@ -1460,20 +1523,20 @@ fun ApproveLeadBottomSheet(
         // Info summary of automated actions
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = colors.primary.copy(alpha = 0.07f),
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+            color = colors.primaryAccent.copy(alpha = 0.07f),
+            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.25f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "الإجراءات التلقائية عند التأكيد:",
+                    text = tr("الإجراءات التلقائية عند التأكيد:", "Automatic Actions on Confirm:"),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = colors.primary
+                    color = colors.primaryAccent
                 )
-                Text("• ربط المهتم بالوحدة المحددة وتحويل بياناته لمستأجر جديد", style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
-                Text("• تحديث حالة الوحدة تلقائياً إلى «مؤجرة»", style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
-                Text("• حفظ بيانات المهتم وسجل التحويل وعدم تكرار السجلات", style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
+                Text(tr("• ربط المهتم بالوحدة المحددة وتحويل بياناته لمستأجر جديد", "• Link lead to selected unit and create tenant record"), style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
+                Text(tr("• تحديث حالة الوحدة تلقائياً إلى «مؤجرة»", "• Automatically update unit status to «Occupied»"), style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
+                Text(tr("• حفظ بيانات المهتم وسجل التحويل وعدم تكرار السجلات", "• Preserve conversion audit log without duplicate records"), style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
             }
         }
 
@@ -1488,7 +1551,7 @@ fun ApproveLeadBottomSheet(
                     Text(errorMsg!!, style = MaterialTheme.typography.labelMedium, color = colors.error)
                     duplicateTenantId?.let { tid ->
                         TextButton(onClick = { onOpenExistingTenant(tid) }) {
-                            Text("فتح ملف المستأجر الموجود", color = colors.primary, fontWeight = FontWeight.Bold)
+                            Text(tr("فتح ملف المستأجر الموجود", "Open Existing Tenant Profile"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1499,12 +1562,12 @@ fun ApproveLeadBottomSheet(
             onClick = {
                 val chosenUnit = selectedUnit
                 if (chosenUnit == null) {
-                    errorMsg = "يرجى اختيار وحدة شاغرة للربط"
+                    errorMsg = lLang(lang, "يرجى اختيار وحدة شاغرة للربط", "Please select a vacant unit")
                     return@Button
                 }
                 val parsedRent = rentText.toDoubleOrNull() ?: chosenUnit.rentAmount
                 if (parsedRent <= 0.0) {
-                    errorMsg = "يرجى إدخال قيمة إيجار صحيحة أكبر من صفر"
+                    errorMsg = lLang(lang, "يرجى إدخال قيمة إيجار صحيحة أكبر من صفر", "Please enter a valid rent amount greater than zero")
                     return@Button
                 }
                 onConfirmApprove(
@@ -1526,7 +1589,7 @@ fun ApproveLeadBottomSheet(
                             errorMsg = result.reason
                             duplicateTenantId = result.existingTenant.id
                         }
-                        is LeadApprovalResult.AlreadyApproved -> errorMsg = "تم اعتماد هذا المهتم مسبقاً"
+                        is LeadApprovalResult.AlreadyApproved -> errorMsg = lLang(lang, "تم اعتماد هذا المهتم مسبقاً", "This lead is already approved")
                         is LeadApprovalResult.UnitNotAvailable -> errorMsg = result.reason
                     }
                 }
@@ -1541,13 +1604,13 @@ fun ApproveLeadBottomSheet(
         ) {
             Icon(Icons.Rounded.HowToReg, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("تأكيد الاعتماد والتحويل لمستأجر", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
+            Text(tr("تأكيد الاعتماد والتحويل لمستأجر", "Confirm Approval & Convert"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
         }
     }
 
     showDateTarget?.let { target ->
         EmeraldDatePickerDialog(
-            title = if (target == "START") "بداية العقد" else "نهاية العقد",
+            title = if (target == "START") tr("بداية العقد", "Lease Start") else tr("نهاية العقد", "Lease End"),
             initialDateMillis = if (target == "START") leaseStartMillis else leaseEndMillis,
             onDismiss = { showDateTarget = null },
             onConfirm = { picked ->

@@ -10,17 +10,17 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface PropertyDao {
-    @Query("SELECT * FROM properties WHERE isDeleted = 0 ORDER BY createdAt DESC")
+    @Query("SELECT * FROM properties ORDER BY createdAt DESC")
     fun getAllProperties(): Flow<List<PropertyEntity>>
 
-    @Query("SELECT * FROM properties WHERE id = :propertyId AND isDeleted = 0")
-    suspend fun getPropertyById(propertyId: Long): PropertyEntity?
+    @Query("SELECT * FROM properties ORDER BY createdAt DESC")
+    suspend fun getAllPropertiesOnce(): List<PropertyEntity>
 
     @Query("SELECT * FROM properties WHERE id = :propertyId")
-    suspend fun getPropertyByIdRaw(propertyId: Long): PropertyEntity?
+    suspend fun getPropertyById(propertyId: Long): PropertyEntity?
 
-    @Query("SELECT * FROM properties")
-    suspend fun getAllPropertiesRaw(): List<PropertyEntity>
+    @Query("SELECT * FROM properties WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): PropertyEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProperty(property: PropertyEntity): Long
@@ -37,23 +37,23 @@ interface PropertyDao {
 
 @Dao
 interface UnitDao {
-    @Query("SELECT * FROM units WHERE isDeleted = 0 ORDER BY unitNumber ASC")
+    @Query("SELECT * FROM units ORDER BY unitNumber ASC")
     fun getAllUnits(): Flow<List<UnitEntity>>
 
-    @Query("SELECT * FROM units WHERE propertyId = :propertyId AND isDeleted = 0 ORDER BY unitNumber ASC")
-    suspend fun getUnitsForPropertyOnce(propertyId: Long): List<UnitEntity>
+    @Query("SELECT * FROM units ORDER BY unitNumber ASC")
+    suspend fun getAllUnitsOnce(): List<UnitEntity>
 
     @Query("SELECT * FROM units WHERE propertyId = :propertyId ORDER BY unitNumber ASC")
-    suspend fun getUnitsForPropertyRaw(propertyId: Long): List<UnitEntity>
-
-    @Query("SELECT * FROM units WHERE id = :unitId AND isDeleted = 0")
-    suspend fun getUnitById(unitId: Long): UnitEntity?
+    suspend fun getUnitsForPropertyOnce(propertyId: Long): List<UnitEntity>
 
     @Query("SELECT * FROM units WHERE id = :unitId")
-    suspend fun getUnitByIdRaw(unitId: Long): UnitEntity?
+    suspend fun getUnitById(unitId: Long): UnitEntity?
 
-    @Query("SELECT * FROM units")
-    suspend fun getAllUnitsRaw(): List<UnitEntity>
+    @Query("SELECT * FROM units WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): UnitEntity?
+
+    @Query("UPDATE units SET propertyId = :targetPropertyId WHERE propertyId = :oldPropertyId")
+    suspend fun reassignProperty(oldPropertyId: Long, targetPropertyId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertUnit(unit: UnitEntity): Long
@@ -76,20 +76,23 @@ interface UnitDao {
 
 @Dao
 interface TenantDao {
-    @Query("SELECT * FROM tenants WHERE isDeleted = 0 ORDER BY createdAt DESC")
+    @Query("SELECT * FROM tenants ORDER BY createdAt DESC")
     fun getAllTenants(): Flow<List<TenantEntity>>
 
-    @Query("SELECT * FROM tenants WHERE isDeleted = 0")
+    @Query("SELECT * FROM tenants")
     suspend fun getAllTenantsOnce(): List<TenantEntity>
 
-    @Query("SELECT * FROM tenants")
-    suspend fun getAllTenantsRaw(): List<TenantEntity>
-
-    @Query("SELECT * FROM tenants WHERE id = :tenantId AND isDeleted = 0")
+    @Query("SELECT * FROM tenants WHERE id = :tenantId")
     suspend fun getTenantById(tenantId: Long): TenantEntity?
 
-    @Query("SELECT * FROM tenants WHERE id = :tenantId")
-    suspend fun getTenantByIdRaw(tenantId: Long): TenantEntity?
+    @Query("SELECT * FROM tenants WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): TenantEntity?
+
+    @Query("UPDATE tenants SET propertyId = :targetPropertyId WHERE propertyId = :oldPropertyId")
+    suspend fun reassignProperty(oldPropertyId: Long, targetPropertyId: Long)
+
+    @Query("UPDATE tenants SET unitId = :targetUnitId WHERE unitId = :oldUnitId")
+    suspend fun reassignUnit(oldUnitId: Long, targetUnitId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTenant(tenant: TenantEntity): Long
@@ -106,7 +109,7 @@ interface TenantDao {
 
 @Dao
 interface CustomScheduleDao {
-    @Query("SELECT * FROM custom_schedules WHERE tenantId IN (SELECT id FROM tenants WHERE isDeleted = 0) ORDER BY dueDateMillis ASC")
+    @Query("SELECT * FROM custom_schedules ORDER BY dueDateMillis ASC")
     fun getAllSchedules(): Flow<List<CustomScheduleItemEntity>>
 
     @Query("SELECT * FROM custom_schedules WHERE tenantId = :tenantId ORDER BY dueDateMillis ASC")
@@ -124,44 +127,29 @@ interface CustomScheduleDao {
 
 @Dao
 interface PaymentDao {
-    @Query("SELECT * FROM payments WHERE isDeleted = 0 ORDER BY dueDateMillis DESC, createdAt DESC")
+    @Query("SELECT * FROM payments ORDER BY dueDateMillis DESC, createdAt DESC")
     fun getAllPayments(): Flow<List<PaymentEntity>>
 
-    @Query("SELECT * FROM payments WHERE isDeleted = 0")
+    @Query("SELECT * FROM payments ORDER BY dueDateMillis DESC, createdAt DESC")
     suspend fun getAllPaymentsOnce(): List<PaymentEntity>
 
-    @Query("SELECT * FROM payments")
-    suspend fun getAllPaymentsRaw(): List<PaymentEntity>
+    @Query("SELECT * FROM payments WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): PaymentEntity?
 
-    @Query("SELECT * FROM payments WHERE id = :paymentId AND isDeleted = 0")
-    suspend fun getPaymentById(paymentId: Long): PaymentEntity?
+    @Query("UPDATE payments SET tenantId = :targetTenantId WHERE tenantId = :oldTenantId")
+    suspend fun reassignTenant(oldTenantId: Long, targetTenantId: Long)
 
-    @Query("SELECT * FROM payments WHERE id = :paymentId")
-    suspend fun getPaymentByIdRaw(paymentId: Long): PaymentEntity?
+    @Query("UPDATE payments SET unitId = :targetUnitId WHERE unitId = :oldUnitId")
+    suspend fun reassignUnit(oldUnitId: Long, targetUnitId: Long)
 
-    @Query("SELECT * FROM payments WHERE tenantId = :tenantId AND isDeleted = 0 ORDER BY dueDateMillis ASC, installmentNumber ASC")
-    suspend fun getPaymentsForTenantOnce(tenantId: Long): List<PaymentEntity>
-
-    @Query("SELECT * FROM payments WHERE tenantId = :tenantId ORDER BY dueDateMillis ASC, installmentNumber ASC")
-    suspend fun getPaymentsForTenantRaw(tenantId: Long): List<PaymentEntity>
-
-    @Query("SELECT * FROM payments WHERE scheduleUid = :scheduleUid AND isDeleted = 0 LIMIT 1")
-    suspend fun getPaymentByScheduleUid(scheduleUid: String): PaymentEntity?
-
-    @Query("SELECT * FROM payments WHERE scheduleUid = :scheduleUid LIMIT 1")
-    suspend fun getPaymentByScheduleUidRaw(scheduleUid: String): PaymentEntity?
+    @Query("UPDATE payments SET propertyId = :targetPropertyId WHERE propertyId = :oldPropertyId")
+    suspend fun reassignProperty(oldPropertyId: Long, targetPropertyId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPayment(payment: PaymentEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertPaymentIgnore(payment: PaymentEntity): Long
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPayments(payments: List<PaymentEntity>)
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertPaymentsIgnore(payments: List<PaymentEntity>)
 
     @Update
     suspend fun updatePayment(payment: PaymentEntity)
@@ -169,83 +157,29 @@ interface PaymentDao {
     @Delete
     suspend fun deletePayment(payment: PaymentEntity)
 
-    @Query("DELETE FROM payments WHERE tenantId = :tenantId AND paidAmount <= 0.0 AND status NOT IN ('PAID', 'PARTIALLY_PAID', 'CANCELLED')")
+    @Query("DELETE FROM payments WHERE tenantId = :tenantId AND status != 'PAID'")
     suspend fun deleteUnpaidForTenant(tenantId: Long)
-
-    @Query("DELETE FROM payments WHERE tenantId = :tenantId AND dueDateMillis >= :fromMillis AND paidAmount <= 0.0 AND isManuallyEdited = 0 AND category = 'RENT' AND status NOT IN ('PAID', 'PARTIALLY_PAID', 'CANCELLED')")
-    suspend fun deleteFutureUncollectedScheduledForTenant(tenantId: Long, fromMillis: Long)
 
     @Query("DELETE FROM payments")
     suspend fun deleteAll()
 }
 
 @Dao
-interface PaymentCollectionDao {
-    @Query("SELECT * FROM payment_collections WHERE isDeleted = 0 ORDER BY collectedAtMillis DESC, createdAt DESC")
-    fun getAllCollections(): Flow<List<PaymentCollectionEntity>>
-
-    @Query("SELECT * FROM payment_collections WHERE paymentId = :paymentId AND isDeleted = 0 ORDER BY collectedAtMillis DESC")
-    suspend fun getCollectionsForPaymentOnce(paymentId: Long): List<PaymentCollectionEntity>
-
-    @Query("SELECT * FROM payment_collections WHERE paymentId = :paymentId ORDER BY collectedAtMillis DESC")
-    suspend fun getCollectionsForPaymentRaw(paymentId: Long): List<PaymentCollectionEntity>
-
-    @Query("SELECT * FROM payment_collections WHERE tenantId = :tenantId AND isDeleted = 0 ORDER BY collectedAtMillis DESC")
-    suspend fun getCollectionsForTenantOnce(tenantId: Long): List<PaymentCollectionEntity>
-
-    @Query("SELECT * FROM payment_collections WHERE tenantId = :tenantId ORDER BY collectedAtMillis DESC")
-    suspend fun getCollectionsForTenantRaw(tenantId: Long): List<PaymentCollectionEntity>
-
-    @Query("SELECT * FROM payment_collections WHERE id = :id")
-    suspend fun getCollectionByIdRaw(id: Long): PaymentCollectionEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertCollection(collection: PaymentCollectionEntity): Long
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertCollections(collections: List<PaymentCollectionEntity>)
-
-    @Update
-    suspend fun updateCollection(collection: PaymentCollectionEntity)
-
-    @Query("DELETE FROM payment_collections WHERE paymentId = :paymentId")
-    suspend fun deleteForPayment(paymentId: Long)
-
-    @Query("DELETE FROM payment_collections WHERE id = :collectionId")
-    suspend fun deleteById(collectionId: Long)
-
-    @Query("DELETE FROM payment_collections")
-    suspend fun deleteAll()
-}
-
-@Dao
-interface ContractAuditLogDao {
-    @Query("SELECT * FROM contract_audit_logs WHERE tenantId IN (SELECT id FROM tenants WHERE isDeleted = 0) ORDER BY createdAt DESC")
-    fun getAllLogs(): Flow<List<ContractAuditLogEntity>>
-
-    @Query("SELECT * FROM contract_audit_logs WHERE tenantId = :tenantId ORDER BY createdAt DESC")
-    suspend fun getLogsForTenantOnce(tenantId: Long): List<ContractAuditLogEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertLog(log: ContractAuditLogEntity): Long
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertLogs(logs: List<ContractAuditLogEntity>)
-
-    @Query("DELETE FROM contract_audit_logs")
-    suspend fun deleteAll()
-}
-
-@Dao
 interface ExpenseDao {
-    @Query("SELECT * FROM expenses WHERE isDeleted = 0 ORDER BY dateMillis DESC, createdAt DESC")
+    @Query("SELECT * FROM expenses ORDER BY dateMillis DESC, createdAt DESC")
     fun getAllExpenses(): Flow<List<ExpenseEntity>>
 
-    @Query("SELECT * FROM expenses WHERE isDeleted = 0")
+    @Query("SELECT * FROM expenses ORDER BY dateMillis DESC, createdAt DESC")
     suspend fun getAllExpensesOnce(): List<ExpenseEntity>
 
-    @Query("SELECT * FROM expenses WHERE id = :expenseId")
-    suspend fun getExpenseByIdRaw(expenseId: Long): ExpenseEntity?
+    @Query("SELECT * FROM expenses WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): ExpenseEntity?
+
+    @Query("UPDATE expenses SET propertyId = :targetPropertyId WHERE propertyId = :oldPropertyId")
+    suspend fun reassignProperty(oldPropertyId: Long, targetPropertyId: Long)
+
+    @Query("UPDATE expenses SET unitId = :targetUnitId WHERE unitId = :oldUnitId")
+    suspend fun reassignUnit(oldUnitId: Long, targetUnitId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExpense(expense: ExpenseEntity): Long
@@ -265,11 +199,8 @@ interface ExpenseDao {
 
 @Dao
 interface MarketingOfferDao {
-    @Query("SELECT * FROM marketing_offers WHERE isDeleted = 0 ORDER BY createdAt DESC")
+    @Query("SELECT * FROM marketing_offers ORDER BY createdAt DESC")
     fun getAllOffers(): Flow<List<MarketingOfferEntity>>
-
-    @Query("SELECT * FROM marketing_offers WHERE id = :offerId")
-    suspend fun getOfferByIdRaw(offerId: Long): MarketingOfferEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOffer(offer: MarketingOfferEntity): Long
@@ -289,17 +220,14 @@ interface MarketingOfferDao {
 
 @Dao
 interface MarketingLeadDao {
-    @Query("SELECT * FROM marketing_leads WHERE isDeleted = 0 ORDER BY CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END ASC, updatedAt DESC, createdAt DESC")
+    @Query("SELECT * FROM marketing_leads ORDER BY CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END ASC, updatedAt DESC, createdAt DESC")
     fun getAllLeads(): Flow<List<MarketingLeadEntity>>
 
-    @Query("SELECT * FROM marketing_leads WHERE isDeleted = 0")
+    @Query("SELECT * FROM marketing_leads")
     suspend fun getAllLeadsOnce(): List<MarketingLeadEntity>
 
-    @Query("SELECT * FROM marketing_leads WHERE id = :leadId AND isDeleted = 0")
-    suspend fun getLeadById(leadId: Long): MarketingLeadEntity?
-
     @Query("SELECT * FROM marketing_leads WHERE id = :leadId")
-    suspend fun getLeadByIdRaw(leadId: Long): MarketingLeadEntity?
+    suspend fun getLeadById(leadId: Long): MarketingLeadEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLead(lead: MarketingLeadEntity): Long
@@ -319,11 +247,14 @@ interface MarketingLeadDao {
 
 @Dao
 interface TaskEventDao {
-    @Query("SELECT * FROM task_events WHERE isDeleted = 0 ORDER BY isCompleted ASC, dueDateMillis ASC")
+    @Query("SELECT * FROM task_events ORDER BY isCompleted ASC, dueDateMillis ASC")
     fun getAllTasks(): Flow<List<TaskEventEntity>>
 
-    @Query("SELECT * FROM task_events WHERE id = :taskId")
-    suspend fun getTaskByIdRaw(taskId: Long): TaskEventEntity?
+    @Query("SELECT * FROM task_events ORDER BY isCompleted ASC, dueDateMillis ASC")
+    suspend fun getAllTasksOnce(): List<TaskEventEntity>
+
+    @Query("SELECT * FROM task_events WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): TaskEventEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTask(task: TaskEventEntity): Long
@@ -343,13 +274,10 @@ interface TaskEventDao {
 
 @Dao
 interface CommunicationTemplateDao {
-    @Query("SELECT * FROM communication_templates WHERE isDeleted = 0 ORDER BY createdAt DESC")
+    @Query("SELECT * FROM communication_templates ORDER BY createdAt DESC")
     fun getAllTemplates(): Flow<List<CommunicationTemplateEntity>>
 
-    @Query("SELECT * FROM communication_templates WHERE id = :templateId")
-    suspend fun getTemplateByIdRaw(templateId: Long): CommunicationTemplateEntity?
-
-    @Query("SELECT COUNT(*) FROM communication_templates WHERE isDeleted = 0")
+    @Query("SELECT COUNT(*) FROM communication_templates")
     suspend fun getTemplateCount(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -370,11 +298,8 @@ interface CommunicationTemplateDao {
 
 @Dao
 interface UserAccountDao {
-    @Query("SELECT * FROM user_accounts WHERE isDeleted = 0 ORDER BY isCurrent DESC, createdAt DESC")
+    @Query("SELECT * FROM user_accounts ORDER BY isCurrent DESC, createdAt DESC")
     fun getAllUsers(): Flow<List<UserAccountEntity>>
-
-    @Query("SELECT * FROM user_accounts WHERE id = :userId")
-    suspend fun getUserByIdRaw(userId: Long): UserAccountEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertUser(user: UserAccountEntity): Long
@@ -391,7 +316,7 @@ interface UserAccountDao {
     @Query("UPDATE user_accounts SET isCurrent = 0")
     suspend fun clearCurrentFlags()
 
-    @Query("UPDATE user_accounts SET isCurrent = 1 WHERE id = :userId AND isDeleted = 0")
+    @Query("UPDATE user_accounts SET isCurrent = 1 WHERE id = :userId")
     suspend fun setCurrentUser(userId: Long)
 
     @Query("DELETE FROM user_accounts")
@@ -435,31 +360,239 @@ interface NotificationLogDao {
 }
 
 @Dao
-interface ActivityLogDao {
-    @Query("SELECT * FROM activity_logs ORDER BY createdAt DESC, id DESC LIMIT 120")
-    fun getAllActivityLogs(): Flow<List<ActivityLogEntity>>
+interface LeaseGroupDao {
+    @Query("SELECT * FROM lease_groups ORDER BY createdAt DESC")
+    fun getAllLeaseGroups(): Flow<List<LeaseGroupEntity>>
 
-    @Query("SELECT * FROM activity_logs ORDER BY createdAt DESC, id DESC")
-    suspend fun getAllActivityLogsOnce(): List<ActivityLogEntity>
+    @Query("SELECT * FROM lease_groups")
+    suspend fun getAllLeaseGroupsOnce(): List<LeaseGroupEntity>
 
-    @Query("SELECT * FROM activity_logs ORDER BY createdAt DESC, id DESC LIMIT :limit")
-    suspend fun getRecentActivityLogsOnce(limit: Int = 50): List<ActivityLogEntity>
+    @Query("SELECT * FROM lease_groups WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): LeaseGroupEntity?
 
-    @Query("SELECT * FROM activity_logs WHERE id = :id")
-    suspend fun getById(id: Long): ActivityLogEntity?
-
-    @Query("SELECT * FROM activity_logs WHERE id > :afterLogId AND isUndone = 0 AND operationType != 'UNDO_ACTION' AND entityType = :entityType AND entityId = :entityId")
-    suspend fun getNewerActiveLogsForEntity(afterLogId: Long, entityType: String, entityId: Long): List<ActivityLogEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(log: ActivityLogEntity): Long
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAll(logs: List<ActivityLogEntity>)
+    @Query("UPDATE lease_groups SET propertyId = :targetPropertyId WHERE propertyId = :oldPropertyId")
+    suspend fun reassignProperty(oldPropertyId: Long, targetPropertyId: Long)
 
     @Update
-    suspend fun update(log: ActivityLogEntity)
+    suspend fun updateLeaseGroup(group: LeaseGroupEntity)
 
-    @Query("DELETE FROM activity_logs")
+    @Delete
+    suspend fun deleteLeaseGroup(group: LeaseGroupEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLeaseGroup(group: LeaseGroupEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLeaseGroups(groups: List<LeaseGroupEntity>)
+
+    @Query("SELECT * FROM lease_group_units")
+    fun getAllCrossRefs(): Flow<List<LeaseGroupUnitCrossRef>>
+
+    @Query("SELECT * FROM lease_group_units")
+    fun getAllLeaseGroupUnits(): Flow<List<LeaseGroupUnitCrossRef>>
+
+    @Query("SELECT * FROM lease_group_units")
+    suspend fun getAllCrossRefsOnce(): List<LeaseGroupUnitCrossRef>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCrossRef(crossRef: LeaseGroupUnitCrossRef): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCrossRefs(crossRefs: List<LeaseGroupUnitCrossRef>)
+
+    @Query("DELETE FROM lease_group_units")
+    suspend fun deleteAllCrossRefs()
+
+    @Query("DELETE FROM lease_groups")
+    suspend fun deleteAllGroups()
+
+    @Query("DELETE FROM lease_groups")
+    suspend fun deleteAllLeaseGroups()
+}
+
+@Dao
+interface PersonUnitRoleDao {
+    @Query("SELECT * FROM person_unit_roles ORDER BY isPrimaryContact DESC, createdAt ASC")
+    fun getAllRoles(): Flow<List<PersonUnitRoleEntity>>
+
+    @Query("SELECT * FROM person_unit_roles")
+    suspend fun getAllRolesOnce(): List<PersonUnitRoleEntity>
+
+    @Query("SELECT * FROM person_unit_roles WHERE unitId = :unitId ORDER BY isPrimaryContact DESC, createdAt ASC")
+    suspend fun getRolesForUnitOnce(unitId: Long): List<PersonUnitRoleEntity>
+
+    @Query("SELECT * FROM person_unit_roles WHERE tenantId = :tenantId")
+    suspend fun getRolesForTenantOnce(tenantId: Long): List<PersonUnitRoleEntity>
+
+    @Query("SELECT * FROM person_unit_roles WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): PersonUnitRoleEntity?
+
+    @Query("UPDATE person_unit_roles SET tenantId = :targetTenantId WHERE tenantId = :oldTenantId")
+    suspend fun reassignTenant(oldTenantId: Long, targetTenantId: Long)
+
+    @Query("UPDATE person_unit_roles SET unitId = :targetUnitId WHERE unitId = :oldUnitId")
+    suspend fun reassignUnit(oldUnitId: Long, targetUnitId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRole(role: PersonUnitRoleEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRoles(roles: List<PersonUnitRoleEntity>)
+
+    @Delete
+    suspend fun deleteRole(role: PersonUnitRoleEntity)
+
+    @Query("DELETE FROM person_unit_roles")
     suspend fun deleteAll()
 }
+
+@Dao
+interface ImportedAttachmentDao {
+    @Query("SELECT * FROM imported_attachments ORDER BY createdAt DESC")
+    fun getAllAttachments(): Flow<List<ImportedAttachmentEntity>>
+
+    @Query("SELECT * FROM imported_attachments")
+    suspend fun getAllAttachmentsOnce(): List<ImportedAttachmentEntity>
+
+    @Query("SELECT * FROM imported_attachments WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): ImportedAttachmentEntity?
+
+    @Query("SELECT * FROM imported_attachments WHERE sourceAttachmentId = :attachmentId LIMIT 1")
+    suspend fun getBySourceAttachmentId(attachmentId: String): ImportedAttachmentEntity?
+
+    @Query("SELECT * FROM imported_attachments WHERE sha256 = :sha256 AND validationStatus = 'VERIFIED' LIMIT 1")
+    suspend fun getVerifiedBySha256(sha256: String): ImportedAttachmentEntity?
+
+    @Query("UPDATE imported_attachments SET tenantId = :targetTenantId WHERE tenantId = :oldTenantId")
+    suspend fun reassignTenant(oldTenantId: Long, targetTenantId: Long)
+
+    @Query("UPDATE imported_attachments SET unitId = :targetUnitId WHERE unitId = :oldUnitId")
+    suspend fun reassignUnit(oldUnitId: Long, targetUnitId: Long)
+
+    @Query("UPDATE imported_attachments SET propertyId = :targetPropertyId WHERE propertyId = :oldPropertyId")
+    suspend fun reassignProperty(oldPropertyId: Long, targetPropertyId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAttachment(attachment: ImportedAttachmentEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAttachments(attachments: List<ImportedAttachmentEntity>)
+
+    @Update
+    suspend fun updateAttachment(attachment: ImportedAttachmentEntity)
+
+    @Delete
+    suspend fun deleteAttachment(attachment: ImportedAttachmentEntity)
+
+    @Query("DELETE FROM imported_attachments")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ImportBatchDao {
+    @Query(
+        "SELECT id, sourceSystem, accountEmail, accountName, status, totalItems, processedItems, " +
+            "importedProperties, importedUnits, importedTenants, importedLeaseGroups, importedPayments, " +
+            "importedAttachments, skippedDuplicates, needsReviewCount, failedFilesCount, " +
+            "'' AS rawSnapshotJson, checkpointJson, startedAt, completedAt " +
+            "FROM import_batches ORDER BY startedAt DESC"
+    )
+    fun getAllBatches(): Flow<List<ImportBatchEntity>>
+
+    @Query("SELECT * FROM import_batches ORDER BY startedAt DESC")
+    suspend fun getAllBatchesOnce(): List<ImportBatchEntity>
+
+    @Query("SELECT * FROM import_batches WHERE status = 'IN_PROGRESS' ORDER BY startedAt DESC LIMIT 1")
+    suspend fun getLatestInProgressBatch(): ImportBatchEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBatch(batch: ImportBatchEntity): Long
+
+    @Update
+    suspend fun updateBatch(batch: ImportBatchEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBatches(batches: List<ImportBatchEntity>)
+
+    @Query("SELECT * FROM import_item_logs WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
+    suspend fun getLogBySourceKey(sourceSystem: String, sourceKey: String): ImportItemLogEntity?
+
+    @Query("SELECT * FROM import_item_logs WHERE batchId = :batchId")
+    suspend fun getLogsForBatch(batchId: Long): List<ImportItemLogEntity>
+
+    @Query("SELECT * FROM import_item_logs ORDER BY updatedAt DESC")
+    fun getAllItemLogs(): Flow<List<ImportItemLogEntity>>
+
+    @Query("SELECT * FROM import_item_logs ORDER BY updatedAt DESC")
+    suspend fun getAllItemLogsOnce(): List<ImportItemLogEntity>
+
+    @Query("SELECT * FROM import_item_logs")
+    suspend fun getAllLogsOnce(): List<ImportItemLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertItemLog(log: ImportItemLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLogs(logs: List<ImportItemLogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertItemLogs(logs: List<ImportItemLogEntity>)
+
+    @Query("DELETE FROM import_item_logs")
+    suspend fun deleteAllLogs()
+
+    @Query("DELETE FROM import_batches")
+    suspend fun deleteAllBatches()
+}
+
+@Dao
+interface FormDraftDao {
+    @Query("SELECT * FROM form_drafts WHERE status != 'APPROVED' ORDER BY updatedAtMillis DESC")
+    fun getActiveDrafts(): Flow<List<FormDraftEntity>>
+
+    @Query("SELECT * FROM form_drafts WHERE status != 'APPROVED' ORDER BY updatedAtMillis DESC")
+    suspend fun getActiveDraftsOnce(): List<FormDraftEntity>
+
+    @Query("SELECT * FROM form_drafts WHERE formType = :formType AND status != 'APPROVED' ORDER BY updatedAtMillis DESC")
+    fun getActiveDraftsByFormType(formType: String): Flow<List<FormDraftEntity>>
+
+    @Query("SELECT * FROM form_drafts ORDER BY updatedAtMillis DESC")
+    suspend fun getAllDraftsOnce(): List<FormDraftEntity>
+
+    @Query("SELECT * FROM form_drafts WHERE id = :id LIMIT 1")
+    suspend fun getDraftByIdOnce(id: Long): FormDraftEntity?
+
+    @Query("SELECT * FROM form_drafts WHERE draftUuid = :draftUuid LIMIT 1")
+    suspend fun getDraftByUuidOnce(draftUuid: String): FormDraftEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDraft(draft: FormDraftEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDrafts(drafts: List<FormDraftEntity>)
+
+    @Update
+    suspend fun updateDraft(draft: FormDraftEntity)
+
+    @Query(
+        "UPDATE form_drafts SET status = 'APPROVED', convertedEntityId = :convertedEntityId, " +
+            "approvedAtMillis = :approvedAtMillis, updatedAtMillis = :approvedAtMillis " +
+            "WHERE id = :draftId AND status != 'APPROVED'"
+    )
+    suspend fun markDraftApprovedIfPending(
+        draftId: Long,
+        convertedEntityId: Long,
+        approvedAtMillis: Long
+    ): Int
+
+    @Query("DELETE FROM form_drafts WHERE id = :draftId")
+    suspend fun deleteDraftById(draftId: Long)
+
+    @Delete
+    suspend fun deleteDraft(draft: FormDraftEntity)
+
+    @Query("DELETE FROM form_drafts")
+    suspend fun deleteAll()
+}
+
+

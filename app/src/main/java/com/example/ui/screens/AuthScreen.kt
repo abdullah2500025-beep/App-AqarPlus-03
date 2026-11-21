@@ -64,8 +64,13 @@ import com.example.data.local.CompanySettings
 import com.example.data.local.UserAccountEntity
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.StatusPill
+import com.example.ui.components.emeraldSwitchColors
 import com.example.ui.components.safeRequestFocus
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 
 @Composable
 fun AuthScreen(
@@ -121,6 +126,7 @@ private fun WelcomeBackUnlockContent(
     onEnterApp: () -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val currentUser = userAccounts.find { it.isCurrent } ?: userAccounts.firstOrNull()
 
     Column(
@@ -140,7 +146,7 @@ private fun WelcomeBackUnlockContent(
         ) {
             Image(
                 painter = painterResource(id = R.drawable.logo_aqar_plus),
-                contentDescription = "شعار Aqar Plus",
+                contentDescription = tr("شعار Aqar Plus", "Aqar Plus Logo"),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .width(136.dp)
@@ -156,14 +162,15 @@ private fun WelcomeBackUnlockContent(
                 color = colors.textPrimary,
                 textAlign = TextAlign.Center
             )
+            val fallbackOwner = tr("المالك", "Owner")
             Text(
-                text = "مرحباً بعودتك، ${currentUser?.fullName ?: settings.ownerName.ifBlank { "المالك" }}",
+                text = tr("مرحباً بعودتك، ${currentUser?.fullName ?: settings.ownerName.ifBlank { fallbackOwner }}", "Welcome back, ${currentUser?.fullName ?: settings.ownerName.ifBlank { fallbackOwner }}"),
                 style = MaterialTheme.typography.titleMedium,
-                color = colors.primary,
+                color = colors.primaryAccent,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "تم تسجيل الخروج بنجاح. اضغط أدناه للدخول ومتابعة إدارة أملاكك.",
+                text = tr("تم تسجيل الخروج بنجاح. اضغط أدناه للدخول ومتابعة إدارة أملاكك.", "Signed out successfully. Tap below to continue managing your properties."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textMuted,
                 textAlign = TextAlign.Center
@@ -178,12 +185,12 @@ private fun WelcomeBackUnlockContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("اختيار حساب الدخول", style = MaterialTheme.typography.labelLarge, color = colors.textMuted)
+                    Text(tr("اختيار حساب الدخول", "Select Sign-In Account"), style = MaterialTheme.typography.labelLarge, color = colors.textMuted)
                     userAccounts.forEach { user ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (user.isCurrent) colors.primary.copy(alpha = 0.1f) else colors.canvasBg,
-                            border = BorderStroke(1.dp, if (user.isCurrent) colors.primary else colors.border),
+                            color = if (user.isCurrent) colors.primaryAccent.copy(alpha = 0.1f) else colors.canvasBg,
+                            border = BorderStroke(1.dp, if (user.isCurrent) colors.primaryAccent else colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
@@ -196,10 +203,10 @@ private fun WelcomeBackUnlockContent(
                             ) {
                                 Column {
                                     Text(user.fullName, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                    Text(user.roleEnum.arabicLabel, style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                    Text(user.roleEnum.localizedLabel(lang), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                                 }
                                 if (user.isCurrent) {
-                                    StatusPill("الحالي", colors.successBg, colors.successText)
+                                    StatusPill(tr("الحالي", "Current"), colors.successBg, colors.successText)
                                 }
                             }
                         }
@@ -217,7 +224,7 @@ private fun WelcomeBackUnlockContent(
                 .height(52.dp)
                 .testTag("welcome_back_login_button")
         ) {
-            Text("تسجيل الدخول للتطبيق", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
+            Text(tr("تسجيل الدخول للتطبيق", "Sign In to App"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
         }
     }
 }
@@ -228,6 +235,7 @@ private fun OnboardingSetupContent(
     onCompleteOnboarding: (String, String, Boolean, String, Boolean) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val ownerFocus = remember { FocusRequester() }
@@ -254,7 +262,7 @@ private fun OnboardingSetupContent(
                 .clip(RoundedCornerShape(24.dp))
                 .background(
                     Brush.linearGradient(
-                        colors = listOf(colors.primary, colors.primaryDeep)
+                        colors = listOf(colors.heroGradientStart, colors.heroGradientEnd)
                     )
                 )
                 .padding(24.dp)
@@ -266,7 +274,7 @@ private fun OnboardingSetupContent(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.logo_aqar_plus),
-                        contentDescription = "شعار Aqar Plus",
+                        contentDescription = tr("شعار Aqar Plus", "Aqar Plus Logo"),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .width(132.dp)
@@ -276,15 +284,15 @@ private fun OnboardingSetupContent(
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
-                    text = "مرحباً بك في Aqar Plus",
+                    text = tr("مرحباً بك في Aqar Plus", "Welcome to Aqar Plus"),
                     style = MaterialTheme.typography.headlineLarge,
-                    color = Color.White
+                    color = colors.onHero
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "نظامك المحلي المتكامل لإدارة العقارات، الوحدات، عقود المستأجرين، السندات المالية، وتصدير تقارير PDF و Excel بأمان تام على جهازك.",
+                    text = tr("نظامك المحلي المتكامل لإدارة العقارات، الوحدات، عقود المستأجرين، السندات المالية، وتصدير تقارير PDF و Excel بأمان تام على جهازك.", "Your complete local-first real estate manager for properties, units, tenant leases, financial receipts, and PDF/Excel reports."),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.88f)
+                    color = colors.onHero.copy(alpha = 0.88f)
                 )
             }
         }
@@ -300,7 +308,7 @@ private fun OnboardingSetupContent(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = "إعداد ملف المالك / المكتب",
+                    text = tr("إعداد ملف المالك / المكتب", "Owner / Office Profile Setup"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = colors.textPrimary
                 )
@@ -308,8 +316,8 @@ private fun OnboardingSetupContent(
                 EmeraldTextField(
                     value = ownerName,
                     onValueChange = { ownerName = it },
-                    label = "اسم المالك أو المشرف",
-                    placeholder = "مثال: محمد العبدالله",
+                    label = tr("اسم المالك أو المشرف", "Owner / Supervisor Name"),
+                    placeholder = tr("مثال: محمد العبدالله", "e.g., Mohammed Al-Abdullah"),
                     leadingIcon = Icons.Rounded.Person,
                     imeAction = ImeAction.Next,
                     focusRequester = ownerFocus,
@@ -320,7 +328,7 @@ private fun OnboardingSetupContent(
                 EmeraldTextField(
                     value = officeName,
                     onValueChange = { officeName = it },
-                    label = "اسم المكتب أو المؤسسة العقارية",
+                    label = tr("اسم المكتب أو المؤسسة العقارية", "Real Estate Office Name"),
                     placeholder = "Aqar Plus | عقار بلس",
                     leadingIcon = Icons.Rounded.Business,
                     imeAction = if (enablePin) ImeAction.Next else ImeAction.Done,
@@ -359,25 +367,25 @@ private fun OnboardingSetupContent(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(colors.primary.copy(alpha = 0.1f)),
+                                .background(colors.primaryAccent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Shield,
                                 contentDescription = null,
-                                tint = colors.primary,
+                                tint = colors.primaryAccent,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "حماية برمز دخول محلي (PIN)",
+                                text = tr("حماية برمز دخول محلي (PIN)", "Local PIN Lock Protection"),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "لحماية بيانات العقارات والمستأجرين",
+                                text = tr("لحماية بيانات العقارات والمستأجرين", "Protect property and tenant records"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textMuted
                             )
@@ -389,10 +397,7 @@ private fun OnboardingSetupContent(
                             enablePin = it
                             pinError = null
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = colors.primary
-                        ),
+                        colors = emeraldSwitchColors(),
                         modifier = Modifier.testTag("onboarding_pin_switch")
                     )
                 }
@@ -407,7 +412,7 @@ private fun OnboardingSetupContent(
                                     pinError = null
                                 }
                             },
-                            label = "رمز الدخول (4 أرقام)",
+                            label = tr("رمز الدخول (4 أرقام)", "Passcode (4 digits)"),
                             placeholder = "••••",
                             required = true,
                             leadingIcon = Icons.Rounded.Lock,
@@ -432,10 +437,10 @@ private fun OnboardingSetupContent(
         Button(
             onClick = {
                 if (enablePin && pinCode.length != 4) {
-                    pinError = "يرجى إدخال رمز مكون من 4 أرقام"
+                    pinError = lLang(lang, "يرجى إدخال رمز مكون من 4 أرقام", "Please enter a 4-digit PIN")
                 } else {
                     onCompleteOnboarding(
-                        ownerName.ifBlank { "المالك" },
+                        ownerName.ifBlank { lLang(lang, "المالك", "Owner") },
                         officeName.ifBlank { "Aqar Plus | عقار بلس" },
                         enablePin,
                         pinCode,
@@ -451,19 +456,19 @@ private fun OnboardingSetupContent(
                 .testTag("onboarding_start_button")
         ) {
             Text(
-                text = "دخول وبدء الإدارة",
+                text = tr("دخول وبدء الإدارة", "Enter & Start Managing"),
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White
+                color = colors.onPrimary
             )
         }
 
         OutlinedButton(
             onClick = {
                 if (enablePin && pinCode.length != 4) {
-                    pinError = "يرجى إدخال رمز مكون من 4 أرقام"
+                    pinError = lLang(lang, "يرجى إدخال رمز مكون من 4 أرقام", "Please enter a 4-digit PIN")
                 } else {
                     onCompleteOnboarding(
-                        ownerName.ifBlank { "المالك" },
+                        ownerName.ifBlank { lLang(lang, "المالك", "Owner") },
                         officeName.ifBlank { "Aqar Plus | عقار بلس" },
                         enablePin,
                         pinCode,
@@ -472,16 +477,16 @@ private fun OnboardingSetupContent(
                 }
             },
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, colors.primary),
+            border = BorderStroke(1.dp, colors.primaryAccent),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
                 .testTag("onboarding_demo_button")
         ) {
             Text(
-                text = "دخول مع بيانات نموذجية للمعاينة",
+                text = tr("دخول مع بيانات نموذجية للمعاينة", "Explore with Sample Demo Data"),
                 style = MaterialTheme.typography.labelLarge,
-                color = colors.primary
+                color = colors.primaryAccent
             )
         }
     }
@@ -524,7 +529,7 @@ private fun PinUnlockContent(
         ) {
             Image(
                 painter = painterResource(id = R.drawable.logo_aqar_plus),
-                contentDescription = "شعار Aqar Plus",
+                contentDescription = tr("شعار Aqar Plus", "Aqar Plus Logo"),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .width(116.dp)
@@ -542,7 +547,7 @@ private fun PinUnlockContent(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "أدخل رمز الحماية المكون من 4 أرقام للمتابعة",
+                text = tr("أدخل رمز الحماية المكون من 4 أرقام للمتابعة", "Enter the 4-digit security PIN to continue"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textMuted,
                 textAlign = TextAlign.Center
@@ -559,8 +564,8 @@ private fun PinUnlockContent(
                     modifier = Modifier
                         .size(18.dp)
                         .clip(CircleShape)
-                        .background(if (filled) colors.primary else Color.Transparent)
-                        .border(2.dp, if (filled) colors.primary else colors.border, CircleShape)
+                        .background(if (filled) colors.primaryAccent else Color.Transparent)
+                        .border(2.dp, if (filled) colors.primaryAccent else colors.inputBorder, CircleShape)
                 )
             }
         }
@@ -606,7 +611,7 @@ private fun PinUnlockContent(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                                        contentDescription = "مسح",
+                                        contentDescription = tr("مسح", "Delete"),
                                         tint = colors.textPrimary
                                     )
                                 }

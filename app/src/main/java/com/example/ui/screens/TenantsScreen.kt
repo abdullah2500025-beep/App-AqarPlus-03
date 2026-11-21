@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -98,20 +99,19 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
-import com.example.domain.payments.CustomIntervalSpec
-import com.example.domain.payments.MoneyMath
-import com.example.domain.payments.PaymentScheduleEngine
-import com.example.domain.payments.PlannedInstallment
-import com.example.domain.payments.RentInputMode
-import com.example.domain.payments.SaudiCalendar
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PropertyAvatar
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
+import com.example.ui.components.emeraldFilterChipBorder
+import com.example.ui.components.emeraldFilterChipColors
+import com.example.ui.components.emeraldSwitchColors
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.resolvePropertyCardColors
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -127,21 +127,31 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.safeRequestFocus
+import com.example.localization.formatUnitDisplayNumber
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
+import com.example.localization.tr
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import java.util.Calendar
 import kotlin.math.abs
 
-private enum class ContractDurationPreset(val label: String, val months: Int) {
-    THREE_MONTHS("3 أشهر", 3),
-    SIX_MONTHS("6 أشهر", 6),
-    ONE_YEAR("سنة", 12),
-    TWO_YEARS("سنتان", 24),
-    CUSTOM("مخصص", 0)
+private enum class ContractDurationPreset(val arabicLabel: String, val englishLabel: String, val months: Int) {
+    THREE_MONTHS("3 أشهر", "3 Months", 3),
+    SIX_MONTHS("6 أشهر", "6 Months", 6),
+    ONE_YEAR("سنة", "1 Year", 12),
+    TWO_YEARS("سنتان", "2 Years", 24),
+    CUSTOM("مخصص", "Custom", 0);
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
 }
 
 private fun addMonthsToLocalMillis(startMillis: Long, months: Int): Long {
-    return SaudiCalendar.addMonthsPreservingAnchor(startMillis, months)
+    return Calendar.getInstance().apply {
+        timeInMillis = startMillis
+        add(Calendar.MONTH, months)
+    }.timeInMillis
 }
 
 private fun detectDurationPreset(startMillis: Long, endMillis: Long): ContractDurationPreset {
@@ -158,11 +168,22 @@ private fun detectDurationPreset(startMillis: Long, endMillis: Long): ContractDu
 fun TenantsScreen(
     uiState: MainUiState,
     onAddTenantClick: () -> Unit,
-    onOpenTenantDetail: (TenantEntity) -> Unit
+    onOpenTenantDetail: (TenantEntity) -> Unit,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     var searchQuery by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("ALL") }
+    val listState = rememberLazyListState()
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState
+    ) {
+        searchQuery = ""
+        filterMode = "ALL"
+    }
 
     val filteredTenants = remember(uiState.tenants, searchQuery, filterMode) {
         uiState.tenants.filter { tenant ->
@@ -193,8 +214,8 @@ fun TenantsScreen(
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
+                color = colors.fieldContainer,
+                border = BorderStroke(1.dp, colors.inputBorder),
                 modifier = Modifier.weight(1f)
             ) {
                 val searchFocusManager = LocalFocusManager.current
@@ -203,7 +224,7 @@ fun TenantsScreen(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = {
-                        Text("بحث بالاسم أو رقم الجوال...", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                        Text(tr("بحث بالاسم أو رقم الجوال...", "Search by name or phone..."), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     },
                     leadingIcon = {
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted)
@@ -219,10 +240,11 @@ fun TenantsScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
-                        focusedContainerColor = colors.surface,
-                        unfocusedContainerColor = colors.surface,
+                        focusedContainerColor = colors.fieldContainer,
+                        unfocusedContainerColor = colors.fieldContainer,
                         focusedTextColor = colors.textPrimary,
-                        unfocusedTextColor = colors.textPrimary
+                        unfocusedTextColor = colors.textPrimary,
+                        cursorColor = colors.primaryAccent
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -235,9 +257,9 @@ fun TenantsScreen(
                     .height(54.dp)
                     .testTag("add_tenant_button")
             ) {
-                Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = Color.White)
+                Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onPrimary)
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("مستأجر", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                Text(tr("مستأجر", "Tenant"), color = colors.onPrimary, style = MaterialTheme.typography.labelLarge)
             }
         }
 
@@ -247,16 +269,17 @@ fun TenantsScreen(
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("ALL" to "الكل", "ACTIVE" to "عقود نشطة", "ENDED" to "عقود منتهية").forEach { (key, label) ->
+            listOf(
+                "ALL" to tr("الكل", "All"),
+                "ACTIVE" to tr("عقود نشطة", "Active Leases"),
+                "ENDED" to tr("عقود منتهية", "Ended Leases")
+            ).forEach { (key, label) ->
                 FilterChip(
                     selected = filterMode == key,
                     onClick = { filterMode = key },
                     label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.primary,
-                        selectedLabelColor = Color.White,
-                        labelColor = colors.textPrimary
-                    )
+                    colors = emeraldFilterChipColors(),
+                    border = emeraldFilterChipBorder(filterMode == key)
                 )
             }
         }
@@ -267,14 +290,18 @@ fun TenantsScreen(
             Box(modifier = Modifier.padding(16.dp)) {
                 EmptyStateCard(
                     icon = Icons.Rounded.People,
-                    title = "لا يوجد مستأجرون",
-                    subtitle = "أضف مستأجراً واربطه بوحدة عقارية مع جدولة الدفعات والرسوم والمستندات.",
-                    actionLabel = "إضافة مستأجر جديد",
+                    title = tr("لا يوجد مستأجرون", "No Tenants Found"),
+                    subtitle = tr(
+                        "أضف مستأجراً واربطه بوحدة عقارية مع جدولة الدفعات والرسوم والمستندات.",
+                        "Add a tenant and link them to a unit with payment schedules, fees, and documents."
+                    ),
+                    actionLabel = tr("إضافة مستأجر جديد", "Add New Tenant"),
                     onActionClick = onAddTenantClick
                 )
             }
         } else {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -304,6 +331,7 @@ private fun TenantCard(
     onClick: () -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val cardColors = resolvePropertyCardColors(
         colorEnum = property?.cardColorEnum ?: PropertyCardColor.DEFAULT,
@@ -367,8 +395,11 @@ private fun TenantCard(
                             }
                             Text(
                                 text = buildString {
-                                    append(property?.name ?: "بدون عقار")
-                                    if (unit != null) append(" • وحدة ${unit.unitNumber}")
+                                    append(property?.name ?: lLang(lang, "بدون عقار", "No Property"))
+                                    if (unit != null) {
+                                        val unitNum = formatUnitDisplayNumber(unit.unitNumber, lang)
+                                        append(if (lang == "en") " • Unit $unitNum" else " • وحدة $unitNum")
+                                    }
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textMuted,
@@ -379,7 +410,7 @@ private fun TenantCard(
                     }
                 }
                 StatusPill(
-                    text = if (tenant.isActive) "عقد نشط" else "منتهي",
+                    text = if (tenant.isActive) tr("عقد نشط", "Active Lease") else tr("منتهي", "Ended"),
                     containerColor = if (tenant.isActive) colors.successBg else colors.amberBackground,
                     contentColor = if (tenant.isActive) colors.successText else colors.amberText,
                     borderColor = if (tenant.isActive) colors.successBorder else colors.amberBorder
@@ -393,7 +424,7 @@ private fun TenantCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${Formatters.formatAmount(tenant.rentAmount, currency)} / ${tenant.cycleEnum.arabicLabel}",
+                    text = "${Formatters.formatAmount(tenant.rentAmount, currency)} / ${tenant.cycleEnum.localizedLabel(lang)}",
                     style = MaterialTheme.typography.titleMedium,
                     color = cardColors.accent
                 )
@@ -416,26 +447,26 @@ private fun TenantCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                     if (tenant.ejarContractNumber.isNotBlank()) {
                         StatusPill(
-                            text = "إيجار: ${tenant.ejarContractNumber}",
-                            containerColor = colors.primary.copy(alpha = 0.1f),
-                            contentColor = colors.primary
+                            text = if (lang == "en") "Ejar: ${tenant.ejarContractNumber}" else "إيجار: ${tenant.ejarContractNumber}",
+                            containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                            contentColor = colors.primaryAccent
                         )
                     } else if (tenant.idDocumentPath.isNotBlank() || tenant.contractDocumentPath.isNotBlank()) {
                         StatusPill(
-                            text = "مستندات مرفقة",
-                            containerColor = colors.primary.copy(alpha = 0.1f),
-                            contentColor = colors.primary
+                            text = tr("مستندات مرفقة", "Docs Attached"),
+                            containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                            contentColor = colors.primaryAccent
                         )
                     }
                     if (tenant.hasAc) {
                         StatusPill(
-                            text = "مكيفة",
+                            text = tr("مكيفة", "AC Included"),
                             containerColor = colors.successBg,
                             contentColor = colors.successText
                         )
                     } else if (tenant.brokerageFee > 0 || tenant.earlyCancellationFee > 0) {
                         StatusPill(
-                            text = "رسوم وشرط جزائي",
+                            text = tr("رسوم وشرط جزائي", "Fees & Penalty"),
                             containerColor = colors.amberBackground,
                             contentColor = colors.amberText
                         )
@@ -447,13 +478,13 @@ private fun TenantCard(
                         onClick = {
                             ReportExporter.shareTextToWhatsApp(
                                 context = context,
-                                message = "السلام عليكم ${tenant.fullName}، ",
+                                message = if (lang == "en") "Hello ${tenant.fullName}, " else "السلام عليكم ${tenant.fullName}، ",
                                 targetPhone = tenant.primaryPhone
                             )
                         },
                         modifier = Modifier.size(36.dp)
                     ) {
-                        WhatsAppIcon(contentDescription = "واتساب", tint = colors.secondary, modifier = Modifier.size(19.dp))
+                        WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(19.dp))
                     }
                     IconButton(
                         onClick = {
@@ -462,7 +493,7 @@ private fun TenantCard(
                         },
                         modifier = Modifier.size(36.dp)
                     ) {
-                        Icon(Icons.Rounded.Call, contentDescription = "اتصال", tint = colors.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -481,10 +512,10 @@ fun TenantFormSheet(
     units: List<UnitEntity>,
     onCopyDocumentUri: (Uri, String, (String, String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (TenantEntity, List<CustomScheduleDraft>, Boolean) -> Unit,
-    onSaveWithScheduleOverride: ((TenantEntity, List<CustomScheduleDraft>, Boolean, List<PlannedInstallment>?, RentInputMode?) -> Unit)? = null
+    onSave: (TenantEntity, List<CustomScheduleDraft>, Boolean) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val availableUnits = remember(units, existing) {
         units.filter { it.statusEnum == UnitStatus.VACANT || it.id == existing?.unitId }
     }
@@ -502,7 +533,6 @@ fun TenantFormSheet(
 
     var leaseStartMillis by remember { mutableStateOf(defaultStart) }
     var leaseEndMillis by remember { mutableStateOf(defaultEnd) }
-    var firstDueDateMillis by remember { mutableStateOf(existing?.firstDueDateMillis ?: defaultStart) }
     var durationPreset by remember {
         mutableStateOf(
             if (existing == null) ContractDurationPreset.ONE_YEAR
@@ -516,24 +546,9 @@ fun TenantFormSheet(
     var includesWater by remember { mutableStateOf(existing?.includesWater ?: false) }
     var waterMeterNumber by remember { mutableStateOf(existing?.waterMeterNumber ?: "") }
 
-    var rentInputMode by remember {
-        mutableStateOf(
-            if ((existing?.totalContractRent ?: 0.0) > 0.0 && existing?.cycleEnum != PaymentCycle.CUSTOM) {
-                RentInputMode.TOTAL_CONTRACT
-            } else {
-                RentInputMode.PER_INSTALLMENT
-            }
-        )
-    }
     var rentAmountText by remember {
         mutableStateOf(
-            when {
-                existing != null && existing.totalContractRent > 0.0 && existing.cycleEnum != PaymentCycle.CUSTOM ->
-                    existing.totalContractRent.toInt().toString()
-                (existing?.rentAmount ?: initialUnit?.rentAmount ?: 0.0) > 0.0 ->
-                    (existing?.rentAmount ?: initialUnit?.rentAmount)?.toInt()?.toString() ?: ""
-                else -> ""
-            }
+            (existing?.rentAmount ?: initialUnit?.rentAmount)?.takeIf { it > 0 }?.toInt()?.toString() ?: ""
         )
     }
     var paymentCycle by remember { mutableStateOf(existing?.cycleEnum ?: PaymentCycle.MONTHLY) }
@@ -547,6 +562,7 @@ fun TenantFormSheet(
     var contractDocMime by remember { mutableStateOf(existing?.contractDocumentMime ?: "") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
 
+    val defaultFirstInstallmentLabel = tr("الدفعة الأولى", "Installment 1")
     val customDrafts = remember {
         mutableStateListOf<CustomScheduleDraft>().apply {
             if (existingCustomItems.isNotEmpty()) {
@@ -554,18 +570,10 @@ fun TenantFormSheet(
                     CustomScheduleDraft(it.id, it.dueDateMillis, it.amount, it.label)
                 })
             } else {
-                add(CustomScheduleDraft(dueDateMillis = defaultStart, amount = 0.0, label = "الدفعة الأولى"))
+                add(CustomScheduleDraft(dueDateMillis = System.currentTimeMillis(), amount = 0.0, label = defaultFirstInstallmentLabel))
             }
         }
     }
-    var customIntervalCountText by remember { mutableStateOf((existing?.installmentsCount?.takeIf { it > 0 } ?: 4).toString()) }
-    var customIntervalValueText by remember { mutableStateOf("1") }
-    var customIntervalIsDays by remember { mutableStateOf(false) }
-
-    val overrideDrafts = remember { mutableStateListOf<PlannedInstallment>() }
-    var hasManualPlanOverride by remember { mutableStateOf(false) }
-    var editingOverrideIndex by remember { mutableStateOf<Int?>(null) }
-    var editingOverrideAmountText by remember { mutableStateOf("") }
 
     var datePickerTarget by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -611,7 +619,7 @@ fun TenantFormSheet(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
             Text(
-                text = if (existing == null) "تسجيل مستأجر وعقد جديد" else "تعديل بيانات المستأجر",
+                text = if (existing == null) tr("تسجيل مستأجر وعقد جديد", "Register New Tenant & Lease") else tr("تعديل بيانات المستأجر", "Edit Tenant Details"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary
             )
@@ -619,8 +627,8 @@ fun TenantFormSheet(
             EmeraldTextField(
                 value = fullName,
                 onValueChange = { fullName = it; errorMsg = null },
-                label = "اسم المستأجر",
-                placeholder = "الاسم الثلاثي أو الرباعي",
+                label = tr("اسم المستأجر", "Tenant Name"),
+                placeholder = tr("الاسم الثلاثي أو الرباعي", "Full Name"),
                 required = true,
                 leadingIcon = Icons.Rounded.Person,
                 imeAction = ImeAction.Next,
@@ -633,7 +641,7 @@ fun TenantFormSheet(
                 EmeraldTextField(
                     value = primaryPhone,
                     onValueChange = { primaryPhone = it; errorMsg = null },
-                    label = "الجوال الأساسي",
+                    label = tr("الجوال الأساسي", "Primary Phone"),
                     placeholder = "05XXXXXXXX",
                     required = true,
                     keyboardType = KeyboardType.Phone,
@@ -647,7 +655,7 @@ fun TenantFormSheet(
                 EmeraldTextField(
                     value = secondaryPhone,
                     onValueChange = { secondaryPhone = it },
-                    label = "هاتف إضافي / طوارئ",
+                    label = tr("هاتف إضافي / طوارئ", "Secondary / Emergency Phone"),
                     placeholder = "05XXXXXXXX",
                     keyboardType = KeyboardType.Phone,
                     leadingIcon = Icons.Rounded.PhoneInTalk,
@@ -662,7 +670,7 @@ fun TenantFormSheet(
             EmeraldTextField(
                 value = nationalIdNumber,
                 onValueChange = { nationalIdNumber = it },
-                label = "رقم الهوية الوطنية / الإقامة",
+                label = tr("رقم الهوية الوطنية / الإقامة", "National ID / Iqama Number"),
                 placeholder = "10XXXXXXXX",
                 keyboardType = KeyboardType.Number,
                 leadingIcon = Icons.Rounded.Badge,
@@ -672,21 +680,23 @@ fun TenantFormSheet(
             )
 
             OptionalDatePickerField(
-                label = "تاريخ الميلاد (اختياري)",
+                label = tr("تاريخ الميلاد (اختياري)", "Date of Birth (Optional)"),
                 dateMillis = birthDateMillis,
                 onClick = { datePickerTarget = "BIRTH" },
                 onClear = { birthDateMillis = null }
             )
 
             val unitLabel: (UnitEntity?) -> String = { unit ->
-                if (unit == null) "بدون وحدة محددة"
+                if (unit == null) lLang(lang, "بدون وحدة محددة", "No specific unit")
                 else {
                     val prop = properties.find { it.id == unit.propertyId }
-                    "${prop?.name ?: "عقار"} - وحدة ${unit.unitNumber}"
+                    val unitNum = formatUnitDisplayNumber(unit.unitNumber, lang)
+                    if (lang == "en") "${prop?.name ?: "Property"} - Unit $unitNum"
+                    else "${prop?.name ?: "عقار"} - وحدة $unitNum"
                 }
             }
             EmeraldDropdownSelector(
-                label = "الوحدة العقارية المرتبطة",
+                label = tr("الوحدة العقارية المرتبطة", "Linked Unit"),
                 selectedText = unitLabel(selectedUnit),
                 options = listOf<UnitEntity?>(null) + availableUnits,
                 optionLabel = unitLabel,
@@ -702,8 +712,8 @@ fun TenantFormSheet(
             EmeraldTextField(
                 value = ejarContractNumber,
                 onValueChange = { ejarContractNumber = it },
-                label = "رقم عقد منصة إيجار (اختياري)",
-                placeholder = "مثال: EJ-102938475",
+                label = tr("رقم عقد منصة إيجار (اختياري)", "Ejar Contract Number (Optional)"),
+                placeholder = tr("مثال: EJ-102938475", "e.g. EJ-102938475"),
                 leadingIcon = Icons.Rounded.VerifiedUser,
                 imeAction = ImeAction.Next,
                 focusRequester = ejarFocus,
@@ -731,11 +741,13 @@ fun TenantFormSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("مدة وتواريخ العقد", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        Text(tr("مدة وتواريخ العقد", "Lease Duration & Dates"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                         StatusPill(
-                            text = if (durationDays > 0) "$durationDays يوم" else "تاريخ غير صالح",
-                            containerColor = if (durationDays > 0) colors.primary.copy(alpha = 0.12f) else colors.errorContainer,
-                            contentColor = if (durationDays > 0) colors.primary else colors.error
+                            text = if (durationDays > 0) {
+                                if (lang == "en") "$durationDays days" else "$durationDays يوم"
+                            } else tr("تاريخ غير صالح", "Invalid date"),
+                            containerColor = if (durationDays > 0) colors.primaryAccent.copy(alpha = 0.12f) else colors.errorContainer,
+                            contentColor = if (durationDays > 0) colors.primaryAccent else colors.error
                         )
                     }
 
@@ -753,12 +765,9 @@ fun TenantFormSheet(
                                     }
                                     errorMsg = null
                                 },
-                                label = { Text(preset.label, style = MaterialTheme.typography.labelMedium) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.primary,
-                                    selectedLabelColor = colors.onPrimary,
-                                    labelColor = colors.textPrimary
-                                ),
+                                label = { Text(preset.localizedLabel(lang), style = MaterialTheme.typography.labelMedium) },
+                                colors = emeraldFilterChipColors(),
+                                border = emeraldFilterChipBorder(durationPreset == preset),
                                 modifier = Modifier.testTag("duration_preset_${preset.name}")
                             )
                         }
@@ -766,29 +775,23 @@ fun TenantFormSheet(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         DatePickerField(
-                            label = "بداية العقد",
+                            label = tr("بداية العقد", "Lease Start"),
                             dateMillis = leaseStartMillis,
                             onClick = { datePickerTarget = "START" },
                             modifier = Modifier.weight(1f)
                         )
                         DatePickerField(
-                            label = "نهاية العقد",
+                            label = tr("نهاية العقد", "Lease End"),
                             dateMillis = leaseEndMillis,
                             onClick = { datePickerTarget = "END" },
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    DatePickerField(
-                        label = "تاريخ أول استحقاق",
-                        dateMillis = firstDueDateMillis,
-                        onClick = { datePickerTarget = "FIRST_DUE" }
-                    )
-
                     AnimatedVisibility(visible = durationPreset == ContractDurationPreset.CUSTOM) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "إضافة مدة سريعة أو اختر التواريخ يدوياً:",
+                                text = tr("إضافة مدة سريعة أو اختر التواريخ يدوياً:", "Quick extend or pick dates manually:"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
                             )
@@ -796,11 +799,15 @@ fun TenantFormSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf("+ شهر" to 1, "+ 3 أشهر" to 3, "+ 6 أشهر" to 6).forEach { (chipLabel, mCount) ->
+                                listOf(
+                                    tr("+ شهر", "+1 Mo") to 1,
+                                    tr("+ 3 أشهر", "+3 Mos") to 3,
+                                    tr("+ 6 أشهر", "+6 Mos") to 6
+                                ).forEach { (chipLabel, mCount) ->
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = colors.primary.copy(alpha = 0.1f),
-                                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+                                        color = colors.primaryAccent.copy(alpha = 0.1f),
+                                        border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.25f)),
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(RoundedCornerShape(8.dp))
@@ -815,7 +822,7 @@ fun TenantFormSheet(
                                         Text(
                                             text = chipLabel,
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = colors.primary,
+                                            color = colors.primaryAccent,
                                             modifier = Modifier.padding(vertical = 8.dp),
                                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                         )
@@ -835,12 +842,12 @@ fun TenantFormSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("مميزات الوحدة والمرافق والعدادات", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                    Text(tr("مميزات الوحدة والمرافق والعدادات", "Unit Amenities & Utility Meters"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
 
                     TenantToggleFeatureRow(
                         icon = Icons.Rounded.AcUnit,
-                        title = "هل الوحدة مكيفة؟",
-                        subtitle = if (hasAc) "مجهزة بمكيفات" else "بدون تكييف",
+                        title = tr("هل الوحدة مكيفة؟", "Is the unit air-conditioned?"),
+                        subtitle = if (hasAc) tr("مجهزة بمكيفات", "Equipped with AC") else tr("بدون تكييف", "No AC"),
                         checked = hasAc,
                         onCheckedChange = { hasAc = it },
                         testTag = "tenant_has_ac_switch"
@@ -850,8 +857,8 @@ fun TenantFormSheet(
 
                     TenantToggleFeatureRow(
                         icon = Icons.Rounded.Bolt,
-                        title = "هل الإيجار شامل الكهرباء؟",
-                        subtitle = if (includesElectricity) "الكهرباء مشمولة في قيمة الإيجار" else "فاتورة الكهرباء على المستأجر",
+                        title = tr("هل الإيجار شامل الكهرباء؟", "Does rent include electricity?"),
+                        subtitle = if (includesElectricity) tr("الكهرباء مشمولة في قيمة الإيجار", "Electricity included in rent") else tr("فاتورة الكهرباء على المستأجر", "Tenant pays electricity"),
                         checked = includesElectricity,
                         onCheckedChange = { includesElectricity = it },
                         testTag = "tenant_includes_electricity_switch"
@@ -861,8 +868,8 @@ fun TenantFormSheet(
                         EmeraldTextField(
                             value = electricityMeterNumber,
                             onValueChange = { electricityMeterNumber = it },
-                            label = "رقم عداد الكهرباء",
-                            placeholder = "مثال: ELEC-40192837",
+                            label = tr("رقم عداد الكهرباء", "Electricity Meter Number"),
+                            placeholder = tr("مثال: ELEC-40192837", "e.g. ELEC-40192837"),
                             leadingIcon = Icons.Rounded.Speed,
                             imeAction = ImeAction.Next,
                             focusRequester = electricityMeterFocus,
@@ -880,8 +887,8 @@ fun TenantFormSheet(
 
                     TenantToggleFeatureRow(
                         icon = Icons.Rounded.WaterDrop,
-                        title = "هل الإيجار شامل الماء؟",
-                        subtitle = if (includesWater) "المياه مشمولة في قيمة الإيجار" else "فاتورة المياه على المستأجر",
+                        title = tr("هل الإيجار شامل الماء؟", "Does rent include water?"),
+                        subtitle = if (includesWater) tr("المياه مشمولة في قيمة الإيجار", "Water included in rent") else tr("فاتورة المياه على المستأجر", "Tenant pays water"),
                         checked = includesWater,
                         onCheckedChange = { includesWater = it },
                         testTag = "tenant_includes_water_switch"
@@ -891,8 +898,8 @@ fun TenantFormSheet(
                         EmeraldTextField(
                             value = waterMeterNumber,
                             onValueChange = { waterMeterNumber = it },
-                            label = "رقم عداد المياه",
-                            placeholder = "مثال: WAT-883201",
+                            label = tr("رقم عداد المياه", "Water Meter Number"),
+                            placeholder = tr("مثال: WAT-883201", "e.g. WAT-883201"),
                             leadingIcon = Icons.Rounded.Speed,
                             imeAction = ImeAction.Next,
                             focusRequester = waterMeterFocus,
@@ -903,55 +910,11 @@ fun TenantFormSheet(
                 }
             }
 
-            if (paymentCycle != PaymentCycle.CUSTOM) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = rentInputMode == RentInputMode.PER_INSTALLMENT,
-                        onClick = {
-                            rentInputMode = RentInputMode.PER_INSTALLMENT
-                            hasManualPlanOverride = false
-                        },
-                        label = { Text("قيمة كل دفعة", style = MaterialTheme.typography.labelMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.primary,
-                            selectedLabelColor = colors.onPrimary,
-                            labelColor = colors.textPrimary
-                        ),
-                        modifier = Modifier.weight(1f).testTag("rent_mode_per_installment")
-                    )
-                    FilterChip(
-                        selected = rentInputMode == RentInputMode.TOTAL_CONTRACT,
-                        onClick = {
-                            rentInputMode = RentInputMode.TOTAL_CONTRACT
-                            hasManualPlanOverride = false
-                        },
-                        label = { Text("إجمالي قيمة العقد", style = MaterialTheme.typography.labelMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.primary,
-                            selectedLabelColor = colors.onPrimary,
-                            labelColor = colors.textPrimary
-                        ),
-                        modifier = Modifier.weight(1f).testTag("rent_mode_total_contract")
-                    )
-                }
-            }
-
             EmeraldTextField(
                 value = rentAmountText,
-                onValueChange = {
-                    rentAmountText = it
-                    hasManualPlanOverride = false
-                    errorMsg = null
-                },
-                label = if (paymentCycle != PaymentCycle.CUSTOM && rentInputMode == RentInputMode.TOTAL_CONTRACT) {
-                    "إجمالي قيمة الإيجار للعقد"
-                } else {
-                    "قيمة الإيجار للدفعة الواحدة"
-                },
-                placeholder = if (rentInputMode == RentInputMode.TOTAL_CONTRACT) "24000" else "2000",
+                onValueChange = { rentAmountText = it; errorMsg = null },
+                label = tr("قيمة الإيجار (للدفعة / العقد)", "Rent Amount (Per Cycle / Lease)"),
+                placeholder = "3500",
                 required = true,
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Handshake,
@@ -962,210 +925,20 @@ fun TenantFormSheet(
             )
 
             EmeraldDropdownSelector(
-                label = "دورة سداد الإيجار (الجدولة المالية المرنة)",
-                selectedText = paymentCycle.arabicLabel,
+                label = tr("دورة سداد الإيجار (الجدولة المالية المرنة)", "Payment Cycle (Flexible Schedule)"),
+                selectedText = paymentCycle.localizedLabel(lang),
                 options = PaymentCycle.entries,
-                optionLabel = { it.arabicLabel },
-                onSelect = {
-                    paymentCycle = it
-                    hasManualPlanOverride = false
-                },
+                optionLabel = { it.localizedLabel(lang) },
+                onSelect = { paymentCycle = it },
                 leadingIcon = Icons.Rounded.EventRepeat,
                 testTag = "tenant_payment_cycle_dropdown"
             )
-
-            val parsedRentForPreview = rentAmountText.toDoubleOrNull() ?: 0.0
-            val autoPreviewPlan = remember(
-                leaseStartMillis,
-                leaseEndMillis,
-                firstDueDateMillis,
-                paymentCycle,
-                parsedRentForPreview,
-                rentInputMode
-            ) {
-                if (paymentCycle != PaymentCycle.CUSTOM && parsedRentForPreview > 0.0 && leaseEndMillis > leaseStartMillis) {
-                    PaymentScheduleEngine.generateInstallmentPlan(
-                        tenantId = existing?.id ?: 0L,
-                        contractVersion = existing?.contractVersion ?: 1,
-                        leaseStartMillis = leaseStartMillis,
-                        leaseEndMillis = leaseEndMillis,
-                        firstDueDateMillis = firstDueDateMillis,
-                        cycle = paymentCycle,
-                        rentAmount = if (rentInputMode == RentInputMode.PER_INSTALLMENT) parsedRentForPreview else 0.0,
-                        totalContractRent = if (rentInputMode == RentInputMode.TOTAL_CONTRACT) parsedRentForPreview else 0.0,
-                        rentInputMode = rentInputMode
-                    )
-                } else {
-                    emptyList()
-                }
-            }
-            val displayedPeriodicPlan = if (hasManualPlanOverride) overrideDrafts else autoPreviewPlan
-
-            AnimatedVisibility(visible = paymentCycle != PaymentCycle.CUSTOM && displayedPeriodicPlan.isNotEmpty()) {
-                val previewTotal = displayedPeriodicPlan.sumOf { it.amount }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.canvasBg,
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth().testTag("schedule_preview_card")
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "معاينة وتعديل جدول الدفعات (${displayedPeriodicPlan.size} دفعة)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary
-                                )
-                                Text(
-                                    "الإجمالي: ${Formatters.formatAmount(previewTotal, "ر.س")}" +
-                                        if (hasManualPlanOverride) " • معدّل يدوياً" else "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.primary
-                                )
-                            }
-                            if (hasManualPlanOverride) {
-                                TextButton(onClick = {
-                                    hasManualPlanOverride = false
-                                    overrideDrafts.clear()
-                                }) {
-                                    Text("إعادة حساب", color = colors.primary, style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        }
-
-                        displayedPeriodicPlan.forEachIndexed { idx, item ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.surface,
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            "الدفعة ${item.installmentNumber}/${displayedPeriodicPlan.size}",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = colors.textPrimary
-                                        )
-                                        Text(
-                                            Formatters.formatDate(item.dueDateMillis),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.textMuted
-                                        )
-                                    }
-                                    Text(
-                                        Formatters.formatAmount(item.amount, "ر.س"),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.primary
-                                    )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                if (!hasManualPlanOverride) {
-                                                    overrideDrafts.clear()
-                                                    overrideDrafts.addAll(autoPreviewPlan)
-                                                    hasManualPlanOverride = true
-                                                }
-                                                datePickerTarget = "OVERRIDE_$idx"
-                                            },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.CalendarMonth, contentDescription = "تعديل التاريخ", tint = colors.primary, modifier = Modifier.size(16.dp))
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                if (!hasManualPlanOverride) {
-                                                    overrideDrafts.clear()
-                                                    overrideDrafts.addAll(autoPreviewPlan)
-                                                    hasManualPlanOverride = true
-                                                }
-                                                editingOverrideIndex = idx
-                                                editingOverrideAmountText = item.amount.toString().removeSuffix(".0")
-                                            },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = "تعديل المبلغ", tint = colors.primary, modifier = Modifier.size(16.dp))
-                                        }
-                                        if (displayedPeriodicPlan.size > 1) {
-                                            IconButton(
-                                                onClick = {
-                                                    if (!hasManualPlanOverride) {
-                                                        overrideDrafts.clear()
-                                                        overrideDrafts.addAll(autoPreviewPlan)
-                                                        hasManualPlanOverride = true
-                                                    }
-                                                    if (idx in overrideDrafts.indices) {
-                                                        overrideDrafts.removeAt(idx)
-                                                    }
-                                                },
-                                                modifier = Modifier.size(32.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف الدفعة", tint = colors.error, modifier = Modifier.size(16.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (editingOverrideIndex != null) {
-                            val editIdx = editingOverrideIndex!!
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.primary.copy(alpha = 0.06f),
-                                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("تعديل مبلغ الدفعة #${editIdx + 1}", style = MaterialTheme.typography.labelLarge, color = colors.primary)
-                                    EmeraldTextField(
-                                        value = editingOverrideAmountText,
-                                        onValueChange = { editingOverrideAmountText = it },
-                                        label = "المبلغ الجديد",
-                                        keyboardType = KeyboardType.Decimal,
-                                        imeAction = ImeAction.Done
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(onClick = { editingOverrideIndex = null }, modifier = Modifier.weight(1f)) {
-                                            Text("إلغاء", color = colors.textMuted)
-                                        }
-                                        Button(
-                                            onClick = {
-                                                val parsedAmt = editingOverrideAmountText.toDoubleOrNull()
-                                                if (parsedAmt != null && parsedAmt > 0.0 && editIdx in overrideDrafts.indices) {
-                                                    overrideDrafts[editIdx] = overrideDrafts[editIdx].copy(amount = MoneyMath.round(parsedAmt))
-                                                }
-                                                editingOverrideIndex = null
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("تطبيق", color = Color.White)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
             AnimatedVisibility(visible = paymentCycle == PaymentCycle.CUSTOM) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = colors.canvasBg,
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1174,107 +947,20 @@ fun TenantFormSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("جدول الدفعات المخصص", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            Text(tr("جدول الدفعات المخصص", "Custom Payment Schedule"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                             TextButton(
                                 onClick = {
                                     customDrafts.add(
                                         CustomScheduleDraft(
-                                            dueDateMillis = firstDueDateMillis,
+                                            dueDateMillis = System.currentTimeMillis(),
                                             amount = 0.0,
-                                            label = "الدفعة ${customDrafts.size + 1}"
+                                            label = if (lang == "en") "Installment ${customDrafts.size + 1}" else "الدفعة ${customDrafts.size + 1}"
                                         )
                                     )
                                 }
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                                Text("إضافة دفعة", color = colors.primary)
-                            }
-                        }
-
-                        // Quick Custom Interval Generator
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("توليد تلقائي بفاصل زمني مخصص", style = MaterialTheme.typography.labelLarge, color = colors.primary)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    EmeraldTextField(
-                                        value = customIntervalCountText,
-                                        onValueChange = { customIntervalCountText = it },
-                                        label = "عدد الدفعات",
-                                        keyboardType = KeyboardType.Number,
-                                        imeAction = ImeAction.Next,
-                                        modifier = Modifier.weight(1f),
-                                        testTag = "custom_interval_count_input"
-                                    )
-                                    EmeraldTextField(
-                                        value = customIntervalValueText,
-                                        onValueChange = { customIntervalValueText = it },
-                                        label = if (customIntervalIsDays) "كل (أيام)" else "كل (أشهر)",
-                                        keyboardType = KeyboardType.Number,
-                                        imeAction = ImeAction.Done,
-                                        modifier = Modifier.weight(1f),
-                                        testTag = "custom_interval_value_input"
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    FilterChip(
-                                        selected = !customIntervalIsDays,
-                                        onClick = { customIntervalIsDays = false },
-                                        label = { Text("أشهر") }
-                                    )
-                                    FilterChip(
-                                        selected = customIntervalIsDays,
-                                        onClick = { customIntervalIsDays = true },
-                                        label = { Text("أيام") }
-                                    )
-                                    Spacer(modifier = Modifier.weight(1f))
-                                    Button(
-                                        onClick = {
-                                            val count = (customIntervalCountText.toIntOrNull() ?: 1).coerceIn(1, 60)
-                                            val intervalVal = (customIntervalValueText.toIntOrNull() ?: 1).coerceAtLeast(1)
-                                            val totalOrUnit = rentAmountText.toDoubleOrNull() ?: 0.0
-                                            val generated = PaymentScheduleEngine.generateInstallmentPlan(
-                                                tenantId = existing?.id ?: 0L,
-                                                contractVersion = existing?.contractVersion ?: 1,
-                                                leaseStartMillis = leaseStartMillis,
-                                                leaseEndMillis = leaseEndMillis,
-                                                firstDueDateMillis = firstDueDateMillis,
-                                                cycle = PaymentCycle.CUSTOM,
-                                                rentAmount = if (totalOrUnit > 0.0) MoneyMath.round(totalOrUnit / count) else 0.0,
-                                                totalContractRent = totalOrUnit,
-                                                rentInputMode = RentInputMode.TOTAL_CONTRACT,
-                                                customIntervalSpec = CustomIntervalSpec(
-                                                    installmentsCount = count,
-                                                    intervalValue = intervalVal,
-                                                    intervalIsDays = customIntervalIsDays
-                                                )
-                                            )
-                                            if (generated.isNotEmpty()) {
-                                                customDrafts.clear()
-                                                customDrafts.addAll(generated.map {
-                                                    CustomScheduleDraft(
-                                                        dueDateMillis = it.dueDateMillis,
-                                                        amount = it.amount,
-                                                        label = it.label
-                                                    )
-                                                })
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                        modifier = Modifier.testTag("generate_custom_schedule_button")
-                                    ) {
-                                        Text("توليد", color = Color.White)
-                                    }
-                                }
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                                Text(tr("إضافة دفعة", "Add Installment"), color = colors.primaryAccent)
                             }
                         }
 
@@ -1293,10 +979,14 @@ fun TenantFormSheet(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("دفعة #${idx + 1}", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                                        Text(
+                                            if (lang == "en") "Installment #${idx + 1}" else "دفعة #${idx + 1}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.primaryAccent
+                                        )
                                         if (customDrafts.size > 1) {
                                             IconButton(onClick = { customDrafts.removeAt(idx) }, modifier = Modifier.size(28.dp)) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = colors.error, modifier = Modifier.size(18.dp))
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error, modifier = Modifier.size(18.dp))
                                             }
                                         }
                                     }
@@ -1304,7 +994,7 @@ fun TenantFormSheet(
                                         EmeraldTextField(
                                             value = draft.label,
                                             onValueChange = { customDrafts[idx] = draft.copy(label = it) },
-                                            label = "البيان",
+                                            label = tr("البيان", "Description"),
                                             imeAction = ImeAction.Next,
                                             focusRequester = customLabelRequesters[idx],
                                             nextFocusRequester = customAmountRequesters[idx],
@@ -1316,7 +1006,7 @@ fun TenantFormSheet(
                                             onValueChange = { txt ->
                                                 customDrafts[idx] = draft.copy(amount = txt.toDoubleOrNull() ?: 0.0)
                                             },
-                                            label = "المبلغ",
+                                            label = tr("المبلغ", "Amount"),
                                             keyboardType = KeyboardType.Decimal,
                                             imeAction = ImeAction.Next,
                                             focusRequester = customAmountRequesters[idx],
@@ -1335,7 +1025,7 @@ fun TenantFormSheet(
                                         )
                                     }
                                     DatePickerField(
-                                        label = "تاريخ الاستحقاق",
+                                        label = tr("تاريخ الاستحقاق", "Due Date"),
                                         dateMillis = draft.dueDateMillis,
                                         onClick = { datePickerTarget = "CUSTOM_$idx" }
                                     )
@@ -1346,12 +1036,12 @@ fun TenantFormSheet(
                 }
             }
 
-            Text("الرسوم والعمولات والتأمين المرتبطة بالعقد", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+            Text(tr("الرسوم والعمولات والتأمين المرتبطة بالعقد", "Contract Fees, Commissions & Deposit"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 EmeraldTextField(
                     value = brokerageFeeText,
                     onValueChange = { brokerageFeeText = it },
-                    label = "عمولة السعي / الوساطة",
+                    label = tr("عمولة السعي / الوساطة", "Brokerage Commission"),
                     placeholder = "0",
                     keyboardType = KeyboardType.Decimal,
                     leadingIcon = Icons.Rounded.Handshake,
@@ -1364,7 +1054,7 @@ fun TenantFormSheet(
                 EmeraldTextField(
                     value = earlyCancelFeeText,
                     onValueChange = { earlyCancelFeeText = it },
-                    label = "رسوم الإلغاء المبكر",
+                    label = tr("رسوم الإلغاء المبكر", "Early Cancellation Fee"),
                     placeholder = "0",
                     keyboardType = KeyboardType.Decimal,
                     leadingIcon = Icons.Rounded.Gavel,
@@ -1378,7 +1068,7 @@ fun TenantFormSheet(
             EmeraldTextField(
                 value = securityDepositText,
                 onValueChange = { securityDepositText = it },
-                label = "قيمة التأمين المسترد (اختياري)",
+                label = tr("قيمة التأمين المسترد (اختياري)", "Refundable Security Deposit (Optional)"),
                 placeholder = "0",
                 keyboardType = KeyboardType.Decimal,
                 leadingIcon = Icons.Rounded.Security,
@@ -1388,10 +1078,10 @@ fun TenantFormSheet(
                 testTag = "tenant_security_deposit_input"
             )
 
-            Text("مستندات المستأجر والعقد", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+            Text(tr("مستندات المستأجر والعقد", "Tenant & Contract Documents"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DocumentUploadCard(
-                    title = "صورة الهوية / الإقامة",
+                    title = tr("صورة الهوية / الإقامة", "ID / Iqama Photo"),
                     isUploaded = idDocPath.isNotBlank(),
                     onClick = {
                         idImagePicker.launch(
@@ -1402,7 +1092,7 @@ fun TenantFormSheet(
                     modifier = Modifier.weight(1f)
                 )
                 DocumentUploadCard(
-                    title = "نسخة عقد الإيجار الموثق",
+                    title = tr("نسخة عقد الإيجار الموثق", "Signed Lease Copy"),
                     isUploaded = contractDocPath.isNotBlank(),
                     onClick = {
                         contractDocPicker.launch(arrayOf("application/pdf", "image/*"))
@@ -1415,8 +1105,8 @@ fun TenantFormSheet(
             EmeraldTextField(
                 value = notes,
                 onValueChange = { notes = it },
-                label = "ملاحظات العقد والمستأجر",
-                placeholder = "أي شروط إضافية أو ملاحظات...",
+                label = tr("ملاحظات العقد والمستأجر", "Lease & Tenant Notes"),
+                placeholder = tr("أي شروط إضافية أو ملاحظات...", "Any special conditions or notes..."),
                 leadingIcon = Icons.Rounded.Notes,
                 imeAction = ImeAction.Done,
                 focusRequester = notesFocus,
@@ -1431,103 +1121,54 @@ fun TenantFormSheet(
             Button(
                 onClick = {
                     val rent = rentAmountText.toDoubleOrNull() ?: 0.0
-                    val customValid = paymentCycle == PaymentCycle.CUSTOM && customDrafts.any { it.amount > 0.0 }
                     if (fullName.isBlank() || primaryPhone.isBlank()) {
-                        errorMsg = "يرجى إدخال اسم المستأجر ورقم الجوال الأساسي"
+                        errorMsg = lLang(lang, "يرجى إدخال اسم المستأجر ورقم الجوال الأساسي", "Please enter tenant name and primary phone number")
                     } else if (leaseEndMillis <= leaseStartMillis) {
-                        errorMsg = "يجب أن يكون تاريخ نهاية العقد بعد تاريخ بداية العقد"
+                        errorMsg = lLang(lang, "يجب أن يكون تاريخ نهاية العقد بعد تاريخ بداية العقد", "Lease end date must be after start date")
                     } else if (paymentCycle != PaymentCycle.CUSTOM && rent <= 0.0) {
-                        errorMsg = "يرجى إدخال قيمة الإيجار"
-                    } else if (paymentCycle == PaymentCycle.CUSTOM && !customValid && rent <= 0.0) {
-                        errorMsg = "يرجى إدخال دفعات صحيحة في الجدول المخصص"
+                        errorMsg = lLang(lang, "يرجى إدخال قيمة الإيجار", "Please enter the rent amount")
                     } else {
-                        val effectivePlan = if (paymentCycle != PaymentCycle.CUSTOM) {
-                            if (hasManualPlanOverride) overrideDrafts.toList()
-                            else PaymentScheduleEngine.generateInstallmentPlan(
-                                tenantId = existing?.id ?: 0L,
-                                contractVersion = existing?.contractVersion ?: 1,
+                        val effectiveRent = if (paymentCycle == PaymentCycle.CUSTOM && rent <= 0.0) {
+                            customDrafts.sumOf { it.amount }
+                        } else {
+                            rent
+                        }
+                        onSave(
+                            TenantEntity(
+                                id = existing?.id ?: 0,
+                                fullName = fullName.trim(),
+                                primaryPhone = primaryPhone.trim(),
+                                secondaryPhone = secondaryPhone.trim(),
+                                nationalIdNumber = nationalIdNumber.trim(),
+                                ejarContractNumber = ejarContractNumber.trim(),
+                                unitId = selectedUnit?.id,
+                                propertyId = selectedUnit?.propertyId,
                                 leaseStartMillis = leaseStartMillis,
                                 leaseEndMillis = leaseEndMillis,
-                                firstDueDateMillis = firstDueDateMillis,
-                                cycle = paymentCycle,
-                                rentAmount = if (rentInputMode == RentInputMode.PER_INSTALLMENT) rent else 0.0,
-                                totalContractRent = if (rentInputMode == RentInputMode.TOTAL_CONTRACT) rent else 0.0,
-                                rentInputMode = rentInputMode
-                            )
-                        } else emptyList()
-
-                        val effectiveTotalRent = when {
-                            paymentCycle == PaymentCycle.CUSTOM ->
-                                MoneyMath.round(customDrafts.sumOf { it.amount }.takeIf { it > 0.0 } ?: rent)
-                            hasManualPlanOverride ->
-                                MoneyMath.round(overrideDrafts.sumOf { it.amount })
-                            rentInputMode == RentInputMode.TOTAL_CONTRACT ->
-                                MoneyMath.round(rent)
-                            else ->
-                                MoneyMath.round(effectivePlan.sumOf { it.amount })
-                        }
-                        val effectivePerInstallment = when {
-                            paymentCycle == PaymentCycle.CUSTOM ->
-                                customDrafts.firstOrNull { it.amount > 0.0 }?.amount ?: rent
-                            hasManualPlanOverride ->
-                                overrideDrafts.firstOrNull()?.amount ?: rent
-                            rentInputMode == RentInputMode.TOTAL_CONTRACT ->
-                                effectivePlan.firstOrNull()?.amount ?: rent
-                            else -> rent
-                        }
-                        val effectiveCount = when {
-                            paymentCycle == PaymentCycle.CUSTOM -> customDrafts.size
-                            else -> effectivePlan.size
-                        }
-                        val tenantRecord = TenantEntity(
-                            id = existing?.id ?: 0,
-                            fullName = fullName.trim(),
-                            primaryPhone = primaryPhone.trim(),
-                            secondaryPhone = secondaryPhone.trim(),
-                            nationalIdNumber = nationalIdNumber.trim(),
-                            ejarContractNumber = ejarContractNumber.trim(),
-                            unitId = selectedUnit?.id,
-                            propertyId = selectedUnit?.propertyId,
-                            leaseStartMillis = leaseStartMillis,
-                            leaseEndMillis = leaseEndMillis,
-                            rentAmount = MoneyMath.round(effectivePerInstallment),
-                            totalContractRent = effectiveTotalRent,
-                            firstDueDateMillis = firstDueDateMillis.coerceIn(leaseStartMillis, leaseEndMillis),
-                            installmentsCount = effectiveCount,
-                            contractVersion = existing?.contractVersion ?: 1,
-                            paymentCycle = paymentCycle.name,
-                            brokerageFee = brokerageFeeText.toDoubleOrNull() ?: 0.0,
-                            earlyCancellationFee = earlyCancelFeeText.toDoubleOrNull() ?: 0.0,
-                            securityDeposit = securityDepositText.toDoubleOrNull() ?: 0.0,
-                            birthDateMillis = birthDateMillis,
-                            hasAc = hasAc,
-                            includesElectricity = includesElectricity,
-                            electricityMeterNumber = if (includesElectricity) "" else electricityMeterNumber.trim(),
-                            includesWater = includesWater,
-                            waterMeterNumber = if (includesWater) "" else waterMeterNumber.trim(),
-                            idDocumentPath = idDocPath,
-                            contractDocumentPath = contractDocPath,
-                            contractDocumentMime = contractDocMime,
-                            isActive = existing?.isActive ?: true,
-                            notes = notes.trim(),
-                            evictionReason = existing?.evictionReason ?: "",
-                            evictedAtMillis = existing?.evictedAtMillis,
-                            extraDocumentsJoined = existing?.extraDocumentsJoined ?: "",
-                            createdAt = existing?.createdAt ?: System.currentTimeMillis()
+                                rentAmount = effectiveRent,
+                                paymentCycle = paymentCycle.name,
+                                brokerageFee = brokerageFeeText.toDoubleOrNull() ?: 0.0,
+                                earlyCancellationFee = earlyCancelFeeText.toDoubleOrNull() ?: 0.0,
+                                securityDeposit = securityDepositText.toDoubleOrNull() ?: 0.0,
+                                birthDateMillis = birthDateMillis,
+                                hasAc = hasAc,
+                                includesElectricity = includesElectricity,
+                                electricityMeterNumber = if (includesElectricity) "" else electricityMeterNumber.trim(),
+                                includesWater = includesWater,
+                                waterMeterNumber = if (includesWater) "" else waterMeterNumber.trim(),
+                                idDocumentPath = idDocPath,
+                                contractDocumentPath = contractDocPath,
+                                contractDocumentMime = contractDocMime,
+                                isActive = existing?.isActive ?: true,
+                                notes = notes.trim(),
+                                evictionReason = existing?.evictionReason ?: "",
+                                evictedAtMillis = existing?.evictedAtMillis,
+                                extraDocumentsJoined = existing?.extraDocumentsJoined ?: "",
+                                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+                            ),
+                            if (paymentCycle == PaymentCycle.CUSTOM) customDrafts.toList() else emptyList(),
+                            existing == null
                         )
-                        val customList = if (paymentCycle == PaymentCycle.CUSTOM) customDrafts.toList() else emptyList()
-                        val overrideArg = if (paymentCycle != PaymentCycle.CUSTOM && hasManualPlanOverride) overrideDrafts.toList() else null
-                        if (onSaveWithScheduleOverride != null) {
-                            onSaveWithScheduleOverride(
-                                tenantRecord,
-                                customList,
-                                existing == null,
-                                overrideArg,
-                                rentInputMode
-                            )
-                        } else {
-                            onSave(tenantRecord, customList, existing == null)
-                        }
                     }
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -1537,7 +1178,7 @@ fun TenantFormSheet(
                     .height(52.dp)
                     .testTag("save_tenant_button")
             ) {
-                Text("حفظ بيانات المستأجر", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text(tr("حفظ بيانات المستأجر", "Save Tenant"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
             }
     }
 
@@ -1545,24 +1186,18 @@ fun TenantFormSheet(
         val rawLocalMillis = when {
             target == "START" -> leaseStartMillis
             target == "END" -> leaseEndMillis
-            target == "FIRST_DUE" -> firstDueDateMillis
             target == "BIRTH" -> birthDateMillis ?: Calendar.getInstance().apply { add(Calendar.YEAR, -30) }.timeInMillis
             target.startsWith("CUSTOM_") -> {
                 val idx = target.removePrefix("CUSTOM_").toIntOrNull() ?: 0
                 customDrafts.getOrNull(idx)?.dueDateMillis ?: System.currentTimeMillis()
             }
-            target.startsWith("OVERRIDE_") -> {
-                val idx = target.removePrefix("OVERRIDE_").toIntOrNull() ?: 0
-                overrideDrafts.getOrNull(idx)?.dueDateMillis ?: System.currentTimeMillis()
-            }
             else -> System.currentTimeMillis()
         }
         val pickerTitle = when {
-            target == "START" -> "تاريخ بداية العقد"
-            target == "END" -> "تاريخ نهاية العقد"
-            target == "FIRST_DUE" -> "تاريخ أول استحقاق"
-            target == "BIRTH" -> "تاريخ الميلاد"
-            else -> "تاريخ استحقاق الدفعة"
+            target == "START" -> tr("تاريخ بداية العقد", "Lease Start Date")
+            target == "END" -> tr("تاريخ نهاية العقد", "Lease End Date")
+            target == "BIRTH" -> tr("تاريخ الميلاد", "Date of Birth")
+            else -> tr("تاريخ استحقاق الدفعة", "Payment Due Date")
         }
         EmeraldDatePickerDialog(
             title = pickerTitle,
@@ -1579,24 +1214,11 @@ fun TenantFormSheet(
                         } else if (leaseEndMillis <= pickedMillis) {
                             leaseEndMillis = addMonthsToLocalMillis(pickedMillis, 12)
                         }
-                        if (firstDueDateMillis < pickedMillis || firstDueDateMillis > leaseEndMillis) {
-                            firstDueDateMillis = pickedMillis
-                        }
-                        hasManualPlanOverride = false
                         errorMsg = null
                     }
                     target == "END" -> {
                         leaseEndMillis = pickedMillis
                         durationPreset = ContractDurationPreset.CUSTOM
-                        if (firstDueDateMillis > pickedMillis) {
-                            firstDueDateMillis = leaseStartMillis.coerceAtMost(pickedMillis)
-                        }
-                        hasManualPlanOverride = false
-                        errorMsg = null
-                    }
-                    target == "FIRST_DUE" -> {
-                        firstDueDateMillis = pickedMillis.coerceIn(leaseStartMillis, leaseEndMillis)
-                        hasManualPlanOverride = false
                         errorMsg = null
                     }
                     target == "BIRTH" -> birthDateMillis = pickedMillis
@@ -1604,12 +1226,6 @@ fun TenantFormSheet(
                         val idx = target.removePrefix("CUSTOM_").toIntOrNull()
                         if (idx != null && idx in customDrafts.indices) {
                             customDrafts[idx] = customDrafts[idx].copy(dueDateMillis = pickedMillis)
-                        }
-                    }
-                    target.startsWith("OVERRIDE_") -> {
-                        val idx = target.removePrefix("OVERRIDE_").toIntOrNull()
-                        if (idx != null && idx in overrideDrafts.indices) {
-                            overrideDrafts[idx] = overrideDrafts[idx].copy(dueDateMillis = pickedMillis)
                         }
                     }
                 }
@@ -1638,7 +1254,7 @@ private fun TenantToggleFeatureRow(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Icon(icon, contentDescription = null, tint = if (checked) colors.primary else colors.textMuted, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = null, tint = if (checked) colors.primaryAccent else colors.textMuted, modifier = Modifier.size(22.dp))
             Spacer(modifier = Modifier.width(10.dp))
             Column {
                 Text(title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
@@ -1648,7 +1264,7 @@ private fun TenantToggleFeatureRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary),
+            colors = emeraldSwitchColors(),
             modifier = Modifier.testTag(testTag)
         )
     }
@@ -1676,7 +1292,7 @@ fun OptionalDatePickerField(
             )
             if (dateMillis != null) {
                 Text(
-                    text = "مسح",
+                    text = tr("مسح", "Clear"),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.error,
                     modifier = Modifier.clickable(onClick = onClear)
@@ -1685,8 +1301,8 @@ fun OptionalDatePickerField(
         }
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.border),
+            color = colors.fieldContainer,
+            border = BorderStroke(1.dp, colors.inputBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
@@ -1699,11 +1315,11 @@ fun OptionalDatePickerField(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = dateMillis?.let { Formatters.formatDate(it) } ?: "اضغط لاختيار التاريخ",
+                    text = dateMillis?.let { Formatters.formatDate(it) } ?: tr("اضغط لاختيار التاريخ", "Tap to select date"),
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (dateMillis != null) colors.textPrimary else colors.textMuted
                 )
-                Icon(Icons.Rounded.CalendarMonth, contentDescription = label, tint = colors.primary, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.CalendarMonth, contentDescription = label, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -1726,8 +1342,8 @@ fun DatePickerField(
         )
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.border),
+            color = colors.fieldContainer,
+            border = BorderStroke(1.dp, colors.inputBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
@@ -1744,7 +1360,7 @@ fun DatePickerField(
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.textPrimary
                 )
-                Icon(Icons.Rounded.CalendarMonth, contentDescription = label, tint = colors.primary, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.CalendarMonth, contentDescription = label, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -1776,7 +1392,7 @@ private fun DocumentUploadCard(
             Icon(
                 imageVector = if (isUploaded) Icons.Rounded.CheckCircle else Icons.Rounded.UploadFile,
                 contentDescription = title,
-                tint = if (isUploaded) colors.successText else colors.primary,
+                tint = if (isUploaded) colors.successText else colors.primaryAccent,
                 modifier = Modifier.size(26.dp)
             )
             Text(
@@ -1786,7 +1402,7 @@ private fun DocumentUploadCard(
                 maxLines = 2
             )
             Text(
-                text = if (isUploaded) "تم الإرفاق ✓" else "اضغط للرفع",
+                text = if (isUploaded) tr("تم الإرفاق ✓", "Attached ✓") else tr("اضغط للرفع", "Tap to upload"),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isUploaded) colors.successText else colors.textMuted
             )

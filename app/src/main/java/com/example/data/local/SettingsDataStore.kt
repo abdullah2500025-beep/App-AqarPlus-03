@@ -19,7 +19,7 @@ data class CurrencyOption(
     val code: String,
     val symbol: String,
     val arabicName: String,
-    val altSymbols: List<String> = listOf(symbol, code)
+    val altSymbols: List<String> = listOf(symbol)
 )
 
 data class CountryOption(
@@ -70,19 +70,59 @@ enum class AppFontOption(val key: String, val arabicName: String, val descriptio
     }
 }
 
+enum class DashboardQuickShortcut(
+    val arabicTitle: String,
+    val arabicSubtitle: String,
+    val testTag: String
+) {
+    ADD_TENANT("إضافة مستأجر", "تسجيل عقد وجدولة", "dash_add_tenant"),
+    ADD_PROPERTY("إضافة عقار", "مبنى أو وحدة جديدة", "dash_add_property"),
+    ADD_PAYMENT("إصدار سند قبض", "تحصيل إيجار أو رسوم", "dash_add_receipt"),
+    ADD_MAINTENANCE("بلاغ صيانة", "تسجيل عطل أو مصروف", "dash_add_maintenance"),
+    ADD_TASK("إنشاء مهمة", "موعد أو تذكير بالتقويم", "dash_add_task"),
+    ADD_LEAD("تسجيل مهتم", "عميل محتمل وتواصل", "dash_add_lead");
+
+    companion object {
+        val DEFAULT_SHORTCUTS: List<DashboardQuickShortcut> = listOf(
+            ADD_TENANT,
+            ADD_PAYMENT,
+            ADD_MAINTENANCE,
+            ADD_TASK
+        )
+        val DEFAULT_KEYS: List<String> = DEFAULT_SHORTCUTS.map { it.name }
+
+        fun fromKey(key: String): DashboardQuickShortcut? = entries.find { it.name == key }
+
+        fun normalize(keys: List<String>): List<DashboardQuickShortcut> {
+            val valid = keys.mapNotNull { fromKey(it.trim()) }.distinct().take(4).toMutableList()
+            for (fallback in DEFAULT_SHORTCUTS) {
+                if (valid.size >= 4) break
+                if (fallback !in valid) valid.add(fallback)
+            }
+            return valid
+        }
+
+        fun parseStored(joined: String?): List<String> {
+            if (joined.isNullOrBlank()) return DEFAULT_KEYS
+            val raw = joined.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            return normalize(raw).map { it.name }
+        }
+    }
+}
+
 val AvailableCurrencies = listOf(
-    CurrencyOption("SAR", "ر.س", "ريال سعودي", listOf("ر.س", "﷼", "SAR")),
-    CurrencyOption("AED", "د.إ", "درهم إماراتي", listOf("د.إ", "AED")),
-    CurrencyOption("KWD", "د.ك", "دينار كويتي", listOf("د.ك", "KWD")),
-    CurrencyOption("QAR", "ر.ق", "ريال قطري", listOf("ر.ق", "QAR")),
-    CurrencyOption("OMR", "ر.ع", "ريال عماني", listOf("ر.ع", "OMR")),
-    CurrencyOption("BHD", "د.ب", "دينار بحريني", listOf("د.ب", "BHD")),
-    CurrencyOption("EGP", "ج.م", "جنيه مصري", listOf("ج.م", "EGP")),
-    CurrencyOption("JOD", "د.أ", "دينار أردني", listOf("د.أ", "JOD")),
-    CurrencyOption("USD", "$", "دولار أمريكي", listOf("$", "USD")),
-    CurrencyOption("EUR", "€", "يورو", listOf("€", "EUR")),
-    CurrencyOption("GBP", "£", "جنيه إسترليني", listOf("£", "GBP")),
-    CurrencyOption("TRY", "₺", "ليرة تركية", listOf("₺", "TRY"))
+    CurrencyOption("SAR", "ر.س", "ريال سعودي", listOf("ر.س", "﷼")),
+    CurrencyOption("AED", "د.إ", "درهم إماراتي", listOf("د.إ")),
+    CurrencyOption("KWD", "د.ك", "دينار كويتي", listOf("د.ك")),
+    CurrencyOption("QAR", "ر.ق", "ريال قطري", listOf("ر.ق")),
+    CurrencyOption("OMR", "ر.ع", "ريال عماني", listOf("ر.ع")),
+    CurrencyOption("BHD", "د.ب", "دينار بحريني", listOf("د.ب")),
+    CurrencyOption("EGP", "ج.م", "جنيه مصري", listOf("ج.م")),
+    CurrencyOption("JOD", "د.أ", "دينار أردني", listOf("د.أ")),
+    CurrencyOption("USD", "$", "دولار أمريكي", listOf("$")),
+    CurrencyOption("EUR", "€", "يورو", listOf("€")),
+    CurrencyOption("GBP", "£", "جنيه إسترليني", listOf("£")),
+    CurrencyOption("TRY", "₺", "ليرة تركية", listOf("₺"))
 )
 
 val AvailableCountries = listOf(
@@ -142,7 +182,8 @@ data class CompanySettings(
     val notifyMaintenance: Boolean = true,
     val rentReminderDaysBefore: Int = 3,
     val contractReminderDaysBefore: Int = 30,
-    val reminderHourOfDay: Int = 9
+    val reminderHourOfDay: Int = 9,
+    val dashboardQuickShortcuts: List<String> = DashboardQuickShortcut.DEFAULT_KEYS
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -193,6 +234,7 @@ class SettingsDataStore(private val context: Context) {
         val RENT_REMINDER_DAYS_BEFORE = intPreferencesKey("rent_reminder_days_before")
         val CONTRACT_REMINDER_DAYS_BEFORE = intPreferencesKey("contract_reminder_days_before")
         val REMINDER_HOUR_OF_DAY = intPreferencesKey("reminder_hour_of_day")
+        val DASHBOARD_QUICK_SHORTCUTS = stringPreferencesKey("dashboard_quick_shortcuts")
     }
 
     val settingsFlow: Flow<CompanySettings> = context.settingsDataStore.data.map { prefs ->
@@ -244,7 +286,8 @@ class SettingsDataStore(private val context: Context) {
             notifyMaintenance = prefs[Keys.NOTIFY_MAINTENANCE] ?: true,
             rentReminderDaysBefore = (prefs[Keys.RENT_REMINDER_DAYS_BEFORE] ?: 3).coerceIn(0, 14),
             contractReminderDaysBefore = (prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] ?: 30).coerceIn(1, 90),
-            reminderHourOfDay = (prefs[Keys.REMINDER_HOUR_OF_DAY] ?: 9).coerceIn(0, 23)
+            reminderHourOfDay = (prefs[Keys.REMINDER_HOUR_OF_DAY] ?: 9).coerceIn(0, 23),
+            dashboardQuickShortcuts = DashboardQuickShortcut.parseStored(prefs[Keys.DASHBOARD_QUICK_SHORTCUTS])
         )
     }
 
@@ -384,6 +427,15 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.RENT_REMINDER_DAYS_BEFORE] = settings.rentReminderDaysBefore
             prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] = settings.contractReminderDaysBefore
             prefs[Keys.REMINDER_HOUR_OF_DAY] = settings.reminderHourOfDay
+            prefs[Keys.DASHBOARD_QUICK_SHORTCUTS] = DashboardQuickShortcut.normalize(settings.dashboardQuickShortcuts)
+                .joinToString(",") { it.name }
+        }
+    }
+
+    suspend fun updateDashboardQuickShortcuts(shortcutKeys: List<String>) {
+        val normalized = DashboardQuickShortcut.normalize(shortcutKeys).joinToString(",") { it.name }
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DASHBOARD_QUICK_SHORTCUTS] = normalized
         }
     }
 

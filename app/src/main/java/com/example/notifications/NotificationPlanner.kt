@@ -12,11 +12,11 @@ import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
-import com.example.domain.payments.PaymentScheduleEngine
-import com.example.domain.payments.SaudiCalendar
+import com.example.localization.localizedLabel
 import com.example.ui.components.NavRoutes
 import com.example.utils.Formatters
 import java.util.Calendar
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 data class ScheduledNotificationItem(
@@ -43,7 +43,7 @@ data class NotificationPlan(
 
 object NotificationPlanner {
 
-    private const val DAY_MILLIS = SaudiCalendar.DAY_MILLIS
+    private const val DAY_MILLIS = 86_400_000L
 
     fun stableNotificationId(dedupKey: String): Int {
         var hash = 0x811C9DC5.toInt()
@@ -55,14 +55,40 @@ object NotificationPlanner {
         return (positive % 1_900_000_000) + 1000
     }
 
-    fun dayEpoch(millis: Long): Long = SaudiCalendar.dayEpoch(millis)
+    fun dayEpoch(millis: Long): Long {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = millis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return TimeUnit.MILLISECONDS.toDays(cal.timeInMillis)
+    }
 
-    fun startOfDay(millis: Long): Long = SaudiCalendar.startOfDay(millis)
+    fun startOfDay(millis: Long): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = millis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
 
-    fun atHourOfDay(millis: Long, hourOfDay: Int): Long = SaudiCalendar.atHourOfDay(millis, hourOfDay)
+    fun atHourOfDay(millis: Long, hourOfDay: Int): Long {
+        val safeHour = hourOfDay.coerceIn(0, 23)
+        return Calendar.getInstance().apply {
+            timeInMillis = millis
+            set(Calendar.HOUR_OF_DAY, safeHour)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
 
     fun resolveTaskTriggerMillis(dueDateMillis: Long, defaultHour: Int): Long {
-        val cal = SaudiCalendar.newCalendar(dueDateMillis)
+        val cal = Calendar.getInstance().apply { timeInMillis = dueDateMillis }
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val minute = cal.get(Calendar.MINUTE)
         val second = cal.get(Calendar.SECOND)
@@ -92,30 +118,29 @@ object NotificationPlanner {
         val todayDay = dayEpoch(nowMillis)
         val reminderHour = settings.reminderHourOfDay.coerceIn(0, 23)
         val currency = settings.currencySymbol
+        val lang = settings.languageCode
+        val isEn = lang == "en"
         val propertyById = properties.associateBy { it.id }
 
-        // 1. Rent & Payment Dues (Upcoming, Due Today, Overdue, Partially Paid)
+        // 1. Rent & Payment Dues (Upcoming, Due Today, Overdue)
         if (settings.notifyRentDue) {
             val leadDays = settings.rentReminderDaysBefore.coerceIn(0, 14)
             payments.asSequence()
-                .filter { !it.isCancelled && !it.isPaidInFull && it.effectiveRemainingAmount > 0.0 }
+                .filter { it.statusEnum != PaymentStatus.PAID }
                 .forEach { payment ->
                     val dueDayStart = startOfDay(payment.dueDateMillis)
                     val dueDayEpoch = dayEpoch(payment.dueDateMillis)
-                    val unitTag = payment.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let { " • وحدة $it" } ?: ""
+                    val unitTag = payment.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {
+                        if (isEn) " • Unit $it" else " • وحدة $it"
+                    } ?: ""
                     val propTag = payment.propertyNameSnapshot.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
-                    val remainingAmount = payment.effectiveRemainingAmount
-                    val formattedAmount = Formatters.formatAmount(remainingAmount, currency)
-                    val isPartial = payment.statusEnum == PaymentStatus.PARTIALLY_PAID
-                    val partialPrefix = if (isPartial) "مدفوعة جزئياً • المتبقي " else ""
-                    val installmentTag = if (payment.installmentNumber > 0 && payment.installmentsTotal > 0) {
-                        " • دفعة ${payment.installmentNumber}/${payment.installmentsTotal}"
-                    } else ""
+                    val formattedAmount = Formatters.formatAmount(payment.amount, currency)
                     val formattedDueDate = Formatters.formatDate(payment.dueDateMillis)
+                    val categoryLabel = payment.categoryEnum.localizedLabel(lang)
 
-                    // Overdue check (status marked OVERDUE OR calendar day strictly before today)
-                    if (PaymentScheduleEngine.isPaymentOverdue(payment, nowMillis)) {
-                        val daysOverdue = SaudiCalendar.daysOverdue(payment.dueDateMillis, nowMillis).coerceAtLeast(1)
+                    // Overdue check (status marked OVERDUE OR calendar day is strictly before today)
+                    if (payment.statusEnum == PaymentStatus.OVERDUE || dueDayStart < todayStart) {
+                        val daysOverdue = ((todayStart - dueDayStart) / DAY_MILLIS).coerceAtLeast(1)
                         val overdueBucket = (daysOverdue - 1) / 3
                         val key = "pay_overdue_${payment.id}_b$overdueBucket"
                         val nextBucketDayStart = dueDayStart + ((overdueBucket + 1) * 3 + 1) * DAY_MILLIS
@@ -129,8 +154,12 @@ object NotificationPlanner {
                                 dedupKey = key,
                                 notificationId = stableNotificationId(key),
                                 category = NotificationCategory.RENT_PAYMENT,
-                                title = if (isPartial) "متبقي دفعة متأخرة: ${payment.tenantNameSnapshot}" else "دفعة متأخرة: ${payment.tenantNameSnapshot}",
-                                body = "مستحق ${payment.categoryEnum.arabicLabel}: $partialPrefix$formattedAmount$unitTag$propTag$installmentTag • الاستحقاق $formattedDueDate (متأخر $daysOverdue يوم)",
+                                title = if (isEn) "Overdue Payment: ${payment.tenantNameSnapshot}" else "دفعة متأخرة: ${payment.tenantNameSnapshot}",
+                                body = if (isEn) {
+                                    "$categoryLabel of $formattedAmount$unitTag$propTag due • Due $formattedDueDate ($daysOverdue day(s) overdue)"
+                                } else {
+                                    "مستحق $categoryLabel بمبلغ $formattedAmount$unitTag$propTag • تاريخ الاستحقاق $formattedDueDate (متأخر $daysOverdue يوم)"
+                                },
                                 triggerAtMillis = trigger,
                                 targetRoute = NavRoutes.FINANCIALS,
                                 targetEntityId = payment.id
@@ -143,8 +172,12 @@ object NotificationPlanner {
                                 dedupKey = nextKey,
                                 notificationId = stableNotificationId(nextKey),
                                 category = NotificationCategory.RENT_PAYMENT,
-                                title = "تذكير دفعة متأخرة: ${payment.tenantNameSnapshot}",
-                                body = "ما زال متبقي $formattedAmount من ${payment.categoryEnum.arabicLabel}$unitTag$installmentTag غير مسدد منذ $formattedDueDate",
+                                title = if (isEn) "Overdue Payment Reminder: ${payment.tenantNameSnapshot}" else "تذكير دفعة متأخرة: ${payment.tenantNameSnapshot}",
+                                body = if (isEn) {
+                                    "$categoryLabel of $formattedAmount$unitTag remains unpaid since $formattedDueDate"
+                                } else {
+                                    "ما زالت دفعة $categoryLabel بقيمة $formattedAmount$unitTag غير مسددة منذ $formattedDueDate"
+                                },
                                 triggerAtMillis = atHourOfDay(nextBucketDayStart, reminderHour),
                                 targetRoute = NavRoutes.FINANCIALS,
                                 targetEntityId = payment.id
@@ -162,8 +195,12 @@ object NotificationPlanner {
                                         dedupKey = upKey,
                                         notificationId = stableNotificationId(upKey),
                                         category = NotificationCategory.RENT_PAYMENT,
-                                        title = "اقترب موعد استحقاق ${payment.categoryEnum.arabicLabel}",
-                                        body = "${payment.tenantNameSnapshot}$unitTag$propTag$installmentTag • $partialPrefix$formattedAmount يستحق في $formattedDueDate",
+                                        title = if (isEn) "Upcoming Due: $categoryLabel" else "اقترب موعد استحقاق $categoryLabel",
+                                        body = if (isEn) {
+                                            "${payment.tenantNameSnapshot}$unitTag$propTag • Amount $formattedAmount due on $formattedDueDate"
+                                        } else {
+                                            "${payment.tenantNameSnapshot}$unitTag$propTag • مبلغ $formattedAmount يستحق في $formattedDueDate"
+                                        },
                                         triggerAtMillis = atHourOfDay(upcomingDayStart, reminderHour),
                                         targetRoute = NavRoutes.FINANCIALS,
                                         targetEntityId = payment.id
@@ -176,8 +213,12 @@ object NotificationPlanner {
                                         dedupKey = upKey,
                                         notificationId = stableNotificationId(upKey),
                                         category = NotificationCategory.RENT_PAYMENT,
-                                        title = "اقترب موعد استحقاق ${payment.categoryEnum.arabicLabel}",
-                                        body = "${payment.tenantNameSnapshot}$unitTag$propTag$installmentTag • $partialPrefix$formattedAmount يستحق في $formattedDueDate",
+                                        title = if (isEn) "Upcoming Due: $categoryLabel" else "اقترب موعد استحقاق $categoryLabel",
+                                        body = if (isEn) {
+                                            "${payment.tenantNameSnapshot}$unitTag$propTag • Amount $formattedAmount due on $formattedDueDate"
+                                        } else {
+                                            "${payment.tenantNameSnapshot}$unitTag$propTag • مبلغ $formattedAmount يستحق في $formattedDueDate"
+                                        },
                                         triggerAtMillis = atHourOfDay(upcomingDayStart, reminderHour),
                                         targetRoute = NavRoutes.FINANCIALS,
                                         targetEntityId = payment.id
@@ -193,8 +234,12 @@ object NotificationPlanner {
                                 dedupKey = dueKey,
                                 notificationId = stableNotificationId(dueKey),
                                 category = NotificationCategory.RENT_PAYMENT,
-                                title = "اليوم موعد سداد ${payment.categoryEnum.arabicLabel}: ${payment.tenantNameSnapshot}",
-                                body = "المبلغ المستحق اليوم $partialPrefix$formattedAmount$unitTag$propTag$installmentTag • سند ${payment.receiptNumber}",
+                                title = if (isEn) "Due Today ($categoryLabel): ${payment.tenantNameSnapshot}" else "اليوم موعد سداد $categoryLabel: ${payment.tenantNameSnapshot}",
+                                body = if (isEn) {
+                                    "Amount due today: $formattedAmount$unitTag$propTag • Receipt ${payment.receiptNumber}"
+                                } else {
+                                    "المبلغ المستحق اليوم $formattedAmount$unitTag$propTag • سند ${payment.receiptNumber}"
+                                },
                                 triggerAtMillis = atHourOfDay(dueDayStart, reminderHour),
                                 targetRoute = NavRoutes.FINANCIALS,
                                 targetEntityId = payment.id
@@ -221,7 +266,7 @@ object NotificationPlanner {
                     val unitInfo = tenant.unitId?.let { uid -> units.find { it.id == uid } }
                     val propInfo = tenant.propertyId?.let { pid -> propertyById[pid] }
                     val locationSuffix = buildString {
-                        if (unitInfo != null) append(" • وحدة ${unitInfo.unitNumber}")
+                        if (unitInfo != null) append(if (isEn) " • Unit ${unitInfo.unitNumber}" else " • وحدة ${unitInfo.unitNumber}")
                         if (propInfo != null) append(" (${propInfo.name})")
                     }
 
@@ -234,8 +279,12 @@ object NotificationPlanner {
                                 dedupKey = key,
                                 notificationId = stableNotificationId(key),
                                 category = NotificationCategory.CONTRACT_EXPIRY,
-                                title = "عقد إيجار منتهٍ: ${tenant.fullName}",
-                                body = "انتهى العقد بتاريخ $formattedEndDate (منذ $daysExpired يوم)$locationSuffix • يرجى التجديد أو الأرشفة",
+                                title = if (isEn) "Expired Lease: ${tenant.fullName}" else "عقد إيجار منتهٍ: ${tenant.fullName}",
+                                body = if (isEn) {
+                                    "Lease ended on $formattedEndDate ($daysExpired day(s) ago)$locationSuffix • Please renew or archive"
+                                } else {
+                                    "انتهى العقد بتاريخ $formattedEndDate (منذ $daysExpired يوم)$locationSuffix • يرجى التجديد أو الأرشفة"
+                                },
                                 triggerAtMillis = minOf(nowMillis, atHourOfDay(todayStart, reminderHour)),
                                 targetRoute = NavRoutes.CONTRACTS_ARCHIVE,
                                 targetEntityId = tenant.id
@@ -262,14 +311,14 @@ object NotificationPlanner {
                                 atHourOfDay(todayStart, reminderHour)
                             }
                             val title = if (daysRemaining <= 0) {
-                                "ينتهي عقد الإيجار اليوم: ${tenant.fullName}"
+                                if (isEn) "Lease Ends Today: ${tenant.fullName}" else "ينتهي عقد الإيجار اليوم: ${tenant.fullName}"
                             } else {
-                                "تنبيه انتهاء عقد: ${tenant.fullName}"
+                                if (isEn) "Lease Expiry Alert: ${tenant.fullName}" else "تنبيه انتهاء عقد: ${tenant.fullName}"
                             }
                             val body = if (daysRemaining <= 0) {
-                                "ينتهي عقد المستأجر اليوم ($formattedEndDate)$locationSuffix"
+                                if (isEn) "Tenant lease ends today ($formattedEndDate)$locationSuffix" else "ينتهي عقد المستأجر اليوم ($formattedEndDate)$locationSuffix"
                             } else {
-                                "متبقي $daysRemaining يوم على انتهاء العقد ($formattedEndDate)$locationSuffix"
+                                if (isEn) "$daysRemaining day(s) remaining until lease expiry ($formattedEndDate)$locationSuffix" else "متبقي $daysRemaining يوم على انتهاء العقد ($formattedEndDate)$locationSuffix"
                             }
                             items.add(
                                 ScheduledNotificationItem(
@@ -296,11 +345,15 @@ object NotificationPlanner {
                                         dedupKey = key,
                                         notificationId = stableNotificationId(key),
                                         category = NotificationCategory.CONTRACT_EXPIRY,
-                                        title = if (milestone == 0) "ينتهي عقد الإيجار اليوم: ${tenant.fullName}" else "اقترب انتهاء عقد: ${tenant.fullName}",
-                                        body = if (milestone == 0) {
-                                            "ينتهي عقد المستأجر اليوم ($formattedEndDate)$locationSuffix"
+                                        title = if (milestone == 0) {
+                                            if (isEn) "Lease Ends Today: ${tenant.fullName}" else "ينتهي عقد الإيجار اليوم: ${tenant.fullName}"
                                         } else {
-                                            "متبقي $milestone يوم على انتهاء العقد ($formattedEndDate)$locationSuffix"
+                                            if (isEn) "Lease Expiring Soon: ${tenant.fullName}" else "اقترب انتهاء عقد: ${tenant.fullName}"
+                                        },
+                                        body = if (milestone == 0) {
+                                            if (isEn) "Tenant lease ends today ($formattedEndDate)$locationSuffix" else "ينتهي عقد المستأجر اليوم ($formattedEndDate)$locationSuffix"
+                                        } else {
+                                            if (isEn) "$milestone day(s) remaining until lease expiry ($formattedEndDate)$locationSuffix" else "متبقي $milestone يوم على انتهاء العقد ($formattedEndDate)$locationSuffix"
                                         },
                                         triggerAtMillis = atHourOfDay(triggerDayStart, reminderHour),
                                         targetRoute = NavRoutes.CONTRACTS_ARCHIVE,
@@ -320,6 +373,7 @@ object NotificationPlanner {
                     val dueDayStart = startOfDay(task.dueDateMillis)
                     val dueDayEpoch = dayEpoch(task.dueDateMillis)
                     val notesLine = task.notes.trim().takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""
+                    val taskCatLabel = task.categoryEnum.localizedLabel(lang)
                     if (dueDayStart < todayStart) {
                         val daysOverdue = ((todayStart - dueDayStart) / DAY_MILLIS).coerceAtLeast(1)
                         val bucket = (daysOverdue - 1) / 3
@@ -329,8 +383,12 @@ object NotificationPlanner {
                                 dedupKey = key,
                                 notificationId = stableNotificationId(key),
                                 category = NotificationCategory.TASK_REMINDER,
-                                title = "مهمة متأخرة: ${task.title}",
-                                body = "${task.categoryEnum.arabicLabel} منذ ${Formatters.formatDate(task.dueDateMillis)}$notesLine",
+                                title = if (isEn) "Overdue Task: ${task.title}" else "مهمة متأخرة: ${task.title}",
+                                body = if (isEn) {
+                                    "$taskCatLabel since ${Formatters.formatDate(task.dueDateMillis)}$notesLine"
+                                } else {
+                                    "$taskCatLabel منذ ${Formatters.formatDate(task.dueDateMillis)}$notesLine"
+                                },
                                 triggerAtMillis = minOf(nowMillis, atHourOfDay(todayStart, reminderHour)),
                                 targetRoute = NavRoutes.CALENDAR_TASKS,
                                 targetEntityId = task.id
@@ -344,8 +402,12 @@ object NotificationPlanner {
                                 dedupKey = key,
                                 notificationId = stableNotificationId(key),
                                 category = NotificationCategory.TASK_REMINDER,
-                                title = "تذكير ${task.categoryEnum.arabicLabel}: ${task.title}",
-                                body = "الموعد ${Formatters.formatDate(task.dueDateMillis)}$notesLine",
+                                title = if (isEn) "$taskCatLabel Reminder: ${task.title}" else "تذكير $taskCatLabel: ${task.title}",
+                                body = if (isEn) {
+                                    "Scheduled ${Formatters.formatDate(task.dueDateMillis)}$notesLine"
+                                } else {
+                                    "الموعد ${Formatters.formatDate(task.dueDateMillis)}$notesLine"
+                                },
                                 triggerAtMillis = triggerMillis,
                                 targetRoute = NavRoutes.CALENDAR_TASKS,
                                 targetEntityId = task.id
@@ -362,10 +424,16 @@ object NotificationPlanner {
                 .forEach { expense ->
                     val expenseDayStart = startOfDay(expense.dateMillis)
                     val expenseDayEpoch = dayEpoch(expense.dateMillis)
-                    val unitInfo = expense.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let { " • وحدة $it" } ?: ""
+                    val unitInfo = expense.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {
+                        if (isEn) " • Unit $it" else " • وحدة $it"
+                    } ?: ""
                     val propInfo = expense.propertyNameSnapshot.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
                     val isMaint = expense.categoryEnum == ExpenseCategory.MAINTENANCE
-                    val prefixTitle = if (isMaint) "صيانة مستحقة" else "مصروف مستحق"
+                    val prefixTitle = if (isEn) {
+                        if (isMaint) "Maintenance Due" else "Expense Due"
+                    } else {
+                        if (isMaint) "صيانة مستحقة" else "مصروف مستحق"
+                    }
                     val key = "expense_${expense.id}_$expenseDayEpoch"
                     val triggerMillis = if (expenseDayStart <= todayStart) {
                         minOf(nowMillis, atHourOfDay(todayStart, reminderHour))
@@ -378,7 +446,11 @@ object NotificationPlanner {
                             notificationId = stableNotificationId(key),
                             category = NotificationCategory.MAINTENANCE,
                             title = "$prefixTitle: ${expense.title}",
-                            body = "المبلغ ${Formatters.formatAmount(expense.amount, currency)}$unitInfo$propInfo • تاريخ ${Formatters.formatDate(expense.dateMillis)}",
+                            body = if (isEn) {
+                                "Amount ${Formatters.formatAmount(expense.amount, currency)}$unitInfo$propInfo • Date ${Formatters.formatDate(expense.dateMillis)}"
+                            } else {
+                                "المبلغ ${Formatters.formatAmount(expense.amount, currency)}$unitInfo$propInfo • تاريخ ${Formatters.formatDate(expense.dateMillis)}"
+                            },
                             triggerAtMillis = triggerMillis,
                             targetRoute = NavRoutes.FINANCIALS,
                             targetEntityId = expense.id
@@ -391,15 +463,21 @@ object NotificationPlanner {
                 .filter { it.statusEnum == UnitStatus.MAINTENANCE }
                 .forEach { unit ->
                     val propName = propertyById[unit.propertyId]?.name.orEmpty()
-                    val propSuffix = propName.takeIf { it.isNotBlank() }?.let { " في $it" } ?: ""
+                    val propSuffix = propName.takeIf { it.isNotBlank() }?.let {
+                        if (isEn) " in $it" else " في $it"
+                    } ?: ""
                     val key = "unit_maint_${unit.id}_w$weekBucket"
                     items.add(
                         ScheduledNotificationItem(
                             dedupKey = key,
                             notificationId = stableNotificationId(key),
                             category = NotificationCategory.MAINTENANCE,
-                            title = "وحدة قيد الصيانة: ${unit.unitNumber}",
-                            body = "الوحدة ${unit.unitNumber}$propSuffix ما زالت في حالة الصيانة • يرجى المتابعة أو إعادتها للشاغر عند الجاهزية",
+                            title = if (isEn) "Unit Under Maintenance: ${unit.unitNumber}" else "وحدة قيد الصيانة: ${unit.unitNumber}",
+                            body = if (isEn) {
+                                "Unit ${unit.unitNumber}$propSuffix is still under maintenance • Follow up or set vacant when ready"
+                            } else {
+                                "الوحدة ${unit.unitNumber}$propSuffix ما زالت في حالة الصيانة • يرجى المتابعة أو إعادتها للشاغر عند الجاهزية"
+                            },
                             triggerAtMillis = atHourOfDay(todayStart, reminderHour),
                             targetRoute = NavRoutes.unitDetail(unit.id),
                             targetEntityId = unit.id

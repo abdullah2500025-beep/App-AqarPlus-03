@@ -1,0 +1,651 @@
+{
+  "total_files": 129,
+  "archive": "backups/phase1_baseline_project_snapshot.tar.gz",
+  "files": [
+    {
+      "path": ".env.example",
+      "size": 20,
+      "sha256": "cf76a4c86c9539a32054fec45ba3882061b376b927df615faebe63940eac3f27"
+    },
+    {
+      "path": "SMART_FORMS_2030_CHANGELOG.md",
+      "size": 6723,
+      "sha256": "02df201b23fedb04be40fb5108fcf58d5b67b9515e3d1370f51d06adb667dbe3"
+    },
+    {
+      "path": "SMART_FORMS_2030_IMPLEMENTATION_PLAN.md",
+      "size": 66757,
+      "sha256": "06932dfa8c427c07da55f136f693dcbe87612fa92c796ae05853bd454882db52"
+    },
+    {
+      "path": "build.gradle.kts",
+      "size": 361,
+      "sha256": "aae50bb56871bbe6495e5fad0c011ae00ba6da06678ed4b5f7299bbf296a7f54"
+    },
+    {
+      "path": "debug.keystore",
+      "size": 2650,
+      "sha256": "dac4cfe43d9d52d028623a698240cccb7a1855df192313d4847bceb9491c02d8"
+    },
+    {
+      "path": "debug.keystore.base64",
+      "size": 3536,
+      "sha256": "47e3f20f153e638ffb96767d79f9edd96d39fc2b8bd5a3650656aa981d5aa3b1"
+    },
+    {
+      "path": "gradle.properties",
+      "size": 1546,
+      "sha256": "f46953b0506c51c9af9d2bba4e41d36a11f6b2e4e76cc064b73a794a61b248a5"
+    },
+    {
+      "path": "metadata.json",
+      "size": 307,
+      "sha256": "679f5d836ab294db56ebfc3ff640dd1b8dcb46f81e253b6b657d166c1ef3d9a8"
+    },
+    {
+      "path": "settings.gradle.kts",
+      "size": 678,
+      "sha256": "4bd479c80e00ce7680e6b353fb26967de6723a5d83db68fee26f48b619d11b5f"
+    },
+    {
+      "path": "app/build.gradle.kts",
+      "size": 5590,
+      "sha256": "f2346fe31b28f73d01714828bf541306ebfada830df1cfe9c974fc396ba6e8d1"
+    },
+    {
+      "path": "app/proguard-rules.pro",
+      "size": 857,
+      "sha256": "0a5900339c19cd2615cab8213d3caaf28ac50a2cba42f83cb338d0bea81ef79c"
+    },
+    {
+      "path": "app/src/androidTest/java/com/example/ExampleInstrumentedTest.kt",
+      "size": 643,
+      "sha256": "c6ef958cafb00dbec798a71f5be604e9cf56189676312bea40f63dd07ca0d674"
+    },
+    {
+      "path": "app/src/main/AndroidManifest.xml",
+      "size": 5380,
+      "sha256": "058578bf8131020f273b5a6b794182337996e4534a80686917d41c5b782c0b63"
+    },
+    {
+      "path": "app/src/main/assets/fonts/almarai/Almarai-Bold.ttf",
+      "size": 152188,
+      "sha256": "b0c27d01ffa1e74308ef2ab8bd053d7ee11ba013b77580374fdd68240c411561"
+    },
+    {
+      "path": "app/src/main/assets/fonts/almarai/Almarai-ExtraBold.ttf",
+      "size": 163356,
+      "sha256": "2e43a9e0f820fc043dfde1526351800000ba2cfde71982857fea7fcd89c51569"
+    },
+    {
+      "path": "app/src/main/assets/fonts/almarai/Almarai-Regular.ttf",
+      "size": 148276,
+      "sha256": "df4ccf6ea01626df844aadeb244f4d0733fd906a6baa2acc05b48663b13eb55d"
+    },
+    {
+      "path": "app/src/main/assets/fonts/amiri/Amiri-Bold.ttf",
+      "size": 368616,
+      "sha256": "65e3e6fe6af66bb6d24959bd537a89ea35de14083f5a2e2290c246136c2b047b"
+    },
+    {
+      "path": "app/src/main/assets/fonts/amiri/Amiri-Regular.ttf",
+      "size": 385840,
+      "sha256": "7f19c4a5dc77b0ef435b430d750759170def15d6e3801006e0704dadc7f220e3"
+    },
+    {
+      "path": "app/src/main/assets/fonts/cairo/Cairo-Bold.ttf",
+      "size": 91664,
+      "sha256": "cad8564334938a5867e2b8200e9b882067811bc09e26314f2d3aa95ccfe54015"
+    },
+    {
+      "path": "app/src/main/assets/fonts/cairo/Cairo-Medium.ttf",
+      "size": 91676,
+      "sha256": "361766f154ae7cab731b8aef8ee4470b64d7c8d1a4c9ad25b91a85b7bd2f1a1d"
+    },
+    {
+      "path": "app/src/main/assets/fonts/cairo/Cairo-Regular.ttf",
+      "size": 91500,
+      "sha256": "7ecb9b6a465072bce7b0e2a6d2d0355add8151fa9f8f342b516b57b26a2914c6"
+    },
+    {
+      "path": "app/src/main/assets/fonts/cairo/Cairo-SemiBold.ttf",
+      "size": 91724,
+      "sha256": "ed4acaa1f0bc99766193cb9536d166daa74aa09ea412e9ce7448ffdf75a997da"
+    },
+    {
+      "path": "app/src/main/assets/fonts/readex_pro/ReadexPro-Bold.ttf",
+      "size": 92420,
+      "sha256": "c565197127a3d28c9be69fd3925f691a35fe9a94703cc2ca261606700d393d5a"
+    },
+    {
+      "path": "app/src/main/assets/fonts/readex_pro/ReadexPro-Medium.ttf",
+      "size": 92312,
+      "sha256": "dac14603167eac33b47f76251dbfdebd21f021562dd5ec5e872c07fc6e782a27"
+    },
+    {
+      "path": "app/src/main/assets/fonts/readex_pro/ReadexPro-Regular.ttf",
+      "size": 91772,
+      "sha256": "843e9e39e53e36e835e73f15573bf3589e2e60932bd5d6512d01672d1bd5792e"
+    },
+    {
+      "path": "app/src/main/assets/fonts/readex_pro/ReadexPro-SemiBold.ttf",
+      "size": 92448,
+      "sha256": "e35b36a74b3daddb01c24be7ba881bd337ad166e5f98b49eb5d65a4b45084e16"
+    },
+    {
+      "path": "app/src/main/assets/fonts/tajawal/Tajawal-Bold.ttf",
+      "size": 55520,
+      "sha256": "7edc53d44b612e72d3d6d01940a14a96f970047c0a37c537be4d4b3806d3ba53"
+    },
+    {
+      "path": "app/src/main/assets/fonts/tajawal/Tajawal-Medium.ttf",
+      "size": 56284,
+      "sha256": "268bd626bf7738c1d963458fe27961c8314e95f6f449c401a9b15d04210bcc26"
+    },
+    {
+      "path": "app/src/main/assets/fonts/tajawal/Tajawal-Regular.ttf",
+      "size": 55072,
+      "sha256": "ce4e98e477f2a36cc7a28bee546f736d67090afaa32073ceef1b7b4cdd076f21"
+    },
+    {
+      "path": "app/src/main/java/com/example/MainActivity.kt",
+      "size": 59397,
+      "sha256": "95a8a0e6356c1e20786649b09423d411dbd2ff05d83f34f2959dca2c65e5a7bd"
+    },
+    {
+      "path": "app/src/main/java/com/example/data/local/AppDatabase.kt",
+      "size": 26358,
+      "sha256": "c3ed9b5ac7e8358782733822cf9447202bec6eeb10f1217fa3876166e5a2baae"
+    },
+    {
+      "path": "app/src/main/java/com/example/data/local/Daos.kt",
+      "size": 20550,
+      "sha256": "0999341cc774a217e681497007eaea59b88e3a63d01b66b9d8f02693a4150843"
+    },
+    {
+      "path": "app/src/main/java/com/example/data/local/Entities.kt",
+      "size": 37810,
+      "sha256": "ec444766f2ec8b7569459810fdae7a00645dbccc0c00fb054beb26cdf26c9f14"
+    },
+    {
+      "path": "app/src/main/java/com/example/data/local/PropertyRepository.kt",
+      "size": 87626,
+      "sha256": "0549d2680e1dabad7582fdaa1a51b249cfcd065a3357e311392631de38afdda8"
+    },
+    {
+      "path": "app/src/main/java/com/example/data/local/SettingsDataStore.kt",
+      "size": 25675,
+      "sha256": "41651a39735116f3c2e69c69bd7d8f9e8901b0e1d9c1920e694132e453f249f7"
+    },
+    {
+      "path": "app/src/main/java/com/example/localization/AppStrings.kt",
+      "size": 2664,
+      "sha256": "85c31d2e5249bb0b917b59308679a904e71922709ebbb3027a88882bb7ff5405"
+    },
+    {
+      "path": "app/src/main/java/com/example/localization/LocalizedEnums.kt",
+      "size": 12858,
+      "sha256": "8ae8a9a25570672ae87b0d43ab0d41cd53dde5d72080d6d6b59ead0742c630b9"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/AttachmentTransferManager.kt",
+      "size": 16852,
+      "sha256": "6e6a81fcf4e9f1490994af3507e0afe4639a72138e03b66473abe586bf4e870a"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/ExistingImportAuditor.kt",
+      "size": 24379,
+      "sha256": "b9d704482db22f26c18c1763210ce9b7e076168d925e509df507903d5c54fbd8"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/MicrosoftGraphClient.kt",
+      "size": 24105,
+      "sha256": "4cd445195505de8eb77833cfbd0046caec62208a2e60d3cac1b9eac00de9d0b2"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/MicrosoftModels.kt",
+      "size": 26981,
+      "sha256": "60722ff16a55e8e7aeaa36a87ccd96265871dd03fac8f135ae8a560fc8e35e43"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/MicrosoftOAuthManager.kt",
+      "size": 22768,
+      "sha256": "3f75330488d109955bbcf6a07a9b1e4756bb9d85e240be87e297212b79a5249c"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/MicrosoftToDoImportRepository.kt",
+      "size": 62800,
+      "sha256": "a4b5de6e1634ecccf8ca12134af60e331ff901d40f08eef17e6d1c9737174add"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/MicrosoftToDoParser.kt",
+      "size": 63753,
+      "sha256": "c06415c8653e4ceb17683cc135a97b9c066743aa19edc00d58e4c985899d3cd3"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/MicrosoftTokenStore.kt",
+      "size": 7083,
+      "sha256": "3a122416f7483ada75bc0d4a4abb518769cbf624512e83902eb769561ebddae4"
+    },
+    {
+      "path": "app/src/main/java/com/example/migration/mstodo/MsToDoImportCoordinator.kt",
+      "size": 24525,
+      "sha256": "73f8144823dfd520aea4e53e6fa18677c0000d6b3d3393f90fcab32124a09f8a"
+    },
+    {
+      "path": "app/src/main/java/com/example/notifications/LocalNotificationScheduler.kt",
+      "size": 13508,
+      "sha256": "b6f749026fcf931825e7f1576e600aec85bb634fe8b809d16fb6a0ea1e8e5136"
+    },
+    {
+      "path": "app/src/main/java/com/example/notifications/NotificationHelper.kt",
+      "size": 6559,
+      "sha256": "b649b4d8e32ed6a36702559d83496a9230c8859ccdfa4b7a45b25dbc6131b778"
+    },
+    {
+      "path": "app/src/main/java/com/example/notifications/NotificationPlanner.kt",
+      "size": 28732,
+      "sha256": "5cd2ea25dcd9a21bbe9925590514188c232af128624b65577533576969ba9732"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/MainViewModel.kt",
+      "size": 76524,
+      "sha256": "153a0fe57180c65ea16a1b4529a478c859c1dbf5184bbe4fd9a5ff17b0775a0a"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/components/CommonComponents.kt",
+      "size": 130667,
+      "sha256": "496530fa089f1b7afd4837be286ab99f814b37565b2fb06e4a59baecaa8e51f4"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/ArchiveAndCollectionsScreens.kt",
+      "size": 23882,
+      "sha256": "f8eb86c681c8b018e1fe0ad1f279bd16f9c146de5e9393af3151902a6536ff42"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/AuthScreen.kt",
+      "size": 27794,
+      "sha256": "8c47366652f34f8f50d796985cc32de55cbaa0baef0f71016738afe2f54826e4"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/CalendarAndTemplatesScreens.kt",
+      "size": 59803,
+      "sha256": "5554e5533750d4323bb82348d55a96570bd77fdfb350c55b85ac983e28ad9ab4"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/CompanyAndBackupScreens.kt",
+      "size": 44395,
+      "sha256": "92a60b5c32daf7da02f46f195cfeff8be2b345d3e8ba9038c27f219465f5ac09"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/DashboardScreen.kt",
+      "size": 44468,
+      "sha256": "8ae397e22c3379e27d39513d7916229d6a5c386b0aecec58f89a4baf58581d25"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/ExpenseFormSheet.kt",
+      "size": 13486,
+      "sha256": "31fb4bba749c7d56c4bafcaa95407803628c918bb344cba38589b20e32e9f5b4"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/FinancialsScreen.kt",
+      "size": 52557,
+      "sha256": "bf3c9bc9794f5dca730f7492b5a843ee82a04151bfdb70888fba0a0137348ae8"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/MarketingLeadsComponents.kt",
+      "size": 79916,
+      "sha256": "2b0994a73ccf6a44e60a20bbfa332acaa19c30a585effe7f0450be2aac344746"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/MarketingScreen.kt",
+      "size": 94638,
+      "sha256": "8ab84459390d4d996f7f595af7f8176c40c2fdc7cc7af5a52440530400659293"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/MoreScreen.kt",
+      "size": 32876,
+      "sha256": "04e9a7ca59cbd6a842282289a174aa54785cc228fd845dc811606feeda01e24c"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/MsToDoImportSheet.kt",
+      "size": 35423,
+      "sha256": "a45fbf7a29bb7ab1a01debbe697df875c3775357ae6a58c2ddbd0aea8b3bfc74"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/MsToDoPreviewAndAuditComponents.kt",
+      "size": 61414,
+      "sha256": "d4fa493361ba1b5f1c278725c172b4dc99432b76982d9a860e7ab6896cdb7a18"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/PropertiesScreen.kt",
+      "size": 104781,
+      "sha256": "59882d95cac5e983d22c970564deb8fcb1cee990174f41f06c67b8d0be34fe20"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/ReceiptCustomizationCard.kt",
+      "size": 15572,
+      "sha256": "191c4c8b3819cdb6517b10447afc0aba23f9b191bec1450567ff11a0c760ce50"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/ReportsScreen.kt",
+      "size": 35777,
+      "sha256": "a22e46498f9a8d9f73021d654f995c22f2f6334b97495bf828a692b1d4bfa027"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/SettingsScreen.kt",
+      "size": 71676,
+      "sha256": "6511b1a6ad32c389bd01b9dd98856fe3e67e6889c0a42df32e1a5e3d4ad0cb5f"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/TenantDetailAndEviction.kt",
+      "size": 101661,
+      "sha256": "13da8b74d3c90ce2391c171ee84136ab7748f2db4a4e6ae9a5713482e38c48ee"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/TenantsScreen.kt",
+      "size": 70589,
+      "sha256": "483f890049bc4f3828c7b00ab57c072af8d5f9178c19762c296e84f9cba3d02d"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/UnitDetailScreen.kt",
+      "size": 57196,
+      "sha256": "29cbb63d921247eff8fbd12bce96e0038a3fe1e0bc7c2e66cf9e7ee1db7752c0"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/screens/UserAndAboutScreens.kt",
+      "size": 58330,
+      "sha256": "2c7bc8382b4e7b0ad344925eb74a9b125a0c18ec4181beb7ed803225db231ac0"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/theme/Color.kt",
+      "size": 19828,
+      "sha256": "288902914bfe8363931c49cf84a0b8170cab59fbf277ce02d08a1edab61dd7ef"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/theme/Theme.kt",
+      "size": 9087,
+      "sha256": "b27bd055853a5fc2c930789f9747598a2ca8bb0344f7e4a0e4c687eb884e8083"
+    },
+    {
+      "path": "app/src/main/java/com/example/ui/theme/Type.kt",
+      "size": 5283,
+      "sha256": "2f634244573a601e816cee5898ec93d16a11d9b15810bb175529f8be03304b9a"
+    },
+    {
+      "path": "app/src/main/java/com/example/utils/BackupManager.kt",
+      "size": 54704,
+      "sha256": "0ab89008085dbe94af9a4a8dbcc2a6201eb9c4b0964eeb1eeae60af47b700c82"
+    },
+    {
+      "path": "app/src/main/java/com/example/utils/Formatters.kt",
+      "size": 6808,
+      "sha256": "e6c0e46e1b665e3056eb82928d7c3ca057490db1ae2797448f83b508bc602930"
+    },
+    {
+      "path": "app/src/main/java/com/example/utils/ReportExporter.kt",
+      "size": 106597,
+      "sha256": "99e0db54c5f49f5f0489a9106bc492363636a9a63e013f9ec9214a4287c1ec89"
+    },
+    {
+      "path": "app/src/main/res/drawable/ic_launcher_background.xml",
+      "size": 292,
+      "sha256": "aca6e7dbbb4f2e084b5b17b885dd82c8c7aa4832b9cc64179479dff073d492f8"
+    },
+    {
+      "path": "app/src/main/res/drawable/ic_launcher_foreground.xml",
+      "size": 2168,
+      "sha256": "a20482c06ecf343f1ccfc60da2eb3e04b778a6c62a22d7f6fa4c4d82c57ec8ef"
+    },
+    {
+      "path": "app/src/main/res/drawable/ic_notification_aqar.xml",
+      "size": 337,
+      "sha256": "89ec1fc9ab2bc6d977a5e7150a984c9878211420f136a15d55512d2871329290"
+    },
+    {
+      "path": "app/src/main/res/drawable/ic_whatsapp.xml",
+      "size": 1446,
+      "sha256": "5ee54e6a323e5e374a0aaaa2bc57d3f9e0879e9557e79e1bde6fc0241ff19e0f"
+    },
+    {
+      "path": "app/src/main/res/drawable/logo_aqar_plus.xml",
+      "size": 12158,
+      "sha256": "68f90ace3186f30a903877e48f4b5e1950ab2e7aab6774dcd61ac8e2a1fab133"
+    },
+    {
+      "path": "app/src/main/res/font/almarai.ttf",
+      "size": 42188,
+      "sha256": "ab569ecc0e440284413c1cf38cf7280ef3bcbff9b9355a3e8e66353f55c26fd3"
+    },
+    {
+      "path": "app/src/main/res/font/amiri.ttf",
+      "size": 47956,
+      "sha256": "29b9d92170bb598cf0affcaa4e7fb3586de79e56fb3a354d6202372a55a3fc82"
+    },
+    {
+      "path": "app/src/main/res/font/cairo.ttf",
+      "size": 33672,
+      "sha256": "35c8dbf3a9392d941aab50eb998ef2edade086a2030357e5eb2d542ee36d6534"
+    },
+    {
+      "path": "app/src/main/res/font/plus_jakarta_sans.ttf",
+      "size": 29468,
+      "sha256": "3632e5fe3fbece3917f7347ba91fbb6fa06d120af55b387f1e2067c170f92faf"
+    },
+    {
+      "path": "app/src/main/res/font/readex_pro.ttf",
+      "size": 32492,
+      "sha256": "5258bee6fc6ea5ac1d24482087d4432f4d45e955b419567b78b233c74ff1b892"
+    },
+    {
+      "path": "app/src/main/res/font/tajawal.ttf",
+      "size": 24988,
+      "sha256": "e111099aab7cb1fe497dc2165053f4615a82bcf63e04e5dad3eb861d34fb416d"
+    },
+    {
+      "path": "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+      "size": 344,
+      "sha256": "6d0988175971f41bdc83eadb144af3d84c40052fa125e90edbe7d89227be4b25"
+    },
+    {
+      "path": "app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
+      "size": 344,
+      "sha256": "6d0988175971f41bdc83eadb144af3d84c40052fa125e90edbe7d89227be4b25"
+    },
+    {
+      "path": "app/src/main/res/mipmap-hdpi/ic_launcher.png",
+      "size": 5851,
+      "sha256": "20b5424f432d4b423b622f4143158fd2347112ca01e13e16e5ba6b7cac7dc42d"
+    },
+    {
+      "path": "app/src/main/res/mipmap-hdpi/ic_launcher_round.png",
+      "size": 7197,
+      "sha256": "11daead3f39c7644c1b9640d2c02335bd600f56373c830d42c8d11e9615eaafe"
+    },
+    {
+      "path": "app/src/main/res/mipmap-mdpi/ic_launcher.png",
+      "size": 3681,
+      "sha256": "81aead0f9a8002e2ca50c0ead0bd644c8e57cae00b6eaab7a6f804e6a10b82b3"
+    },
+    {
+      "path": "app/src/main/res/mipmap-mdpi/ic_launcher_round.png",
+      "size": 4481,
+      "sha256": "7d522312bd1836829ee75b9f32a089d381c254a0608be95368d1c4326b25beba"
+    },
+    {
+      "path": "app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+      "size": 7831,
+      "sha256": "104f594a1e8ef3deca03a155077de36cf6724fd5e4c84d14003d2227bde69ddc"
+    },
+    {
+      "path": "app/src/main/res/mipmap-xhdpi/ic_launcher_round.png",
+      "size": 9709,
+      "sha256": "4922d244ef3b0a86137a6bf53e47ad86e371617c867a7d82729ff75c79496d04"
+    },
+    {
+      "path": "app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+      "size": 11990,
+      "sha256": "116b527fff4c293c733708090f635efb5cc66a3cb445ac2806199ad5a7fb215c"
+    },
+    {
+      "path": "app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png",
+      "size": 14944,
+      "sha256": "2d0de6456213c6639a5da82524e212606f292120401e10804d32321e663be4e6"
+    },
+    {
+      "path": "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+      "size": 16349,
+      "sha256": "329d413fd6a739b8cd113f9cc23db333e972370879adf775a5a795a61c7318a3"
+    },
+    {
+      "path": "app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png",
+      "size": 20262,
+      "sha256": "602d2f2ea5945d2c91714af42a9caf65e87cf8d1622c93da3267720a74de9fca"
+    },
+    {
+      "path": "app/src/main/res/raw/auth_config_single_account.json",
+      "size": 430,
+      "sha256": "cd55c2d2461c465c03e72bfb29d9a22b04d5843966b208694137ee2811ac579f"
+    },
+    {
+      "path": "app/src/main/res/values/colors.xml",
+      "size": 379,
+      "sha256": "57681038afd005dcd260eabdd6d16619709c4a3fe20324362ea00e093e85b5fd"
+    },
+    {
+      "path": "app/src/main/res/values/strings.xml",
+      "size": 72,
+      "sha256": "613cb9da2723d69f6a64aecc919427f8e96033415944fb0b4782433080e44eb6"
+    },
+    {
+      "path": "app/src/main/res/values/themes.xml",
+      "size": 155,
+      "sha256": "e8288b65767f4f28854d168c7b19c308579d3703bdf3fc26c2b266e19148f465"
+    },
+    {
+      "path": "app/src/main/res/xml/backup_rules.xml",
+      "size": 479,
+      "sha256": "173c90cbeb773e6a65b430581a85720dc5c7ddba17d543cfefe3d2aed9b9a7a4"
+    },
+    {
+      "path": "app/src/main/res/xml/data_extraction_rules.xml",
+      "size": 552,
+      "sha256": "30ae995624fd57d839bf0d638900f8d2c17c703d6e7d6c8640708a8a7cac2402"
+    },
+    {
+      "path": "app/src/main/res/xml/file_paths.xml",
+      "size": 323,
+      "sha256": "4113da155242200342d746d7376c2cb48538c0af42c92829b85f1f70c09105ad"
+    },
+    {
+      "path": "app/src/test/java/com/example/ExampleRobolectricTest.kt",
+      "size": 8749,
+      "sha256": "eedd7345d97a6ed6052aa574c735f86bce5b006c60b01dea70fc2f54d37cc912"
+    },
+    {
+      "path": "app/src/test/java/com/example/ExampleUnitTest.kt",
+      "size": 325,
+      "sha256": "23f42e47e120caa28734bae3302e7277bbd805e597302f7cb79354641d441cdb"
+    },
+    {
+      "path": "app/src/test/java/com/example/ExportVerificationRobolectricTest.kt",
+      "size": 36514,
+      "sha256": "377453bad886e18936b79ba86840670c750b9ca1abf59c2571a81b6e498734b9"
+    },
+    {
+      "path": "app/src/test/java/com/example/FormsInteractionRobolectricTest.kt",
+      "size": 27060,
+      "sha256": "ab35da1eca17b62a382bd09c77c07819199497418ec800bc52d27dd85b527a61"
+    },
+    {
+      "path": "app/src/test/java/com/example/LocalizationRobolectricTest.kt",
+      "size": 10910,
+      "sha256": "330b45b139fbd7f1f8386dca00961670a44c581e1d053a8d395b80bd8f61f3f7"
+    },
+    {
+      "path": "app/src/test/java/com/example/MarketingLeadsWorkflowRobolectricTest.kt",
+      "size": 21891,
+      "sha256": "e5ce15d4526520d79a1ea0a8ffe524c49decb4ab22c22fee78d2c2bcb648fa4e"
+    },
+    {
+      "path": "app/src/test/java/com/example/MarketingOfferMediaSharingRobolectricTest.kt",
+      "size": 22189,
+      "sha256": "90aa64f110c53861a20962046731ed4f81526b67897ec5ad650e1b9f67cea7a2"
+    },
+    {
+      "path": "app/src/test/java/com/example/MicrosoftToDoComprehensiveAuditTest.kt",
+      "size": 42736,
+      "sha256": "2d0fd7a564b024ff9de573e77c65fb9b6c4a6e096109c96b2e05345a3d7fe3f9"
+    },
+    {
+      "path": "app/src/test/java/com/example/MicrosoftToDoMigrationRobolectricTest.kt",
+      "size": 35728,
+      "sha256": "34e692494bb5668d01431556cdd2b0ef75712300707c58c73ed09ad867abf365"
+    },
+    {
+      "path": "app/src/test/java/com/example/NavigationAndListResetRobolectricTest.kt",
+      "size": 33994,
+      "sha256": "5051f5c35a2334f22666d8dae22266bea667677d6330de886a995b000464a25e"
+    },
+    {
+      "path": "app/src/test/java/com/example/NotificationsSystemRobolectricTest.kt",
+      "size": 29897,
+      "sha256": "0146dcbffde4e0e10ff3766d2324136e8bc18dfff876b89313034b372fbde6b7"
+    },
+    {
+      "path": "app/src/test/java/com/example/PropertyUnitWorkflowRobolectricTest.kt",
+      "size": 33243,
+      "sha256": "41e6417aa1c03479a687cd0563954ca04cb2338e2bd835ecf9bfc79b097b05cd"
+    },
+    {
+      "path": "app/src/test/java/com/example/QuickAddAndBottomBarRobolectricTest.kt",
+      "size": 11405,
+      "sha256": "e66f9cac5ca4c41c0c148e7578ededf5b3c22508cbd27fad9eeda65285e78153"
+    },
+    {
+      "path": "app/src/test/java/com/example/ThemeContrastAndCustomizationRobolectricTest.kt",
+      "size": 15869,
+      "sha256": "63deb52fdad6325b877f105b08bd8c38c9ebbc180a621be2af65a223bba85d38"
+    },
+    {
+      "path": "gradle/libs.versions.toml",
+      "size": 7339,
+      "sha256": "e2801a6a176186a4adf3e830ac116becb0a75044757b3b6eb6c4d4ba7bea73e5"
+    },
+    {
+      "path": "gradle/wrapper/gradle-wrapper.properties",
+      "size": 252,
+      "sha256": "a180163249c7252412ddaee1c7adcf59f6494b1183136f690fbd9a3b8aaed00e"
+    },
+    {
+      "path": "public/assets/aistudio/Image_15_138b9df1.markdown",
+      "size": 8991,
+      "sha256": "138b9df1faed04793cbf571e5d1c5e54a952c47b13716adfac64fb2a315a89b8"
+    },
+    {
+      "path": "public/assets/aistudio/Image_9_138b9df1.markdown",
+      "size": 8991,
+      "sha256": "138b9df1faed04793cbf571e5d1c5e54a952c47b13716adfac64fb2a315a89b8"
+    },
+    {
+      "path": "public/assets/aistudio/Logp_Aqar_plus_e7b4725d.svg",
+      "size": 9328,
+      "sha256": "e7b4725d177049f5845271a4c316d299a06b11512a9f0d855a91383a0c763b9b"
+    },
+    {
+      "path": "public/assets/aistudio/Paste_November_21__2026_-_10_15PM_771ed2b7",
+      "size": 59964,
+      "sha256": "771ed2b7a0dc28590141000be1a4fd65e60cccf4df577c509a4755d2941fe013"
+    },
+    {
+      "path": "public/assets/aistudio/Screenshot_20261118-183844_b2d88e8f.png",
+      "size": 17639,
+      "sha256": "b2d88e8fd1073749f8238273c6c0575e65c78266ad0f53628fc85b7280be8476"
+    },
+    {
+      "path": "public/assets/aistudio/icon_963fe2e8.svg",
+      "size": 1710,
+      "sha256": "963fe2e8e9ec3c84ce4e2154c11173ed1a1c75eccb25a7718a9d8f8ddf916a23"
+    }
+  ]
+}

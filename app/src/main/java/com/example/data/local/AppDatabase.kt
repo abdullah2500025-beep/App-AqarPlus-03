@@ -1,11 +1,17 @@
 package com.example.data.local
 
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.io.File
 
 @Database(
     entities = [
@@ -21,11 +27,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CommunicationTemplateEntity::class,
         UserAccountEntity::class,
         NotificationLogEntity::class,
-        PaymentCollectionEntity::class,
-        ContractAuditLogEntity::class,
-        ActivityLogEntity::class
+        LeaseGroupEntity::class,
+        LeaseGroupUnitCrossRef::class,
+        PersonUnitRoleEntity::class,
+        ImportedAttachmentEntity::class,
+        ImportBatchEntity::class,
+        ImportItemLogEntity::class,
+        FormDraftEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -41,11 +51,19 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun communicationTemplateDao(): CommunicationTemplateDao
     abstract fun userAccountDao(): UserAccountDao
     abstract fun notificationLogDao(): NotificationLogDao
-    abstract fun paymentCollectionDao(): PaymentCollectionDao
-    abstract fun contractAuditLogDao(): ContractAuditLogDao
-    abstract fun activityLogDao(): ActivityLogDao
+    abstract fun leaseGroupDao(): LeaseGroupDao
+    abstract fun personUnitRoleDao(): PersonUnitRoleDao
+    abstract fun importedAttachmentDao(): ImportedAttachmentDao
+    abstract fun importBatchDao(): ImportBatchDao
+    abstract fun formDraftDao(): FormDraftDao
 
     companion object {
+        private const val TAG = "AppDatabase"
+        internal const val DATABASE_NAME = "emerald_estate_db"
+        internal const val CURRENT_DB_VERSION = 13
+        internal const val EXPECTED_V12_IDENTITY_HASH = "e3f12a0894d14cdc12c3dc1a60346c2b"
+        internal const val EXPECTED_V13_IDENTITY_HASH = "df3b51c7855f1a4b02dd6b68d28ffe1a"
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -246,138 +264,261 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATION_10_11 = object : Migration(10, 11) {
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE tenants ADD COLUMN totalContractRent REAL NOT NULL DEFAULT 0.0")
-                db.execSQL("ALTER TABLE tenants ADD COLUMN firstDueDateMillis INTEGER")
-                db.execSQL("ALTER TABLE tenants ADD COLUMN installmentsCount INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE tenants ADD COLUMN contractVersion INTEGER NOT NULL DEFAULT 1")
-
-                db.execSQL("ALTER TABLE custom_schedules ADD COLUMN installmentIndex INTEGER NOT NULL DEFAULT 0")
-
-                db.execSQL("ALTER TABLE payments ADD COLUMN scheduleUid TEXT")
-                db.execSQL("ALTER TABLE payments ADD COLUMN installmentNumber INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE payments ADD COLUMN installmentsTotal INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE payments ADD COLUMN paidAmount REAL NOT NULL DEFAULT 0.0")
-                db.execSQL("ALTER TABLE payments ADD COLUMN isManuallyEdited INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE payments ADD COLUMN contractVersion INTEGER NOT NULL DEFAULT 1")
-                db.execSQL("ALTER TABLE payments ADD COLUMN cancelledAtMillis INTEGER")
-                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_payments_scheduleUid ON payments(scheduleUid)")
-
-                db.execSQL("UPDATE payments SET paidAmount = amount WHERE status = 'PAID' AND paidAmount = 0.0")
-                db.execSQL("UPDATE payments SET status = 'SCHEDULED' WHERE status = 'PENDING'")
-
                 db.execSQL(
                     """
-                    CREATE TABLE IF NOT EXISTS payment_collections (
+                    CREATE TABLE IF NOT EXISTS lease_groups (
                         id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        paymentId INTEGER NOT NULL,
-                        receiptNumber TEXT NOT NULL,
-                        tenantId INTEGER,
                         propertyId INTEGER,
-                        unitId INTEGER,
-                        amount REAL NOT NULL,
-                        paymentMethod TEXT NOT NULL,
-                        collectedAtMillis INTEGER NOT NULL,
-                        notes TEXT NOT NULL,
-                        createdAt INTEGER NOT NULL,
-                        FOREIGN KEY(paymentId) REFERENCES payments(id) ON DELETE CASCADE
-                    )
-                    """.trimIndent()
-                )
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_payment_collections_paymentId ON payment_collections(paymentId)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_payment_collections_tenantId ON payment_collections(tenantId)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_payment_collections_propertyId ON payment_collections(propertyId)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_payment_collections_unitId ON payment_collections(unitId)")
-                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_payment_collections_receiptNumber ON payment_collections(receiptNumber)")
-
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS contract_audit_logs (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        tenantId INTEGER NOT NULL,
-                        contractVersion INTEGER NOT NULL,
-                        actionType TEXT NOT NULL,
-                        summary TEXT NOT NULL,
-                        createdAt INTEGER NOT NULL,
-                        FOREIGN KEY(tenantId) REFERENCES tenants(id) ON DELETE CASCADE
-                    )
-                    """.trimIndent()
-                )
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_contract_audit_logs_tenantId ON contract_audit_logs(tenantId)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_contract_audit_logs_createdAt ON contract_audit_logs(createdAt)")
-            }
-        }
-
-        val MIGRATION_11_12 = object : Migration(11, 12) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE properties ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE properties ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE units ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE units ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE tenants ADD COLUMN iconKey TEXT NOT NULL DEFAULT 'PERSON'")
-                db.execSQL("ALTER TABLE tenants ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE tenants ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE payments ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE payments ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE payment_collections ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE payment_collections ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE expenses ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE expenses ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE marketing_offers ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE marketing_offers ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE marketing_leads ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE marketing_leads ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE task_events ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE task_events ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE communication_templates ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE communication_templates ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL("ALTER TABLE user_accounts ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE user_accounts ADD COLUMN deletedAtMillis INTEGER")
-
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS activity_logs (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        actionUid TEXT NOT NULL,
-                        operationType TEXT NOT NULL,
-                        entityType TEXT NOT NULL,
-                        entityId INTEGER NOT NULL,
                         title TEXT NOT NULL,
-                        summary TEXT NOT NULL,
-                        beforeSnapshotJson TEXT NOT NULL,
-                        afterSnapshotJson TEXT NOT NULL,
-                        isUndoable INTEGER NOT NULL,
-                        nonUndoableReason TEXT NOT NULL,
-                        isUndone INTEGER NOT NULL,
-                        undoneAtMillis INTEGER,
-                        undoneByLogId INTEGER,
+                        rentAmount REAL NOT NULL,
+                        currencyCode TEXT NOT NULL,
+                        paymentCycle TEXT NOT NULL,
+                        dueDayOfMonth INTEGER,
+                        dueMonthOfYear INTEGER,
+                        reminderHour INTEGER,
+                        reminderMinute INTEGER,
+                        notes TEXT NOT NULL,
+                        sourceSystem TEXT NOT NULL,
+                        sourceListId TEXT NOT NULL,
+                        sourceTaskId TEXT NOT NULL,
+                        sourceBatchId INTEGER,
                         createdAt INTEGER NOT NULL
                     )
                     """.trimIndent()
                 )
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_activity_logs_entityType ON activity_logs(entityType)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_activity_logs_entityId ON activity_logs(entityId)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS index_activity_logs_createdAt ON activity_logs(createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_lease_groups_propertyId ON lease_groups(propertyId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_lease_groups_sourceBatchId ON lease_groups(sourceBatchId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS lease_group_units (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        leaseGroupId INTEGER NOT NULL,
+                        unitId INTEGER NOT NULL,
+                        FOREIGN KEY(leaseGroupId) REFERENCES lease_groups(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(unitId) REFERENCES units(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_lease_group_units_leaseGroupId_unitId ON lease_group_units(leaseGroupId, unitId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_lease_group_units_unitId ON lease_group_units(unitId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS person_unit_roles (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        tenantId INTEGER NOT NULL,
+                        unitId INTEGER,
+                        leaseGroupId INTEGER,
+                        role TEXT NOT NULL,
+                        isPrimaryContact INTEGER NOT NULL,
+                        whatsappLink TEXT NOT NULL,
+                        phoneOverride TEXT NOT NULL,
+                        notes TEXT NOT NULL,
+                        sourceSystem TEXT NOT NULL,
+                        sourceTaskId TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        FOREIGN KEY(tenantId) REFERENCES tenants(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(unitId) REFERENCES units(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_person_unit_roles_tenantId ON person_unit_roles(tenantId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_person_unit_roles_unitId ON person_unit_roles(unitId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_person_unit_roles_leaseGroupId ON person_unit_roles(leaseGroupId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS imported_attachments (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        propertyId INTEGER,
+                        unitId INTEGER,
+                        tenantId INTEGER,
+                        leaseGroupId INTEGER,
+                        fileName TEXT NOT NULL,
+                        localPath TEXT NOT NULL,
+                        mimeType TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        sizeBytes INTEGER NOT NULL,
+                        sha256 TEXT NOT NULL,
+                        validationStatus TEXT NOT NULL,
+                        failureReason TEXT NOT NULL,
+                        externalUrl TEXT NOT NULL,
+                        sourceSystem TEXT NOT NULL,
+                        sourceListId TEXT NOT NULL,
+                        sourceTaskId TEXT NOT NULL,
+                        sourceAttachmentId TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_imported_attachments_tenantId ON imported_attachments(tenantId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_imported_attachments_unitId ON imported_attachments(unitId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_imported_attachments_propertyId ON imported_attachments(propertyId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_imported_attachments_leaseGroupId ON imported_attachments(leaseGroupId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_imported_attachments_sha256 ON imported_attachments(sha256)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_imported_attachments_sourceAttachmentId ON imported_attachments(sourceAttachmentId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS import_batches (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        sourceSystem TEXT NOT NULL,
+                        accountEmail TEXT NOT NULL,
+                        accountName TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        totalItems INTEGER NOT NULL,
+                        processedItems INTEGER NOT NULL,
+                        importedProperties INTEGER NOT NULL,
+                        importedUnits INTEGER NOT NULL,
+                        importedTenants INTEGER NOT NULL,
+                        importedLeaseGroups INTEGER NOT NULL,
+                        importedPayments INTEGER NOT NULL,
+                        importedAttachments INTEGER NOT NULL,
+                        skippedDuplicates INTEGER NOT NULL,
+                        needsReviewCount INTEGER NOT NULL,
+                        failedFilesCount INTEGER NOT NULL,
+                        rawSnapshotJson TEXT NOT NULL,
+                        checkpointJson TEXT NOT NULL,
+                        startedAt INTEGER NOT NULL,
+                        completedAt INTEGER
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS import_item_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        batchId INTEGER NOT NULL,
+                        sourceSystem TEXT NOT NULL,
+                        sourceKey TEXT NOT NULL,
+                        contentHash TEXT NOT NULL,
+                        entityType TEXT NOT NULL,
+                        targetEntityId INTEGER,
+                        status TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        FOREIGN KEY(batchId) REFERENCES import_batches(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_import_item_logs_batchId ON import_item_logs(batchId)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_import_item_logs_sourceSystem_sourceKey ON import_item_logs(sourceSystem, sourceKey)")
+            }
+        }
+
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE properties ADD COLUMN sourceSystem TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE properties ADD COLUMN sourceListId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE properties ADD COLUMN sourceKey TEXT")
+                db.execSQL("ALTER TABLE properties ADD COLUMN sourceContentHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE properties ADD COLUMN lastSyncedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE properties ADD COLUMN isManuallyEdited INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_properties_sourceSystem_sourceKey ON properties(sourceSystem, sourceKey)")
+
+                db.execSQL("ALTER TABLE units ADD COLUMN sourceSystem TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE units ADD COLUMN sourceListId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE units ADD COLUMN sourceTaskId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE units ADD COLUMN sourceKey TEXT")
+                db.execSQL("ALTER TABLE units ADD COLUMN sourceContentHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE units ADD COLUMN lastSyncedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE units ADD COLUMN isManuallyEdited INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_units_sourceSystem_sourceKey ON units(sourceSystem, sourceKey)")
+
+                db.execSQL("ALTER TABLE tenants ADD COLUMN sourceSystem TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tenants ADD COLUMN sourceListId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tenants ADD COLUMN sourceTaskId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tenants ADD COLUMN sourceKey TEXT")
+                db.execSQL("ALTER TABLE tenants ADD COLUMN sourceContentHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tenants ADD COLUMN lastSyncedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE tenants ADD COLUMN isManuallyEdited INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_tenants_sourceSystem_sourceKey ON tenants(sourceSystem, sourceKey)")
+
+                db.execSQL("ALTER TABLE payments ADD COLUMN sourceSystem TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE payments ADD COLUMN sourceListId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE payments ADD COLUMN sourceTaskId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE payments ADD COLUMN sourceKey TEXT")
+                db.execSQL("ALTER TABLE payments ADD COLUMN sourceContentHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE payments ADD COLUMN lastSyncedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE payments ADD COLUMN isManuallyEdited INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_payments_sourceSystem_sourceKey ON payments(sourceSystem, sourceKey)")
+
+                db.execSQL("ALTER TABLE expenses ADD COLUMN sourceSystem TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN sourceListId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN sourceTaskId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN sourceKey TEXT")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN sourceContentHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN lastSyncedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN isManuallyEdited INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_expenses_sourceSystem_sourceKey ON expenses(sourceSystem, sourceKey)")
+
+                db.execSQL("ALTER TABLE task_events ADD COLUMN sourceSystem TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE task_events ADD COLUMN sourceListId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE task_events ADD COLUMN sourceTaskId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE task_events ADD COLUMN sourceKey TEXT")
+                db.execSQL("ALTER TABLE task_events ADD COLUMN sourceContentHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE task_events ADD COLUMN lastSyncedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE task_events ADD COLUMN isManuallyEdited INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_task_events_sourceSystem_sourceKey ON task_events(sourceSystem, sourceKey)")
+
+                db.execSQL("ALTER TABLE lease_groups ADD COLUMN sourceKey TEXT")
+                db.execSQL("ALTER TABLE lease_groups ADD COLUMN sourceContentHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE lease_groups ADD COLUMN lastSyncedAtMillis INTEGER")
+                db.execSQL("ALTER TABLE lease_groups ADD COLUMN isManuallyEdited INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_lease_groups_sourceSystem_sourceKey ON lease_groups(sourceSystem, sourceKey)")
+
+                db.execSQL("ALTER TABLE person_unit_roles ADD COLUMN sourceKey TEXT")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_person_unit_roles_sourceSystem_sourceKey ON person_unit_roles(sourceSystem, sourceKey)")
+
+                db.execSQL("ALTER TABLE imported_attachments ADD COLUMN sourceKey TEXT")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_imported_attachments_sourceSystem_sourceKey ON imported_attachments(sourceSystem, sourceKey)")
+            }
+        }
+
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `form_drafts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `draftUuid` TEXT NOT NULL,
+                        `formType` TEXT NOT NULL,
+                        `targetRecordId` INTEGER,
+                        `status` TEXT NOT NULL,
+                        `displayTitle` TEXT NOT NULL,
+                        `summarySubtitle` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `customFieldsJson` TEXT NOT NULL,
+                        `relationsJson` TEXT NOT NULL,
+                        `attachmentsJson` TEXT NOT NULL,
+                        `currentSectionIndex` INTEGER NOT NULL,
+                        `lastFocusedFieldKey` TEXT NOT NULL,
+                        `schemaVersion` INTEGER NOT NULL,
+                        `convertedEntityId` INTEGER,
+                        `approvedAtMillis` INTEGER,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_form_drafts_draftUuid` ON `form_drafts` (`draftUuid`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_form_drafts_formType_status` ON `form_drafts` (`formType`, `status`)")
             }
         }
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
+                INSTANCE?.let { return@synchronized it }
+                val appContext = context.applicationContext
+                val legacyStagingFile = prepareLegacySnapshotIfIncompatible(appContext)
                 val instance = Room.databaseBuilder(
-                    context.applicationContext,
+                    appContext,
                     AppDatabase::class.java,
-                    "emerald_estate_db"
+                    DATABASE_NAME
                 )
                     .addMigrations(
                         MIGRATION_1_2,
@@ -390,12 +531,311 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .build()
+                if (legacyStagingFile != null) {
+                    migrateRowsFromLegacySnapshot(instance, legacyStagingFile)
+                }
                 INSTANCE = instance
                 instance
             }
+        }
+
+        @VisibleForTesting
+        internal fun resetInstanceForTest() {
+            synchronized(this) {
+                runCatching { INSTANCE?.close() }
+                INSTANCE = null
+            }
+        }
+
+        private fun prepareLegacySnapshotIfIncompatible(appContext: Context): File? {
+            val dbFile = appContext.getDatabasePath(DATABASE_NAME)
+            val stagingFile = File(dbFile.parentFile ?: appContext.filesDir, "${DATABASE_NAME}_legacy_reconcile.db")
+            deleteSqliteAuxFiles(stagingFile)
+            if (!dbFile.exists() || dbFile.length() == 0L) {
+                return null
+            }
+
+            var rawDb: SQLiteDatabase? = null
+            return try {
+                rawDb = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READWRITE)
+                val userVersion = rawDb.version
+                if (userVersion in 1 until 12) {
+                    // Valid v1..v11 schema: leave untouched for Room MIGRATION_1_2..MIGRATION_12_13
+                    return null
+                }
+
+                val diskHash = runCatching {
+                    rawDb.rawQuery(
+                        "SELECT identity_hash FROM room_master_table WHERE id = 42 LIMIT 1",
+                        null
+                    ).use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                }.getOrNull()
+
+                if (userVersion == 12 && diskHash == EXPECTED_V12_IDENTITY_HASH) {
+                    // Canonical v12 schema: leave untouched for Room MIGRATION_12_13
+                    return null
+                }
+
+                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V13_IDENTITY_HASH) {
+                    return null
+                }
+
+                Log.w(
+                    TAG,
+                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V13_IDENTITY_HASH). Staging snapshot for reconciliation."
+                )
+                runCatching {
+                    rawDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                }
+                rawDb.close()
+                rawDb = null
+
+                dbFile.copyTo(stagingFile, overwrite = true)
+                appContext.deleteDatabase(DATABASE_NAME)
+                stagingFile
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed inspecting existing database; resetting to clean Room schema.", e)
+                runCatching { rawDb?.close() }
+                rawDb = null
+                runCatching {
+                    if (dbFile.exists() && !stagingFile.exists()) {
+                        dbFile.copyTo(stagingFile, overwrite = true)
+                    }
+                }
+                appContext.deleteDatabase(DATABASE_NAME)
+                if (stagingFile.exists()) stagingFile else null
+            } finally {
+                runCatching { rawDb?.close() }
+            }
+        }
+
+        private fun deleteSqliteAuxFiles(baseFile: File) {
+            baseFile.delete()
+            File("${baseFile.path}-wal").delete()
+            File("${baseFile.path}-shm").delete()
+            File("${baseFile.path}-journal").delete()
+        }
+
+        private data class TargetColumnMeta(
+            val name: String,
+            val type: String,
+            val notNull: Boolean
+        )
+
+        private fun migrateRowsFromLegacySnapshot(instance: AppDatabase, legacyStagingFile: File) {
+            val targetDb = instance.openHelper.writableDatabase
+            var legacyDb: SQLiteDatabase? = null
+            try {
+                legacyDb = SQLiteDatabase.openDatabase(
+                    legacyStagingFile.path,
+                    null,
+                    SQLiteDatabase.OPEN_READONLY
+                )
+                val legacyTables = mutableSetOf<String>()
+                legacyDb.rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        legacyTables.add(c.getString(0))
+                    }
+                }
+
+                val orderedTargetTables = listOf(
+                    "properties",
+                    "units",
+                    "tenants",
+                    "custom_schedules",
+                    "payments",
+                    "expenses",
+                    "marketing_offers",
+                    "marketing_leads",
+                    "task_events",
+                    "communication_templates",
+                    "user_accounts",
+                    "notification_logs",
+                    "lease_groups",
+                    "lease_group_units",
+                    "person_unit_roles",
+                    "imported_attachments",
+                    "import_batches",
+                    "import_item_logs",
+                    "form_drafts"
+                )
+
+                targetDb.execSQL("PRAGMA foreign_keys = OFF")
+                targetDb.beginTransaction()
+                try {
+                    for (tableName in orderedTargetTables) {
+                        if (tableName !in legacyTables) continue
+                        copyTableRows(
+                            legacyDb = legacyDb,
+                            targetDb = targetDb,
+                            tableName = tableName
+                        )
+                    }
+                    cleanupOrphanedForeignKeys(targetDb)
+                    targetDb.setTransactionSuccessful()
+                } finally {
+                    targetDb.endTransaction()
+                    targetDb.execSQL("PRAGMA foreign_keys = ON")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Legacy row reconciliation failed; keeping clean canonical v13 schema.", e)
+            } finally {
+                runCatching { legacyDb?.close() }
+                deleteSqliteAuxFiles(legacyStagingFile)
+            }
+        }
+
+        private fun copyTableRows(
+            legacyDb: SQLiteDatabase,
+            targetDb: SupportSQLiteDatabase,
+            tableName: String
+        ) {
+            val targetColumns = mutableListOf<TargetColumnMeta>()
+            targetDb.query("PRAGMA table_info(`$tableName`)").use { c ->
+                val nameIdx = c.getColumnIndexOrThrow("name")
+                val typeIdx = c.getColumnIndexOrThrow("type")
+                val notNullIdx = c.getColumnIndexOrThrow("notnull")
+                while (c.moveToNext()) {
+                    targetColumns.add(
+                        TargetColumnMeta(
+                            name = c.getString(nameIdx),
+                            type = c.getString(typeIdx),
+                            notNull = c.getInt(notNullIdx) != 0
+                        )
+                    )
+                }
+            }
+            if (targetColumns.isEmpty()) return
+
+            val legacyColumns = mutableSetOf<String>()
+            legacyDb.rawQuery("PRAGMA table_info(`$tableName`)", null).use { c ->
+                val nameIdx = c.getColumnIndexOrThrow("name")
+                while (c.moveToNext()) {
+                    legacyColumns.add(c.getString(nameIdx))
+                }
+            }
+            if (legacyColumns.isEmpty()) return
+
+            val whereClause = if ("isDeleted" in legacyColumns) {
+                " WHERE COALESCE(isDeleted, 0) = 0"
+            } else {
+                ""
+            }
+
+            legacyDb.rawQuery("SELECT * FROM `$tableName`$whereClause", null).use { cursor ->
+                val cursorIndexByName = targetColumns.associate { col ->
+                    col.name to cursor.getColumnIndex(col.name)
+                }
+                while (cursor.moveToNext()) {
+                    val values = ContentValues(targetColumns.size)
+                    for (col in targetColumns) {
+                        val srcIdx = cursorIndexByName[col.name] ?: -1
+                        if (srcIdx >= 0) {
+                            when (cursor.getType(srcIdx)) {
+                                Cursor.FIELD_TYPE_NULL -> {
+                                    if (col.notNull) {
+                                        putDefaultForMissingColumn(values, tableName, col)
+                                    } else {
+                                        values.putNull(col.name)
+                                    }
+                                }
+                                Cursor.FIELD_TYPE_INTEGER -> values.put(col.name, cursor.getLong(srcIdx))
+                                Cursor.FIELD_TYPE_FLOAT -> values.put(col.name, cursor.getDouble(srcIdx))
+                                Cursor.FIELD_TYPE_STRING -> {
+                                    val strVal = cursor.getString(srcIdx)
+                                    if (col.name == "sourceKey" && strVal.isBlank()) {
+                                        values.putNull(col.name)
+                                    } else {
+                                        values.put(col.name, strVal)
+                                    }
+                                }
+                                Cursor.FIELD_TYPE_BLOB -> values.put(col.name, cursor.getBlob(srcIdx))
+                            }
+                        } else if (col.notNull) {
+                            putDefaultForMissingColumn(values, tableName, col)
+                        }
+                    }
+                    targetDb.insert(tableName, SQLiteDatabase.CONFLICT_IGNORE, values)
+                }
+            }
+        }
+
+        private fun putDefaultForMissingColumn(
+            values: ContentValues,
+            tableName: String,
+            col: TargetColumnMeta
+        ) {
+            when (col.name) {
+                "propertyType" -> values.put(col.name, PropertyType.APARTMENT_BUILDING.name)
+                "floorsCount", "expectedUnitsCount" -> values.put(col.name, 1)
+                "cardColorKey" -> values.put(col.name, PropertyCardColor.DEFAULT.name)
+                "floor" -> values.put(col.name, "الأرضي")
+                "status" -> values.put(
+                    col.name,
+                    when (tableName) {
+                        "units" -> UnitStatus.VACANT.name
+                        "payments" -> PaymentStatus.PAID.name
+                        "expenses" -> ExpenseStatus.PAID.name
+                        "marketing_leads" -> LeadStatus.NEW.name
+                        "import_batches" -> "COMPLETED"
+                        else -> ""
+                    }
+                )
+                "rentBasis" -> values.put(col.name, RentBasis.ANNUAL.name)
+                "paymentCycle" -> values.put(col.name, PaymentCycle.MONTHLY.name)
+                "isActive" -> values.put(col.name, 1)
+                "category" -> values.put(
+                    col.name,
+                    when (tableName) {
+                        "payments" -> PaymentCategory.RENT.name
+                        "expenses" -> ExpenseCategory.MAINTENANCE.name
+                        "task_events" -> TaskCategory.GENERAL.name
+                        "communication_templates" -> TemplateCategory.CUSTOM.name
+                        "notification_logs" -> NotificationCategory.RENT_PAYMENT.name
+                        "imported_attachments" -> "GENERAL"
+                        else -> ""
+                    }
+                )
+                "paymentMethod" -> values.put(col.name, PaymentMethod.BANK_TRANSFER.name)
+                "currencyCode" -> values.put(col.name, "SAR")
+                "mimeType" -> values.put(col.name, "application/octet-stream")
+                "validationStatus" -> values.put(col.name, "VERIFIED")
+                "role" -> values.put(
+                    col.name,
+                    when (tableName) {
+                        "user_accounts" -> UserRole.OWNER.name
+                        "person_unit_roles" -> UnitPersonRole.TENANT.name
+                        else -> ""
+                    }
+                )
+                "createdAt", "updatedAt", "startedAt", "dueDateMillis", "dateMillis", "leaseStartMillis", "leaseEndMillis" ->
+                    values.put(col.name, System.currentTimeMillis())
+                else -> when {
+                    col.type.contains("INT", ignoreCase = true) -> values.put(col.name, 0L)
+                    col.type.contains("REAL", ignoreCase = true) ||
+                        col.type.contains("FLOA", ignoreCase = true) ||
+                        col.type.contains("DOUB", ignoreCase = true) -> values.put(col.name, 0.0)
+                    else -> values.put(col.name, "")
+                }
+            }
+        }
+
+        private fun cleanupOrphanedForeignKeys(db: SupportSQLiteDatabase) {
+            db.execSQL("DELETE FROM units WHERE propertyId NOT IN (SELECT id FROM properties)")
+            db.execSQL("UPDATE tenants SET unitId = NULL WHERE unitId IS NOT NULL AND unitId NOT IN (SELECT id FROM units)")
+            db.execSQL("DELETE FROM custom_schedules WHERE tenantId NOT IN (SELECT id FROM tenants)")
+            db.execSQL("DELETE FROM lease_group_units WHERE leaseGroupId NOT IN (SELECT id FROM lease_groups) OR unitId NOT IN (SELECT id FROM units)")
+            db.execSQL("DELETE FROM person_unit_roles WHERE tenantId NOT IN (SELECT id FROM tenants) OR (unitId IS NOT NULL AND unitId NOT IN (SELECT id FROM units))")
+            db.execSQL("DELETE FROM import_item_logs WHERE batchId NOT IN (SELECT id FROM import_batches)")
         }
     }
 }

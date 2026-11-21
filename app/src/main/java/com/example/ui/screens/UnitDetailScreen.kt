@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,16 +20,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -62,27 +68,34 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.PaymentEntity
-import com.example.data.local.PaymentMethod
 import com.example.data.local.PaymentStatus
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
-import com.example.domain.payments.MoneyMath
-import com.example.domain.payments.PaymentScheduleEngine
-import com.example.domain.payments.SaudiCalendar
+import com.example.localization.formatFloorDisplay
+import com.example.localization.formatUnitDisplayNumber
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.ui.MainUiState
-import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
+import com.example.ui.components.emeraldFilterChipBorder
+import com.example.ui.components.emeraldFilterChipColors
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
+import java.io.File
 
 @Composable
 fun UnitDetailScreen(
@@ -99,11 +112,24 @@ fun UnitDetailScreen(
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit,
     onBack: () -> Unit,
     onChangeUnitStatus: ((UnitEntity, UnitStatus) -> Unit)? = null,
-    onRecordCollection: ((Long, Double, PaymentMethod, Long, String) -> Unit)? = null
+    isRouteActive: Boolean = true
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
     val context = LocalContext.current
     val currency = uiState.settings.currencySymbol
+    val listState = rememberLazyListState()
+    val statusChipScrollState = rememberScrollState()
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState,
+        scrollStates = listOf(statusChipScrollState)
+    ) {
+        showDeleteConfirm = false
+    }
 
     val unit = uiState.units.find { it.id == unitId }
     if (unit == null) {
@@ -116,9 +142,9 @@ fun UnitDetailScreen(
         ) {
             EmptyStateCard(
                 icon = Icons.Rounded.WarningAmber,
-                title = "الوحدة غير موجودة",
-                subtitle = "ربما تم حذف هذه الوحدة من النظام.",
-                actionLabel = "رجوع",
+                title = tr("الوحدة غير موجودة", "Unit Not Found"),
+                subtitle = tr("ربما تم حذف هذه الوحدة من النظام.", "This unit may have been deleted."),
+                actionLabel = tr("رجوع", "Back"),
                 onActionClick = onBack
             )
         }
@@ -133,12 +159,23 @@ fun UnitDetailScreen(
     val unitPayments = remember(uiState.payments, unit.id) {
         uiState.payments.filter { it.unitId == unit.id }
     }
+    val unitRoles = remember(uiState.personUnitRoles, unit.id) {
+        uiState.personUnitRoles.filter { it.unitId == unit.id }
+    }
+    val unitLeaseGroupIds = remember(uiState.leaseGroupUnits, unit.id) {
+        uiState.leaseGroupUnits.filter { it.unitId == unit.id }.map { it.leaseGroupId }.toSet()
+    }
+    val unitLeaseGroups = remember(uiState.leaseGroups, unitLeaseGroupIds) {
+        uiState.leaseGroups.filter { it.id in unitLeaseGroupIds }
+    }
+    val unitImportedAttachments = remember(uiState.importedAttachments, unit.id) {
+        uiState.importedAttachments.filter { it.unitId == unit.id }
+    }
     val pendingMaintenanceCount = unitExpenses.count { it.statusEnum == ExpenseStatus.PENDING }
     val totalMaintenanceCost = unitExpenses.sumOf { it.amount }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var collectingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -164,16 +201,24 @@ fun UnitDetailScreen(
                                 modifier = Modifier
                                     .size(52.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.primary.copy(alpha = 0.14f)),
+                                    .background(colors.primaryAccent.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.DoorFront, contentDescription = null, tint = colors.primary, modifier = Modifier.size(28.dp))
+                                Icon(Icons.Rounded.DoorFront, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(28.dp))
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
-                                Text("وحدة ${unit.unitNumber}", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                                 Text(
-                                    text = "${property?.name ?: "عقار"} • الدور ${unit.floor}",
+                                    if (isEn) "Unit ${formatUnitDisplayNumber(unit.unitNumber, lang)}" else "وحدة ${unit.unitNumber}",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = if (isEn) {
+                                        "${property?.name ?: "Property"} • ${formatFloorDisplay(unit.floor, lang)}"
+                                    } else {
+                                        "${property?.name ?: "عقار"} • الدور ${unit.floor}"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textMuted
                                 )
@@ -187,7 +232,7 @@ fun UnitDetailScreen(
                             UnitStatus.NOT_ELIGIBLE -> Triple(colors.surfaceSubtle, colors.textMuted, colors.border)
                         }
                         StatusPill(
-                            text = unit.statusEnum.arabicLabel,
+                            text = unit.statusEnum.localizedLabel(lang),
                             containerColor = pillBg,
                             contentColor = pillText,
                             borderColor = pillBorder
@@ -201,17 +246,21 @@ fun UnitDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("القيمة الإيجارية", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                            Text(tr("القيمة الإيجارية", "Rent Amount"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
                             Text(
-                                "${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel})",
+                                "${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)})",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = colors.primary
+                                color = colors.primaryAccent
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("حالات الصيانة", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                            Text(tr("حالات الصيانة", "Maintenance"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
                             Text(
-                                text = if (pendingMaintenanceCount > 0) "$pendingMaintenanceCount قيد التنفيذ" else "${unitExpenses.size} سجل",
+                                text = if (pendingMaintenanceCount > 0) {
+                                    if (isEn) "${Formatters.formatCount(pendingMaintenanceCount)} Pending" else "$pendingMaintenanceCount قيد التنفيذ"
+                                } else {
+                                    if (isEn) "${Formatters.formatCount(unitExpenses.size)} Records" else "${unitExpenses.size} سجل"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = if (pendingMaintenanceCount > 0) colors.error else colors.textPrimary
                             )
@@ -219,19 +268,23 @@ fun UnitDetailScreen(
                     }
 
                     if (unit.notes.isNotBlank()) {
-                        Text("ملاحظات: ${unit.notes}", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                        Text(
+                            if (isEn) "Notes: ${unit.notes}" else "ملاحظات: ${unit.notes}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMuted
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { onEditUnit(unit) },
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.primary),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("تعديل الوحدة", color = colors.primary)
+                            Text(tr("تعديل الوحدة", "Edit Unit"), color = colors.primaryAccent)
                         }
                         OutlinedButton(
                             onClick = { showDeleteConfirm = true },
@@ -241,21 +294,21 @@ fun UnitDetailScreen(
                         ) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("حذف الوحدة", color = colors.error)
+                            Text(tr("حذف الوحدة", "Delete Unit"), color = colors.error)
                         }
                     }
 
                     if (onChangeUnitStatus != null && activeTenant == null) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                "تغيير حالة الوحدة السريع",
+                                tr("تغيير حالة الوحدة السريع", "Quick Unit Status Change"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .horizontalScroll(statusChipScrollState),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf(
@@ -267,12 +320,9 @@ fun UnitDetailScreen(
                                     FilterChip(
                                         selected = selected,
                                         onClick = { onChangeUnitStatus(unit, targetStatus) },
-                                        label = { Text(targetStatus.arabicLabel) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = colors.primary,
-                                            selectedLabelColor = Color.White,
-                                            labelColor = colors.textPrimary
-                                        ),
+                                        label = { Text(targetStatus.localizedLabel(lang)) },
+                                        colors = emeraldFilterChipColors(),
+                                        border = emeraldFilterChipBorder(selected),
                                         modifier = Modifier.testTag("unit_detail_status_${targetStatus.name.lowercase()}")
                                     )
                                 }
@@ -285,7 +335,7 @@ fun UnitDetailScreen(
 
         // 2. Current Tenant Card
         item {
-            Text("المستأجر الحالي", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+            Text(tr("المستأجر الحالي", "Current Tenant"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
         }
 
         item {
@@ -310,19 +360,23 @@ fun UnitDetailScreen(
                                     modifier = Modifier
                                         .size(46.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primary.copy(alpha = 0.14f)),
+                                        .background(colors.primaryAccent.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.primary)
+                                    Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.primaryAccent)
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(activeTenant.fullName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                                     Text(activeTenant.primaryPhone, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                                     Text(
-                                        "ينتهي في ${Formatters.formatDate(activeTenant.leaseEndMillis)} • ${activeTenant.cycleEnum.arabicLabel}",
+                                        if (isEn) {
+                                            "Ends ${Formatters.formatDate(activeTenant.leaseEndMillis)} • ${activeTenant.cycleEnum.localizedLabel(lang)}"
+                                        } else {
+                                            "ينتهي في ${Formatters.formatDate(activeTenant.leaseEndMillis)} • ${activeTenant.cycleEnum.arabicLabel}"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = colors.primary
+                                        color = colors.primaryAccent
                                     )
                                 }
                             }
@@ -340,23 +394,27 @@ fun UnitDetailScreen(
                             ) {
                                 Icon(Icons.Rounded.Call, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("اتصال", color = colors.onPrimary)
+                                Text(tr("اتصال", "Call"), color = colors.onPrimary)
                             }
                             OutlinedButton(
                                 onClick = {
                                     ReportExporter.shareTextToWhatsApp(
                                         context = context,
-                                        message = "مرحباً ${activeTenant.fullName}، بخصوص وحدة ${unit.unitNumber} في ${property?.name ?: ""}: ",
+                                        message = if (isEn) {
+                                            "Hello ${activeTenant.fullName}, regarding unit ${unit.unitNumber} at ${property?.name ?: ""}: "
+                                        } else {
+                                            "مرحباً ${activeTenant.fullName}، بخصوص وحدة ${unit.unitNumber} في ${property?.name ?: ""}: "
+                                        },
                                         targetPhone = activeTenant.primaryPhone
                                     )
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.primary),
+                                border = BorderStroke(1.dp, colors.primaryAccent),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                WhatsAppIcon(contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("واتساب", color = colors.primary)
+                                Text(tr("واتساب", "WhatsApp"), color = colors.primaryAccent)
                             }
                             OutlinedButton(
                                 onClick = { onOpenTenantDetail(activeTenant) },
@@ -364,7 +422,7 @@ fun UnitDetailScreen(
                                 border = BorderStroke(1.dp, colors.border),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("ملف المستأجر", color = colors.textPrimary)
+                                Text(tr("ملف المستأجر", "Profile"), color = colors.textPrimary, maxLines = 1)
                             }
                         }
                     }
@@ -381,10 +439,10 @@ fun UnitDetailScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.Block, contentDescription = null, tint = colors.textMuted)
-                            Text("الوحدة غير مؤهلة للتأجير", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                            Text(tr("الوحدة غير مؤهلة للتأجير", "Unit Ineligible for Lease"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         }
                         Text(
-                            "هذه الوحدة مستبعدة من الوحدات المتاحة للتأجير ولا تُحتسب ضمن نسبة الإشغال أو عروض التسويق.",
+                            tr("هذه الوحدة مستبعدة من الوحدات المتاحة للتأجير ولا تُحتسب ضمن نسبة الإشغال أو عروض التسويق.", "This unit is excluded from available units, occupancy calculations, and marketing offers."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
@@ -396,7 +454,7 @@ fun UnitDetailScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("إتاحة للتأجير (شاغرة)", color = colors.onPrimary)
+                                    Text(tr("إتاحة للتأجير (شاغرة)", "Make Vacant"), color = colors.onPrimary)
                                 }
                             }
                             OutlinedButton(
@@ -405,7 +463,7 @@ fun UnitDetailScreen(
                                 border = BorderStroke(1.dp, colors.border),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("تعديل الوحدة", color = colors.textPrimary)
+                                Text(tr("تعديل الوحدة", "Edit Unit"), color = colors.textPrimary)
                             }
                         }
                     }
@@ -422,10 +480,10 @@ fun UnitDetailScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.Build, contentDescription = null, tint = colors.error)
-                            Text("الوحدة قيد الصيانة حالياً", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.error)
+                            Text(tr("الوحدة قيد الصيانة حالياً", "Unit Currently Under Maintenance"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.error)
                         }
                         Text(
-                            "لا يمكن تسكين مستأجر جديد قبل اكتمال أعمال الصيانة وتحويل الحالة إلى شاغرة.",
+                            tr("لا يمكن تسكين مستأجر جديد قبل اكتمال أعمال الصيانة وتحويل الحالة إلى شاغرة.", "A new tenant cannot be assigned until maintenance is completed and the unit is marked vacant."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textPrimary
                         )
@@ -437,7 +495,7 @@ fun UnitDetailScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("تعيين كشاغرة", color = colors.onPrimary)
+                                    Text(tr("تعيين كشاغرة", "Mark Vacant"), color = colors.onPrimary)
                                 }
                             }
                             OutlinedButton(
@@ -446,7 +504,7 @@ fun UnitDetailScreen(
                                 border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("تسجيل صيانة", color = colors.error)
+                                Text(tr("تسجيل صيانة", "Log Maintenance"), color = colors.error)
                             }
                         }
                     }
@@ -459,8 +517,8 @@ fun UnitDetailScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("الوحدة شاغرة حالياً", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.amberText)
-                        Text("لا يوجد مستأجر مرتبط بهذه الوحدة. يمكنك تسكين مستأجر جديد أو مشاركة عرض الوحدة للتأجير.", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                        Text(tr("الوحدة شاغرة حالياً", "Unit Currently Vacant"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.amberText)
+                        Text(tr("لا يوجد مستأجر مرتبط بهذه الوحدة. يمكنك تسكين مستأجر جديد أو مشاركة عرض الوحدة للتأجير.", "No tenant is assigned to this unit. Assign a tenant or share this listing."), style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { onAssignTenantToUnit(unit) },
@@ -470,20 +528,244 @@ fun UnitDetailScreen(
                             ) {
                                 Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("تسكين مستأجر", color = colors.onPrimary)
+                                Text(tr("تسكين مستأجر", "Assign Tenant"), color = colors.onPrimary)
                             }
                             OutlinedButton(
                                 onClick = {
-                                    val msg = "وحدة متاحة للإيجار: ${property?.name ?: ""} - وحدة ${unit.unitNumber} (الدور ${unit.floor}) بقيمة ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel})"
+                                    val msg = if (isEn) {
+                                        "Unit available for rent: ${property?.name ?: ""} - Unit ${unit.unitNumber} (${formatFloorDisplay(unit.floor, lang)}) at ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)})"
+                                    } else {
+                                        "وحدة متاحة للإيجار: ${property?.name ?: ""} - وحدة ${unit.unitNumber} (الدور ${unit.floor}) بقيمة ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel})"
+                                    }
                                     ReportExporter.shareTextToWhatsApp(context, msg)
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.primary),
+                                border = BorderStroke(1.dp, colors.primaryAccent),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                WhatsAppIcon(contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("مشاركة العرض", color = colors.primary)
+                                Text(tr("مشاركة العرض", "Share Offer"), color = colors.primaryAccent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2B. Linked People & Roles + Multi-Unit Lease Groups + Imported Attachments
+        if (unitLeaseGroups.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = tr("مجموعة الإيجار المستوردة", "Imported Lease Group"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        unitLeaseGroups.forEach { group ->
+                            val reminderStr = if (group.reminderHour != null && group.reminderMinute != null) {
+                                String.format(java.util.Locale.US, "%02d:%02d", group.reminderHour, group.reminderMinute)
+                            } else null
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.canvasBg,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(group.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    Text(
+                                        text = "${Formatters.formatAmount(group.rentAmount, currency)} (${group.cycleEnum.localizedLabel(lang)})" +
+                                            (group.dueDayOfMonth?.let { " • " + lLang(lang, "يوم الاستحقاق: $it", "Due day: $it") } ?: "") +
+                                            (reminderStr?.let { " • " + lLang(lang, "تذكير $it", "Reminder $it") } ?: ""),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted
+                                    )
+                                    if (group.notes.isNotBlank()) {
+                                        Text(group.notes, style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (unitRoles.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unit_linked_roles_card")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = tr("الأشخاص والأدوار المرتبطة بالوحدة", "Linked People & Roles"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        unitRoles.forEach { roleEntry ->
+                            val person = uiState.tenants.find { it.id == roleEntry.tenantId }
+                            if (person != null) {
+                                val phoneToUse = roleEntry.phoneOverride.ifBlank { person.primaryPhone }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.canvasBg,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onOpenTenantDetail(person) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(person.fullName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                                StatusPill(
+                                                    text = roleEntry.roleEnum.localizedLabel(lang),
+                                                    containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                                                    contentColor = colors.primaryAccent
+                                                )
+                                                if (roleEntry.isPrimaryContact) {
+                                                    StatusPill(
+                                                        text = tr("رئيسي", "Primary"),
+                                                        containerColor = colors.successBg,
+                                                        contentColor = colors.successText
+                                                    )
+                                                }
+                                            }
+                                            if (phoneToUse.isNotBlank()) {
+                                                Text(
+                                                    text = Formatters.formatDisplayDigits(phoneToUse),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.textMuted
+                                                )
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            if (phoneToUse.isNotBlank()) {
+                                                IconButton(
+                                                    onClick = {
+                                                        runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneToUse")))
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(40.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                            if (roleEntry.whatsappLink.isNotBlank() || phoneToUse.isNotBlank()) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val waUrl = roleEntry.whatsappLink
+                                                        if (waUrl.isNotBlank()) {
+                                                            runCatching {
+                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)))
+                                                            }
+                                                        } else {
+                                                            ReportExporter.shareTextToWhatsApp(
+                                                                context,
+                                                                lLang(lang, "مرحباً ${person.fullName}، بخصوص الوحدة ${unit.unitNumber}.", "Hello ${person.fullName}, regarding Unit ${unit.unitNumber}."),
+                                                                phoneToUse
+                                                            )
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(40.dp)
+                                                ) {
+                                                    WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (unitImportedAttachments.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = tr("المرفقات المستوردة للوحدة", "Unit Imported Attachments"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        unitImportedAttachments.forEach { att ->
+                            val isVerified = att.validationStatus == "VERIFIED" && att.localPath.isNotBlank() && File(att.localPath).exists()
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isVerified) colors.canvasBg else colors.errorContainer,
+                                border = BorderStroke(1.dp, if (isVerified) colors.border else colors.error.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = isVerified || att.externalUrl.isNotBlank()) {
+                                        if (isVerified) {
+                                            val opened = ReportExporter.openDocumentFile(context, att.localPath, att.mimeType.ifBlank { "*/*" })
+                                            if (!opened) {
+                                                Toast.makeText(context, lLang(lang, "تعذر فتح الملف مباشرة، جاري فتح خيارات المشاركة", "Unable to open directly, opening share sheet"), Toast.LENGTH_SHORT).show()
+                                                ReportExporter.shareFile(context, File(att.localPath), att.mimeType.ifBlank { "*/*" }, att.fileName)
+                                            }
+                                        } else if (att.externalUrl.isNotBlank()) {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(att.externalUrl)))
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(
+                                            imageVector = if (isVerified) Icons.Rounded.AttachFile else Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = if (isVerified) colors.primaryAccent else colors.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column {
+                                            Text(att.fileName, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = if (isVerified) att.category else att.failureReason.ifBlank { tr("تعذر تنزيل المرفق", "Failed to download attachment") },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isVerified) colors.textMuted else colors.error
+                                            )
+                                        }
+                                    }
+                                    if (isVerified || att.externalUrl.isNotBlank()) {
+                                        Icon(Icons.Rounded.OpenInNew, contentDescription = tr("فتح", "Open"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                    }
+                                }
                             }
                         }
                     }
@@ -499,9 +781,17 @@ fun UnitDetailScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("حالات الصيانة والمصاريف (${unitExpenses.size})", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                    Text(
+                        if (isEn) "Maintenance & Expenses (${Formatters.formatCount(unitExpenses.size)})" else "حالات الصيانة والمصاريف (${unitExpenses.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
+                    )
                     if (unitExpenses.isNotEmpty()) {
-                        Text("الإجمالي: ${Formatters.formatAmount(totalMaintenanceCost, currency)}", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                        Text(
+                            if (isEn) "Total: ${Formatters.formatAmount(totalMaintenanceCost, currency)}" else "الإجمالي: ${Formatters.formatAmount(totalMaintenanceCost, currency)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textMuted
+                        )
                     }
                 }
                 Button(
@@ -512,7 +802,7 @@ fun UnitDetailScreen(
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("تسجيل صيانة", color = colors.onPrimary)
+                    Text(tr("تسجيل صيانة", "Log Maint."), color = colors.onPrimary)
                 }
             }
         }
@@ -521,9 +811,9 @@ fun UnitDetailScreen(
             item {
                 EmptyStateCard(
                     icon = Icons.Rounded.Build,
-                    title = "لا توجد حالات صيانة مسجلة للوحدة",
-                    subtitle = "سجّل طلبات الصيانة والإصلاحات الخاصة بهذه الوحدة لمتابعة التكاليف وحالة الإنجاز.",
-                    actionLabel = "إضافة حالة صيانة",
+                    title = tr("لا توجد حالات صيانة مسجلة للوحدة", "No Maintenance Recorded"),
+                    subtitle = tr("سجّل طلبات الصيانة والإصلاحات الخاصة بهذه الوحدة لمتابعة التكاليف وحالة الإنجاز.", "Record repairs and maintenance requests for this unit to track costs."),
+                    actionLabel = tr("إضافة حالة صيانة", "Add Maintenance"),
                     onActionClick = { onAddExpenseForUnit(unit) }
                 )
             }
@@ -545,7 +835,7 @@ fun UnitDetailScreen(
                                 Text(exp.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                                 Text(
                                     listOfNotNull(
-                                        exp.categoryEnum.arabicLabel,
+                                        exp.categoryEnum.localizedLabel(lang),
                                         Formatters.formatDate(exp.dateMillis),
                                         exp.vendorName.takeIf { it.isNotBlank() }
                                     ).joinToString(" • "),
@@ -557,7 +847,7 @@ fun UnitDetailScreen(
                                 Text(Formatters.formatAmount(exp.amount, currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.error)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 StatusPill(
-                                    text = exp.statusEnum.arabicLabel,
+                                    text = exp.statusEnum.localizedLabel(lang),
                                     containerColor = if (exp.statusEnum == ExpenseStatus.PAID) colors.successBg else colors.amberBackground,
                                     contentColor = if (exp.statusEnum == ExpenseStatus.PAID) colors.successText else colors.amberText,
                                     borderColor = if (exp.statusEnum == ExpenseStatus.PAID) colors.successBorder else colors.amberBorder
@@ -574,15 +864,15 @@ fun UnitDetailScreen(
                         ) {
                             if (exp.statusEnum != ExpenseStatus.PAID) {
                                 TextButton(onClick = { onMarkExpensePaid(exp) }) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("اعتماد السداد والإنجاز", color = colors.primary)
+                                    Text(tr("اعتماد السداد والإنجاز", "Mark Paid & Completed"), color = colors.primaryAccent)
                                 }
                             } else {
                                 Spacer(modifier = Modifier.width(1.dp))
                             }
                             IconButton(onClick = { onDeleteExpense(exp) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = colors.error)
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error)
                             }
                         }
                     }
@@ -593,19 +883,17 @@ fun UnitDetailScreen(
         // 4. Unit Payment History
         if (unitPayments.isNotEmpty()) {
             item {
-                Text("سجل السندات والدفعات للوحدة (${unitPayments.size})", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                Text(
+                    if (isEn) "Unit Payment Receipts (${Formatters.formatCount(unitPayments.size)})" else "سجل السندات والدفعات للوحدة (${unitPayments.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary
+                )
             }
             items(unitPayments, key = { "u_pay_${it.id}" }) { pay ->
-                val daysLate = if (PaymentScheduleEngine.isPaymentOverdue(pay)) SaudiCalendar.daysOverdue(pay.dueDateMillis) else 0
-                val displayedAmt = if (!pay.isPaidInFull && !pay.isCancelled && pay.effectivePaidAmount > 0.0) {
-                    pay.effectiveRemainingAmount
-                } else {
-                    pay.amount
-                }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = colors.surface,
-                    border = BorderStroke(1.dp, if (daysLate > 0) colors.error.copy(alpha = 0.35f) else colors.border),
+                    border = BorderStroke(1.dp, colors.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -614,31 +902,21 @@ fun UnitDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            val badge = if (pay.installmentsTotal > 0 && pay.installmentNumber > 0) " • دفعة ${pay.installmentNumber}/${pay.installmentsTotal}" else ""
-                            Text("${pay.receiptNumber}$badge • ${pay.tenantNameSnapshot}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                            Text("${pay.categoryEnum.arabicLabel} • ${Formatters.formatDate(pay.dueDateMillis)}", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
-                            if (daysLate > 0) {
-                                Text("متأخر $daysLate يوم", style = MaterialTheme.typography.labelSmall, color = colors.error, fontWeight = FontWeight.Bold)
-                            }
-                            if (pay.statusEnum == PaymentStatus.PARTIALLY_PAID) {
-                                Text("محصل ${Formatters.formatAmount(pay.effectivePaidAmount, currency)} من ${Formatters.formatAmount(pay.amount, currency)}", style = MaterialTheme.typography.labelSmall, color = colors.primary)
-                            }
+                            Text("${pay.receiptNumber} • ${pay.tenantNameSnapshot}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            Text("${pay.categoryEnum.localizedLabel(lang)} • ${Formatters.formatDate(pay.dueDateMillis)}", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(Formatters.formatAmount(displayedAmt, currency), style = MaterialTheme.typography.labelLarge, color = if (pay.isCancelled) colors.textMuted else colors.primary)
-                                PaymentStatusPill(pay.status, pay.statusEnum.arabicLabel)
+                                Text(Formatters.formatAmount(pay.amount, currency), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
+                                PaymentStatusPill(pay.status, pay.statusEnum.localizedLabel(lang))
                             }
-                            if (!pay.isPaidInFull && !pay.isCancelled) {
-                                IconButton(onClick = {
-                                    if (onRecordCollection != null) collectingPayment = pay
-                                    else onMarkPaymentPaid(pay)
-                                }) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = "تحصيل", tint = colors.primary)
+                            if (pay.statusEnum != PaymentStatus.PAID) {
+                                IconButton(onClick = { onMarkPaymentPaid(pay) }) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = tr("تحصيل", "Collect"), tint = colors.primaryAccent)
                                 }
-                            } else if (!pay.isCancelled) {
+                            } else {
                                 IconButton(onClick = { onExportSingleReceiptPdf(pay, false) }) {
-                                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = "سند PDF", tint = colors.primary)
+                                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = tr("سند PDF", "Receipt PDF"), tint = colors.primaryAccent)
                                 }
                             }
                         }
@@ -650,63 +928,28 @@ fun UnitDetailScreen(
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
 
-    collectingPayment?.let { target ->
-        var amountTxt by remember(target.id) {
-            mutableStateOf(target.effectiveRemainingAmount.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() })
-        }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { collectingPayment = null },
-            containerColor = colors.surface,
-            title = { Text("تحصيل دفعة - ${target.receiptNumber}", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("المتبقي: ${Formatters.formatAmount(target.effectiveRemainingAmount, currency)}", color = colors.primary)
-                    EmeraldTextField(
-                        value = amountTxt,
-                        onValueChange = { amountTxt = it; err = null },
-                        label = "المبلغ المحصل",
-                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
-                    )
-                    if (err != null) Text(err!!, color = colors.error, style = MaterialTheme.typography.labelSmall)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val amt = amountTxt.toDoubleOrNull()
-                    if (amt == null || amt <= 0.0) {
-                        err = "أدخل مبلغاً صحيحاً"
-                    } else if (MoneyMath.toHalalas(amt) > MoneyMath.toHalalas(target.effectiveRemainingAmount)) {
-                        err = "يتجاوز الرصيد المتبقي"
-                    } else {
-                        onRecordCollection?.invoke(target.id, amt, target.methodEnum, System.currentTimeMillis(), "")
-                        collectingPayment = null
-                    }
-                }) {
-                    Text("تسجيل", color = colors.primary, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { collectingPayment = null }) { Text("إلغاء", color = colors.textMuted) }
-            }
-        )
-    }
-
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = colors.surface,
-            title = { Text("حذف الوحدة", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
-            text = { Text("هل أنت متأكد من حذف وحدة ${unit.unitNumber}؟", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted) },
+            title = { Text(tr("حذف الوحدة", "Delete Unit"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            text = {
+                Text(
+                    if (isEn) "Are you sure you want to delete unit ${formatUnitDisplayNumber(unit.unitNumber, lang)}?"
+                    else "هل أنت متأكد من حذف وحدة ${unit.unitNumber}؟",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textMuted
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = false
                     onDeleteUnit(unit)
                     onBack()
-                }) { Text("حذف", color = colors.error, fontWeight = FontWeight.Bold) }
+                }) { Text(tr("حذف", "Delete"), color = colors.error, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("إلغاء", color = colors.textMuted) }
+                TextButton(onClick = { showDeleteConfirm = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
     }

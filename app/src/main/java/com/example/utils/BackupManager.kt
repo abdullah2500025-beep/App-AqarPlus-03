@@ -1,20 +1,23 @@
 package com.example.utils
 
-import com.example.data.local.ActivityLogEntity
 import com.example.data.local.CommunicationTemplateEntity
 import com.example.data.local.CompanySettings
-import com.example.data.local.ContractAuditLogEntity
 import com.example.data.local.CustomScheduleItemEntity
+import com.example.data.local.DashboardQuickShortcut
 import com.example.data.local.ExpenseEntity
+import com.example.data.local.FormDraftEntity
+import com.example.data.local.ImportBatchEntity
+import com.example.data.local.ImportItemLogEntity
+import com.example.data.local.ImportedAttachmentEntity
+import com.example.data.local.LeaseGroupEntity
+import com.example.data.local.LeaseGroupUnitCrossRef
 import com.example.data.local.MarketingLeadEntity
 import com.example.data.local.MarketingOfferEntity
-import com.example.data.local.PaymentCollectionEntity
 import com.example.data.local.PaymentEntity
-import com.example.data.local.PaymentStatus
+import com.example.data.local.PersonUnitRoleEntity
 import com.example.data.local.PropertyCardColor
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TaskEventEntity
-import com.example.data.local.TenantAvatarIcon
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UserAccountEntity
@@ -35,9 +38,13 @@ data class BackupSnapshot(
     val tasks: List<TaskEventEntity> = emptyList(),
     val communicationTemplates: List<CommunicationTemplateEntity> = emptyList(),
     val userAccounts: List<UserAccountEntity> = emptyList(),
-    val paymentCollections: List<PaymentCollectionEntity> = emptyList(),
-    val contractAuditLogs: List<ContractAuditLogEntity> = emptyList(),
-    val activityLogs: List<ActivityLogEntity> = emptyList()
+    val leaseGroups: List<LeaseGroupEntity> = emptyList(),
+    val leaseGroupUnits: List<LeaseGroupUnitCrossRef> = emptyList(),
+    val personUnitRoles: List<PersonUnitRoleEntity> = emptyList(),
+    val importedAttachments: List<ImportedAttachmentEntity> = emptyList(),
+    val importBatches: List<ImportBatchEntity> = emptyList(),
+    val importItemLogs: List<ImportItemLogEntity> = emptyList(),
+    val formDrafts: List<FormDraftEntity> = emptyList()
 )
 
 object BackupManager {
@@ -90,6 +97,7 @@ object BackupManager {
             put("rentReminderDaysBefore", snapshot.settings.rentReminderDaysBefore)
             put("contractReminderDaysBefore", snapshot.settings.contractReminderDaysBefore)
             put("reminderHourOfDay", snapshot.settings.reminderHourOfDay)
+            put("dashboardQuickShortcuts", snapshot.settings.dashboardQuickShortcuts.joinToString(","))
         })
 
         root.put("properties", JSONArray().apply {
@@ -105,8 +113,12 @@ object BackupManager {
                     put("createdAt", p.createdAt)
                     put("imagePath", p.imagePath)
                     put("cardColorKey", p.cardColorKey)
-                    put("isDeleted", p.isDeleted)
-                    put("deletedAtMillis", p.deletedAtMillis ?: JSONObject.NULL)
+                    put("sourceSystem", p.sourceSystem)
+                    put("sourceListId", p.sourceListId)
+                    put("sourceKey", p.sourceKey ?: JSONObject.NULL)
+                    put("sourceContentHash", p.sourceContentHash)
+                    put("lastSyncedAtMillis", p.lastSyncedAtMillis ?: JSONObject.NULL)
+                    put("isManuallyEdited", p.isManuallyEdited)
                 })
             }
         })
@@ -122,8 +134,13 @@ object BackupManager {
                     put("rentAmount", u.rentAmount)
                     put("rentBasis", u.rentBasis)
                     put("notes", u.notes)
-                    put("isDeleted", u.isDeleted)
-                    put("deletedAtMillis", u.deletedAtMillis ?: JSONObject.NULL)
+                    put("sourceSystem", u.sourceSystem)
+                    put("sourceListId", u.sourceListId)
+                    put("sourceTaskId", u.sourceTaskId)
+                    put("sourceKey", u.sourceKey ?: JSONObject.NULL)
+                    put("sourceContentHash", u.sourceContentHash)
+                    put("lastSyncedAtMillis", u.lastSyncedAtMillis ?: JSONObject.NULL)
+                    put("isManuallyEdited", u.isManuallyEdited)
                 })
             }
         })
@@ -161,13 +178,13 @@ object BackupManager {
                     put("includesWater", t.includesWater)
                     put("waterMeterNumber", t.waterMeterNumber)
                     put("createdAt", t.createdAt)
-                    put("totalContractRent", t.totalContractRent)
-                    put("firstDueDateMillis", t.firstDueDateMillis ?: JSONObject.NULL)
-                    put("installmentsCount", t.installmentsCount)
-                    put("contractVersion", t.contractVersion)
-                    put("iconKey", t.iconKey)
-                    put("isDeleted", t.isDeleted)
-                    put("deletedAtMillis", t.deletedAtMillis ?: JSONObject.NULL)
+                    put("sourceSystem", t.sourceSystem)
+                    put("sourceListId", t.sourceListId)
+                    put("sourceTaskId", t.sourceTaskId)
+                    put("sourceKey", t.sourceKey ?: JSONObject.NULL)
+                    put("sourceContentHash", t.sourceContentHash)
+                    put("lastSyncedAtMillis", t.lastSyncedAtMillis ?: JSONObject.NULL)
+                    put("isManuallyEdited", t.isManuallyEdited)
                 })
             }
         })
@@ -180,7 +197,6 @@ object BackupManager {
                     put("dueDateMillis", s.dueDateMillis)
                     put("amount", s.amount)
                     put("label", s.label)
-                    put("installmentIndex", s.installmentIndex)
                 })
             }
         })
@@ -204,48 +220,13 @@ object BackupManager {
                     put("paymentMethod", pay.paymentMethod)
                     put("notes", pay.notes)
                     put("createdAt", pay.createdAt)
-                    put("scheduleUid", pay.scheduleUid ?: JSONObject.NULL)
-                    put("installmentNumber", pay.installmentNumber)
-                    put("installmentsTotal", pay.installmentsTotal)
-                    put("paidAmount", pay.paidAmount)
+                    put("sourceSystem", pay.sourceSystem)
+                    put("sourceListId", pay.sourceListId)
+                    put("sourceTaskId", pay.sourceTaskId)
+                    put("sourceKey", pay.sourceKey ?: JSONObject.NULL)
+                    put("sourceContentHash", pay.sourceContentHash)
+                    put("lastSyncedAtMillis", pay.lastSyncedAtMillis ?: JSONObject.NULL)
                     put("isManuallyEdited", pay.isManuallyEdited)
-                    put("contractVersion", pay.contractVersion)
-                    put("cancelledAtMillis", pay.cancelledAtMillis ?: JSONObject.NULL)
-                    put("isDeleted", pay.isDeleted)
-                    put("deletedAtMillis", pay.deletedAtMillis ?: JSONObject.NULL)
-                })
-            }
-        })
-
-        root.put("paymentCollections", JSONArray().apply {
-            snapshot.paymentCollections.forEach { c ->
-                put(JSONObject().apply {
-                    put("id", c.id)
-                    put("paymentId", c.paymentId)
-                    put("receiptNumber", c.receiptNumber)
-                    put("tenantId", c.tenantId ?: JSONObject.NULL)
-                    put("propertyId", c.propertyId ?: JSONObject.NULL)
-                    put("unitId", c.unitId ?: JSONObject.NULL)
-                    put("amount", c.amount)
-                    put("paymentMethod", c.paymentMethod)
-                    put("collectedAtMillis", c.collectedAtMillis)
-                    put("notes", c.notes)
-                    put("createdAt", c.createdAt)
-                    put("isDeleted", c.isDeleted)
-                    put("deletedAtMillis", c.deletedAtMillis ?: JSONObject.NULL)
-                })
-            }
-        })
-
-        root.put("contractAuditLogs", JSONArray().apply {
-            snapshot.contractAuditLogs.forEach { log ->
-                put(JSONObject().apply {
-                    put("id", log.id)
-                    put("tenantId", log.tenantId)
-                    put("contractVersion", log.contractVersion)
-                    put("actionType", log.actionType)
-                    put("summary", log.summary)
-                    put("createdAt", log.createdAt)
                 })
             }
         })
@@ -266,8 +247,13 @@ object BackupManager {
                     put("status", e.status)
                     put("notes", e.notes)
                     put("createdAt", e.createdAt)
-                    put("isDeleted", e.isDeleted)
-                    put("deletedAtMillis", e.deletedAtMillis ?: JSONObject.NULL)
+                    put("sourceSystem", e.sourceSystem)
+                    put("sourceListId", e.sourceListId)
+                    put("sourceTaskId", e.sourceTaskId)
+                    put("sourceKey", e.sourceKey ?: JSONObject.NULL)
+                    put("sourceContentHash", e.sourceContentHash)
+                    put("lastSyncedAtMillis", e.lastSyncedAtMillis ?: JSONObject.NULL)
+                    put("isManuallyEdited", e.isManuallyEdited)
                 })
             }
         })
@@ -287,8 +273,6 @@ object BackupManager {
                     put("videoPath", m.videoPath)
                     put("orderedMediaPathsJoined", m.orderedMediaPathsJoined)
                     put("createdAt", m.createdAt)
-                    put("isDeleted", m.isDeleted)
-                    put("deletedAtMillis", m.deletedAtMillis ?: JSONObject.NULL)
                 })
             }
         })
@@ -324,8 +308,6 @@ object BackupManager {
                     put("approvalNote", l.approvalNote)
                     put("createdAt", l.createdAt)
                     put("updatedAt", l.updatedAt)
-                    put("isDeleted", l.isDeleted)
-                    put("deletedAtMillis", l.deletedAtMillis ?: JSONObject.NULL)
                 })
             }
         })
@@ -340,8 +322,13 @@ object BackupManager {
                     put("isCompleted", t.isCompleted)
                     put("notes", t.notes)
                     put("createdAt", t.createdAt)
-                    put("isDeleted", t.isDeleted)
-                    put("deletedAtMillis", t.deletedAtMillis ?: JSONObject.NULL)
+                    put("sourceSystem", t.sourceSystem)
+                    put("sourceListId", t.sourceListId)
+                    put("sourceTaskId", t.sourceTaskId)
+                    put("sourceKey", t.sourceKey ?: JSONObject.NULL)
+                    put("sourceContentHash", t.sourceContentHash)
+                    put("lastSyncedAtMillis", t.lastSyncedAtMillis ?: JSONObject.NULL)
+                    put("isManuallyEdited", t.isManuallyEdited)
                 })
             }
         })
@@ -354,8 +341,6 @@ object BackupManager {
                     put("category", c.category)
                     put("body", c.body)
                     put("createdAt", c.createdAt)
-                    put("isDeleted", c.isDeleted)
-                    put("deletedAtMillis", c.deletedAtMillis ?: JSONObject.NULL)
                 })
             }
         })
@@ -371,30 +356,159 @@ object BackupManager {
                     put("pinCode", u.pinCode)
                     put("isCurrent", u.isCurrent)
                     put("createdAt", u.createdAt)
-                    put("isDeleted", u.isDeleted)
-                    put("deletedAtMillis", u.deletedAtMillis ?: JSONObject.NULL)
                 })
             }
         })
 
-        root.put("activityLogs", JSONArray().apply {
-            snapshot.activityLogs.forEach { log ->
+        root.put("leaseGroups", JSONArray().apply {
+            snapshot.leaseGroups.forEach { lg ->
                 put(JSONObject().apply {
-                    put("id", log.id)
-                    put("actionUid", log.actionUid)
-                    put("operationType", log.operationType)
-                    put("entityType", log.entityType)
-                    put("entityId", log.entityId)
-                    put("title", log.title)
-                    put("summary", log.summary)
-                    put("beforeSnapshotJson", log.beforeSnapshotJson)
-                    put("afterSnapshotJson", log.afterSnapshotJson)
-                    put("isUndoable", log.isUndoable)
-                    put("nonUndoableReason", log.nonUndoableReason)
-                    put("isUndone", log.isUndone)
-                    put("undoneAtMillis", log.undoneAtMillis ?: JSONObject.NULL)
-                    put("undoneByLogId", log.undoneByLogId ?: JSONObject.NULL)
-                    put("createdAt", log.createdAt)
+                    put("id", lg.id)
+                    put("propertyId", lg.propertyId ?: JSONObject.NULL)
+                    put("title", lg.title)
+                    put("rentAmount", lg.rentAmount)
+                    put("currencyCode", lg.currencyCode)
+                    put("paymentCycle", lg.paymentCycle)
+                    put("dueDayOfMonth", lg.dueDayOfMonth ?: JSONObject.NULL)
+                    put("dueMonthOfYear", lg.dueMonthOfYear ?: JSONObject.NULL)
+                    put("reminderHour", lg.reminderHour ?: JSONObject.NULL)
+                    put("reminderMinute", lg.reminderMinute ?: JSONObject.NULL)
+                    put("notes", lg.notes)
+                    put("sourceSystem", lg.sourceSystem)
+                    put("sourceListId", lg.sourceListId)
+                    put("sourceTaskId", lg.sourceTaskId)
+                    put("sourceKey", lg.sourceKey ?: JSONObject.NULL)
+                    put("sourceContentHash", lg.sourceContentHash)
+                    put("sourceBatchId", lg.sourceBatchId ?: JSONObject.NULL)
+                    put("lastSyncedAtMillis", lg.lastSyncedAtMillis ?: JSONObject.NULL)
+                    put("isManuallyEdited", lg.isManuallyEdited)
+                    put("createdAt", lg.createdAt)
+                })
+            }
+        })
+
+        root.put("leaseGroupUnits", JSONArray().apply {
+            snapshot.leaseGroupUnits.forEach { ref ->
+                put(JSONObject().apply {
+                    put("id", ref.id)
+                    put("leaseGroupId", ref.leaseGroupId)
+                    put("unitId", ref.unitId)
+                })
+            }
+        })
+
+        root.put("personUnitRoles", JSONArray().apply {
+            snapshot.personUnitRoles.forEach { r ->
+                put(JSONObject().apply {
+                    put("id", r.id)
+                    put("tenantId", r.tenantId)
+                    put("unitId", r.unitId ?: JSONObject.NULL)
+                    put("leaseGroupId", r.leaseGroupId ?: JSONObject.NULL)
+                    put("role", r.role)
+                    put("isPrimaryContact", r.isPrimaryContact)
+                    put("whatsappLink", r.whatsappLink)
+                    put("phoneOverride", r.phoneOverride)
+                    put("notes", r.notes)
+                    put("sourceSystem", r.sourceSystem)
+                    put("sourceTaskId", r.sourceTaskId)
+                    put("sourceKey", r.sourceKey ?: JSONObject.NULL)
+                    put("createdAt", r.createdAt)
+                })
+            }
+        })
+
+        root.put("importedAttachments", JSONArray().apply {
+            snapshot.importedAttachments.forEach { a ->
+                put(JSONObject().apply {
+                    put("id", a.id)
+                    put("propertyId", a.propertyId ?: JSONObject.NULL)
+                    put("unitId", a.unitId ?: JSONObject.NULL)
+                    put("tenantId", a.tenantId ?: JSONObject.NULL)
+                    put("leaseGroupId", a.leaseGroupId ?: JSONObject.NULL)
+                    put("fileName", a.fileName)
+                    put("localPath", a.localPath)
+                    put("mimeType", a.mimeType)
+                    put("category", a.category)
+                    put("sizeBytes", a.sizeBytes)
+                    put("sha256", a.sha256)
+                    put("validationStatus", a.validationStatus)
+                    put("failureReason", a.failureReason)
+                    put("externalUrl", a.externalUrl)
+                    put("sourceSystem", a.sourceSystem)
+                    put("sourceListId", a.sourceListId)
+                    put("sourceTaskId", a.sourceTaskId)
+                    put("sourceAttachmentId", a.sourceAttachmentId)
+                    put("sourceKey", a.sourceKey ?: JSONObject.NULL)
+                    put("createdAt", a.createdAt)
+                })
+            }
+        })
+
+        root.put("importBatches", JSONArray().apply {
+            snapshot.importBatches.forEach { b ->
+                put(JSONObject().apply {
+                    put("id", b.id)
+                    put("sourceSystem", b.sourceSystem)
+                    put("accountEmail", b.accountEmail)
+                    put("accountName", b.accountName)
+                    put("status", b.status)
+                    put("totalItems", b.totalItems)
+                    put("processedItems", b.processedItems)
+                    put("importedProperties", b.importedProperties)
+                    put("importedUnits", b.importedUnits)
+                    put("importedTenants", b.importedTenants)
+                    put("importedLeaseGroups", b.importedLeaseGroups)
+                    put("importedPayments", b.importedPayments)
+                    put("importedAttachments", b.importedAttachments)
+                    put("skippedDuplicates", b.skippedDuplicates)
+                    put("needsReviewCount", b.needsReviewCount)
+                    put("failedFilesCount", b.failedFilesCount)
+                    put("rawSnapshotJson", b.rawSnapshotJson)
+                    put("checkpointJson", b.checkpointJson)
+                    put("startedAt", b.startedAt)
+                    put("completedAt", b.completedAt ?: JSONObject.NULL)
+                })
+            }
+        })
+
+        root.put("importItemLogs", JSONArray().apply {
+            snapshot.importItemLogs.forEach { l ->
+                put(JSONObject().apply {
+                    put("id", l.id)
+                    put("batchId", l.batchId)
+                    put("sourceSystem", l.sourceSystem)
+                    put("sourceKey", l.sourceKey)
+                    put("contentHash", l.contentHash)
+                    put("entityType", l.entityType)
+                    put("targetEntityId", l.targetEntityId ?: JSONObject.NULL)
+                    put("status", l.status)
+                    put("message", l.message)
+                    put("updatedAt", l.updatedAt)
+                })
+            }
+        })
+
+        root.put("formDrafts", JSONArray().apply {
+            snapshot.formDrafts.forEach { d ->
+                put(JSONObject().apply {
+                    put("id", d.id)
+                    put("draftUuid", d.draftUuid)
+                    put("formType", d.formType)
+                    put("targetRecordId", d.targetRecordId ?: JSONObject.NULL)
+                    put("status", d.status)
+                    put("displayTitle", d.displayTitle)
+                    put("summarySubtitle", d.summarySubtitle)
+                    put("payloadJson", d.payloadJson)
+                    put("customFieldsJson", d.customFieldsJson)
+                    put("relationsJson", d.relationsJson)
+                    put("attachmentsJson", d.attachmentsJson)
+                    put("currentSectionIndex", d.currentSectionIndex)
+                    put("lastFocusedFieldKey", d.lastFocusedFieldKey)
+                    put("schemaVersion", d.schemaVersion)
+                    put("convertedEntityId", d.convertedEntityId ?: JSONObject.NULL)
+                    put("approvedAtMillis", d.approvedAtMillis ?: JSONObject.NULL)
+                    put("createdAtMillis", d.createdAtMillis)
+                    put("updatedAtMillis", d.updatedAtMillis)
                 })
             }
         })
@@ -445,6 +559,9 @@ object BackupManager {
             rentReminderDaysBefore = settingsObj.optInt("rentReminderDaysBefore", 3).coerceIn(0, 14),
             contractReminderDaysBefore = settingsObj.optInt("contractReminderDaysBefore", 30).coerceIn(1, 90),
             reminderHourOfDay = settingsObj.optInt("reminderHourOfDay", 9).coerceIn(0, 23),
+            dashboardQuickShortcuts = DashboardQuickShortcut.parseStored(
+                settingsObj.optString("dashboardQuickShortcuts", "")
+            ),
             hasCompletedOnboarding = true
         )
 
@@ -464,8 +581,12 @@ object BackupManager {
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                     imagePath = o.optString("imagePath", ""),
                     cardColorKey = o.optString("cardColorKey", PropertyCardColor.DEFAULT.name),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    sourceSystem = o.optString("sourceSystem", ""),
+                    sourceListId = o.optString("sourceListId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
+                    sourceContentHash = o.optString("sourceContentHash", ""),
+                    lastSyncedAtMillis = optNullableLong(o, "lastSyncedAtMillis"),
+                    isManuallyEdited = o.optBoolean("isManuallyEdited", false)
                 )
             )
         }
@@ -484,8 +605,13 @@ object BackupManager {
                     rentAmount = o.optDouble("rentAmount", 0.0),
                     rentBasis = o.optString("rentBasis", "ANNUAL"),
                     notes = o.optString("notes", ""),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    sourceSystem = o.optString("sourceSystem", ""),
+                    sourceListId = o.optString("sourceListId", ""),
+                    sourceTaskId = o.optString("sourceTaskId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
+                    sourceContentHash = o.optString("sourceContentHash", ""),
+                    lastSyncedAtMillis = optNullableLong(o, "lastSyncedAtMillis"),
+                    isManuallyEdited = o.optBoolean("isManuallyEdited", false)
                 )
             )
         }
@@ -526,13 +652,13 @@ object BackupManager {
                     includesWater = o.optBoolean("includesWater", false),
                     waterMeterNumber = o.optString("waterMeterNumber", ""),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    totalContractRent = o.optDouble("totalContractRent", 0.0),
-                    firstDueDateMillis = if (o.isNull("firstDueDateMillis") || !o.has("firstDueDateMillis")) null else o.getLong("firstDueDateMillis"),
-                    installmentsCount = o.optInt("installmentsCount", 0),
-                    contractVersion = o.optInt("contractVersion", 1).coerceAtLeast(1),
-                    iconKey = TenantAvatarIcon.fromKey(o.optString("iconKey", TenantAvatarIcon.PERSON.name)).name,
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    sourceSystem = o.optString("sourceSystem", ""),
+                    sourceListId = o.optString("sourceListId", ""),
+                    sourceTaskId = o.optString("sourceTaskId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
+                    sourceContentHash = o.optString("sourceContentHash", ""),
+                    lastSyncedAtMillis = optNullableLong(o, "lastSyncedAtMillis"),
+                    isManuallyEdited = o.optBoolean("isManuallyEdited", false)
                 )
             )
         }
@@ -547,8 +673,7 @@ object BackupManager {
                     tenantId = o.getLong("tenantId"),
                     dueDateMillis = o.getLong("dueDateMillis"),
                     amount = o.optDouble("amount", 0.0),
-                    label = o.optString("label", "دفعة مجدولة"),
-                    installmentIndex = o.optInt("installmentIndex", i + 1)
+                    label = o.optString("label", "دفعة مجدولة")
                 )
             )
         }
@@ -557,15 +682,6 @@ object BackupManager {
         val payArr = root.optJSONArray("payments") ?: JSONArray()
         for (i in 0 until payArr.length()) {
             val o = payArr.getJSONObject(i)
-            val amount = o.optDouble("amount", 0.0)
-            val rawStatus = PaymentStatus.fromKey(o.optString("status", "PAID"))
-            val rawPaid = if (o.has("paidAmount") && !o.isNull("paidAmount")) {
-                o.optDouble("paidAmount", 0.0)
-            } else if (rawStatus == PaymentStatus.PAID) {
-                amount
-            } else {
-                0.0
-            }
             payments.add(
                 PaymentEntity(
                     id = o.getLong("id"),
@@ -577,22 +693,20 @@ object BackupManager {
                     unitId = if (o.isNull("unitId")) null else o.getLong("unitId"),
                     unitNumberSnapshot = o.optString("unitNumberSnapshot", ""),
                     category = o.optString("category", "RENT"),
-                    amount = amount,
+                    amount = o.optDouble("amount", 0.0),
                     dueDateMillis = o.getLong("dueDateMillis"),
                     paidDateMillis = if (o.isNull("paidDateMillis")) null else o.getLong("paidDateMillis"),
-                    status = rawStatus.name,
+                    status = o.optString("status", "PAID"),
                     paymentMethod = o.optString("paymentMethod", "BANK_TRANSFER"),
                     notes = o.optString("notes", ""),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    scheduleUid = if (!o.has("scheduleUid") || o.isNull("scheduleUid")) null else o.optString("scheduleUid").takeIf { it.isNotBlank() },
-                    installmentNumber = o.optInt("installmentNumber", 0),
-                    installmentsTotal = o.optInt("installmentsTotal", 0),
-                    paidAmount = rawPaid,
-                    isManuallyEdited = o.optBoolean("isManuallyEdited", false),
-                    contractVersion = o.optInt("contractVersion", 1).coerceAtLeast(1),
-                    cancelledAtMillis = if (!o.has("cancelledAtMillis") || o.isNull("cancelledAtMillis")) null else o.getLong("cancelledAtMillis"),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    sourceSystem = o.optString("sourceSystem", ""),
+                    sourceListId = o.optString("sourceListId", ""),
+                    sourceTaskId = o.optString("sourceTaskId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
+                    sourceContentHash = o.optString("sourceContentHash", ""),
+                    lastSyncedAtMillis = optNullableLong(o, "lastSyncedAtMillis"),
+                    isManuallyEdited = o.optBoolean("isManuallyEdited", false)
                 )
             )
         }
@@ -616,8 +730,13 @@ object BackupManager {
                     status = o.optString("status", "PAID"),
                     notes = o.optString("notes", ""),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    sourceSystem = o.optString("sourceSystem", ""),
+                    sourceListId = o.optString("sourceListId", ""),
+                    sourceTaskId = o.optString("sourceTaskId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
+                    sourceContentHash = o.optString("sourceContentHash", ""),
+                    lastSyncedAtMillis = optNullableLong(o, "lastSyncedAtMillis"),
+                    isManuallyEdited = o.optBoolean("isManuallyEdited", false)
                 )
             )
         }
@@ -639,9 +758,7 @@ object BackupManager {
                     photoPathsJoined = o.optString("photoPathsJoined", ""),
                     videoPath = o.optString("videoPath", ""),
                     orderedMediaPathsJoined = o.optString("orderedMediaPathsJoined", ""),
-                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             )
         }
@@ -679,9 +796,7 @@ object BackupManager {
                     approvedAtMillis = if (o.isNull("approvedAtMillis") || !o.has("approvedAtMillis")) null else o.getLong("approvedAtMillis"),
                     approvalNote = o.optString("approvalNote", ""),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
                 )
             )
         }
@@ -699,8 +814,13 @@ object BackupManager {
                     isCompleted = o.optBoolean("isCompleted", false),
                     notes = o.optString("notes", ""),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    sourceSystem = o.optString("sourceSystem", ""),
+                    sourceListId = o.optString("sourceListId", ""),
+                    sourceTaskId = o.optString("sourceTaskId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
+                    sourceContentHash = o.optString("sourceContentHash", ""),
+                    lastSyncedAtMillis = optNullableLong(o, "lastSyncedAtMillis"),
+                    isManuallyEdited = o.optBoolean("isManuallyEdited", false)
                 )
             )
         }
@@ -715,9 +835,7 @@ object BackupManager {
                     title = o.getString("title"),
                     category = o.optString("category", "CUSTOM"),
                     body = o.optString("body", ""),
-                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             )
         }
@@ -735,73 +853,183 @@ object BackupManager {
                     role = o.optString("role", "OWNER"),
                     pinCode = o.optString("pinCode", ""),
                     isCurrent = o.optBoolean("isCurrent", false),
-                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             )
         }
 
-        val paymentCollections = mutableListOf<PaymentCollectionEntity>()
-        val colArr = root.optJSONArray("paymentCollections") ?: JSONArray()
-        for (i in 0 until colArr.length()) {
-            val o = colArr.getJSONObject(i)
-            paymentCollections.add(
-                PaymentCollectionEntity(
+        val leaseGroups = mutableListOf<LeaseGroupEntity>()
+        val lgArr = root.optJSONArray("leaseGroups") ?: JSONArray()
+        for (i in 0 until lgArr.length()) {
+            val o = lgArr.getJSONObject(i)
+            leaseGroups.add(
+                LeaseGroupEntity(
                     id = o.getLong("id"),
-                    paymentId = o.getLong("paymentId"),
-                    receiptNumber = o.optString("receiptNumber", ""),
-                    tenantId = if (o.isNull("tenantId")) null else o.getLong("tenantId"),
-                    propertyId = if (o.isNull("propertyId")) null else o.getLong("propertyId"),
-                    unitId = if (o.isNull("unitId")) null else o.getLong("unitId"),
-                    amount = o.optDouble("amount", 0.0),
-                    paymentMethod = o.optString("paymentMethod", "BANK_TRANSFER"),
-                    collectedAtMillis = o.optLong("collectedAtMillis", System.currentTimeMillis()),
+                    propertyId = if (o.isNull("propertyId") || !o.has("propertyId")) null else o.optLong("propertyId"),
+                    title = o.optString("title", ""),
+                    rentAmount = o.optDouble("rentAmount", 0.0),
+                    currencyCode = o.optString("currencyCode", "SAR"),
+                    paymentCycle = o.optString("paymentCycle", "MONTHLY"),
+                    dueDayOfMonth = if (o.isNull("dueDayOfMonth") || !o.has("dueDayOfMonth")) null else o.optInt("dueDayOfMonth"),
+                    dueMonthOfYear = if (o.isNull("dueMonthOfYear") || !o.has("dueMonthOfYear")) null else o.optInt("dueMonthOfYear"),
+                    reminderHour = if (o.isNull("reminderHour") || !o.has("reminderHour")) null else o.optInt("reminderHour"),
+                    reminderMinute = if (o.isNull("reminderMinute") || !o.has("reminderMinute")) null else o.optInt("reminderMinute"),
                     notes = o.optString("notes", ""),
-                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    isDeleted = o.optBoolean("isDeleted", false),
-                    deletedAtMillis = if (o.isNull("deletedAtMillis") || !o.has("deletedAtMillis")) null else o.getLong("deletedAtMillis")
+                    sourceSystem = o.optString("sourceSystem", "MICROSOFT_TODO"),
+                    sourceListId = o.optString("sourceListId", ""),
+                    sourceTaskId = o.optString("sourceTaskId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
+                    sourceContentHash = o.optString("sourceContentHash", ""),
+                    sourceBatchId = if (o.isNull("sourceBatchId") || !o.has("sourceBatchId")) null else o.optLong("sourceBatchId"),
+                    lastSyncedAtMillis = optNullableLong(o, "lastSyncedAtMillis"),
+                    isManuallyEdited = o.optBoolean("isManuallyEdited", false),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             )
         }
 
-        val contractAuditLogs = mutableListOf<ContractAuditLogEntity>()
-        val logArr = root.optJSONArray("contractAuditLogs") ?: JSONArray()
-        for (i in 0 until logArr.length()) {
-            val o = logArr.getJSONObject(i)
-            contractAuditLogs.add(
-                ContractAuditLogEntity(
+        val leaseGroupUnits = mutableListOf<LeaseGroupUnitCrossRef>()
+        val lguArr = root.optJSONArray("leaseGroupUnits") ?: JSONArray()
+        for (i in 0 until lguArr.length()) {
+            val o = lguArr.getJSONObject(i)
+            leaseGroupUnits.add(
+                LeaseGroupUnitCrossRef(
+                    id = o.optLong("id", 0L),
+                    leaseGroupId = o.getLong("leaseGroupId"),
+                    unitId = o.getLong("unitId")
+                )
+            )
+        }
+
+        val personUnitRoles = mutableListOf<PersonUnitRoleEntity>()
+        val purArr = root.optJSONArray("personUnitRoles") ?: JSONArray()
+        for (i in 0 until purArr.length()) {
+            val o = purArr.getJSONObject(i)
+            personUnitRoles.add(
+                PersonUnitRoleEntity(
                     id = o.getLong("id"),
                     tenantId = o.getLong("tenantId"),
-                    contractVersion = o.optInt("contractVersion", 1),
-                    actionType = o.optString("actionType", "CONTRACT_EDITED"),
-                    summary = o.optString("summary", ""),
+                    unitId = if (o.isNull("unitId") || !o.has("unitId")) null else o.optLong("unitId"),
+                    leaseGroupId = if (o.isNull("leaseGroupId") || !o.has("leaseGroupId")) null else o.optLong("leaseGroupId"),
+                    role = o.optString("role", "TENANT"),
+                    isPrimaryContact = o.optBoolean("isPrimaryContact", false),
+                    whatsappLink = o.optString("whatsappLink", ""),
+                    phoneOverride = o.optString("phoneOverride", ""),
+                    notes = o.optString("notes", ""),
+                    sourceSystem = o.optString("sourceSystem", "MICROSOFT_TODO"),
+                    sourceTaskId = o.optString("sourceTaskId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             )
         }
 
-        val activityLogs = mutableListOf<ActivityLogEntity>()
-        val actArr = root.optJSONArray("activityLogs") ?: JSONArray()
-        for (i in 0 until actArr.length()) {
-            val o = actArr.getJSONObject(i)
-            activityLogs.add(
-                ActivityLogEntity(
+        val importedAttachments = mutableListOf<ImportedAttachmentEntity>()
+        val iaArr = root.optJSONArray("importedAttachments") ?: JSONArray()
+        for (i in 0 until iaArr.length()) {
+            val o = iaArr.getJSONObject(i)
+            importedAttachments.add(
+                ImportedAttachmentEntity(
                     id = o.getLong("id"),
-                    actionUid = o.optString("actionUid", ""),
-                    operationType = o.optString("operationType", "UNDO_ACTION"),
-                    entityType = o.optString("entityType", ""),
-                    entityId = o.optLong("entityId", 0L),
-                    title = o.optString("title", ""),
-                    summary = o.optString("summary", ""),
-                    beforeSnapshotJson = o.optString("beforeSnapshotJson", ""),
-                    afterSnapshotJson = o.optString("afterSnapshotJson", ""),
-                    isUndoable = o.optBoolean("isUndoable", false),
-                    nonUndoableReason = o.optString("nonUndoableReason", ""),
-                    isUndone = o.optBoolean("isUndone", false),
-                    undoneAtMillis = if (o.isNull("undoneAtMillis") || !o.has("undoneAtMillis")) null else o.getLong("undoneAtMillis"),
-                    undoneByLogId = if (o.isNull("undoneByLogId") || !o.has("undoneByLogId")) null else o.getLong("undoneByLogId"),
+                    propertyId = if (o.isNull("propertyId") || !o.has("propertyId")) null else o.optLong("propertyId"),
+                    unitId = if (o.isNull("unitId") || !o.has("unitId")) null else o.optLong("unitId"),
+                    tenantId = if (o.isNull("tenantId") || !o.has("tenantId")) null else o.optLong("tenantId"),
+                    leaseGroupId = if (o.isNull("leaseGroupId") || !o.has("leaseGroupId")) null else o.optLong("leaseGroupId"),
+                    fileName = o.optString("fileName", ""),
+                    localPath = o.optString("localPath", ""),
+                    mimeType = o.optString("mimeType", "application/octet-stream"),
+                    category = o.optString("category", "GENERAL"),
+                    sizeBytes = o.optLong("sizeBytes", 0L),
+                    sha256 = o.optString("sha256", ""),
+                    validationStatus = o.optString("validationStatus", "VERIFIED"),
+                    failureReason = o.optString("failureReason", ""),
+                    externalUrl = o.optString("externalUrl", ""),
+                    sourceSystem = o.optString("sourceSystem", "MICROSOFT_TODO"),
+                    sourceListId = o.optString("sourceListId", ""),
+                    sourceTaskId = o.optString("sourceTaskId", ""),
+                    sourceAttachmentId = o.optString("sourceAttachmentId", ""),
+                    sourceKey = optNullableNonBlank(o, "sourceKey"),
                     createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val importBatches = mutableListOf<ImportBatchEntity>()
+        val ibArr = root.optJSONArray("importBatches") ?: JSONArray()
+        for (i in 0 until ibArr.length()) {
+            val o = ibArr.getJSONObject(i)
+            importBatches.add(
+                ImportBatchEntity(
+                    id = o.getLong("id"),
+                    sourceSystem = o.optString("sourceSystem", "MICROSOFT_TODO"),
+                    accountEmail = o.optString("accountEmail", ""),
+                    accountName = o.optString("accountName", ""),
+                    status = o.optString("status", "IN_PROGRESS"),
+                    totalItems = o.optInt("totalItems", 0),
+                    processedItems = o.optInt("processedItems", 0),
+                    importedProperties = o.optInt("importedProperties", 0),
+                    importedUnits = o.optInt("importedUnits", 0),
+                    importedTenants = o.optInt("importedTenants", 0),
+                    importedLeaseGroups = o.optInt("importedLeaseGroups", 0),
+                    importedPayments = o.optInt("importedPayments", 0),
+                    importedAttachments = o.optInt("importedAttachments", 0),
+                    skippedDuplicates = o.optInt("skippedDuplicates", 0),
+                    needsReviewCount = o.optInt("needsReviewCount", 0),
+                    failedFilesCount = o.optInt("failedFilesCount", 0),
+                    rawSnapshotJson = o.optString("rawSnapshotJson", ""),
+                    checkpointJson = o.optString("checkpointJson", ""),
+                    startedAt = o.optLong("startedAt", System.currentTimeMillis()),
+                    completedAt = if (o.isNull("completedAt") || !o.has("completedAt")) null else o.optLong("completedAt")
+                )
+            )
+        }
+
+        val importItemLogs = mutableListOf<ImportItemLogEntity>()
+        val iilArr = root.optJSONArray("importItemLogs") ?: JSONArray()
+        for (i in 0 until iilArr.length()) {
+            val o = iilArr.getJSONObject(i)
+            importItemLogs.add(
+                ImportItemLogEntity(
+                    id = o.getLong("id"),
+                    batchId = o.getLong("batchId"),
+                    sourceSystem = o.optString("sourceSystem", "MICROSOFT_TODO"),
+                    sourceKey = o.optString("sourceKey", ""),
+                    contentHash = o.optString("contentHash", ""),
+                    entityType = o.optString("entityType", ""),
+                    targetEntityId = if (o.isNull("targetEntityId") || !o.has("targetEntityId")) null else o.optLong("targetEntityId"),
+                    status = o.optString("status", ""),
+                    message = o.optString("message", ""),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val formDrafts = mutableListOf<FormDraftEntity>()
+        val draftArr = root.optJSONArray("formDrafts") ?: JSONArray()
+        for (i in 0 until draftArr.length()) {
+            val o = draftArr.getJSONObject(i)
+            val uuid = o.optString("draftUuid", "")
+            if (uuid.isBlank()) continue
+            formDrafts.add(
+                FormDraftEntity(
+                    id = o.optLong("id", 0L),
+                    draftUuid = uuid,
+                    formType = o.optString("formType", "GENERIC"),
+                    targetRecordId = optNullableLong(o, "targetRecordId"),
+                    status = o.optString("status", "DRAFT"),
+                    displayTitle = o.optString("displayTitle", ""),
+                    summarySubtitle = o.optString("summarySubtitle", ""),
+                    payloadJson = o.optString("payloadJson", "{}"),
+                    customFieldsJson = o.optString("customFieldsJson", "{}"),
+                    relationsJson = o.optString("relationsJson", "{}"),
+                    attachmentsJson = o.optString("attachmentsJson", "{}"),
+                    currentSectionIndex = o.optInt("currentSectionIndex", 0),
+                    lastFocusedFieldKey = o.optString("lastFocusedFieldKey", ""),
+                    schemaVersion = o.optInt("schemaVersion", 1),
+                    convertedEntityId = optNullableLong(o, "convertedEntityId"),
+                    approvedAtMillis = optNullableLong(o, "approvedAtMillis"),
+                    createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
+                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
                 )
             )
         }
@@ -820,9 +1048,23 @@ object BackupManager {
             tasks = tasks,
             communicationTemplates = templates,
             userAccounts = userAccounts,
-            paymentCollections = paymentCollections,
-            contractAuditLogs = contractAuditLogs,
-            activityLogs = activityLogs
+            leaseGroups = leaseGroups,
+            leaseGroupUnits = leaseGroupUnits,
+            personUnitRoles = personUnitRoles,
+            importedAttachments = importedAttachments,
+            importBatches = importBatches,
+            importItemLogs = importItemLogs,
+            formDrafts = formDrafts
         )
+    }
+
+    private fun optNullableNonBlank(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.optString(key, "").trim().takeIf { it.isNotBlank() }
+    }
+
+    private fun optNullableLong(obj: JSONObject, key: String): Long? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.optLong(key)
     }
 }

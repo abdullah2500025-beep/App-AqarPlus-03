@@ -1,0 +1,16 @@
+{
+  "client_id": "805183b9-3031-4b53-ad74-32557e149cb8",
+  "authorization_user_agent": "DEFAULT",
+  "redirect_uri": "msauth://com.aistudio.emeraldestate.k9x4mp/1OR%2Fzj0IfZIrT%2FzVV55JvMWeOa0%3D",
+  "account_mode": "SINGLE",
+  "broker_redirect_uri_registered": false,
+  "authorities": [
+    {
+      "type": "AAD",
+      "audience": {
+        "type": "AzureADandPersonalMicrosoftAccount"
+      },
+      "default": true
+    }
+  ]
+}

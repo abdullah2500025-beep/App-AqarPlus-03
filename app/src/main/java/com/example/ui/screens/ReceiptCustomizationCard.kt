@@ -18,13 +18,11 @@ import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,7 +37,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CompanySettings
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
+import com.example.localization.localizeDefaultSystemText
+import com.example.localization.localizeReceiptCategoryStyleLabel
+import com.example.localization.tr
+import com.example.ui.components.emeraldFilterChipBorder
+import com.example.ui.components.emeraldFilterChipColors
+import com.example.ui.components.emeraldSwitchColors
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 
 @Composable
 fun ReceiptAndReportCustomizationCard(
@@ -57,6 +64,7 @@ fun ReceiptAndReportCustomizationCard(
     ) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     var templateStyle by remember(settings.receiptTemplateStyle) { mutableStateOf(settings.receiptTemplateStyle) }
     var showLogo by remember(settings.receiptShowLogo) { mutableStateOf(settings.receiptShowLogo) }
     var showTaxInfo by remember(settings.receiptShowTaxInfo) { mutableStateOf(settings.receiptShowTaxInfo) }
@@ -67,10 +75,22 @@ fun ReceiptAndReportCustomizationCard(
     var showReportExpenses by remember(settings.reportShowExpensesSection) { mutableStateOf(settings.reportShowExpensesSection) }
     var showReportContracts by remember(settings.reportShowContractsSection) { mutableStateOf(settings.reportShowContractsSection) }
 
+    ResetOnRouteLeaveEffect(isRouteActive = LocalRouteActive.current) {
+        templateStyle = settings.receiptTemplateStyle
+        showLogo = settings.receiptShowLogo
+        showTaxInfo = settings.receiptShowTaxInfo
+        showTenantPhone = settings.receiptShowTenantPhone
+        showUnitDetails = settings.receiptShowUnitDetails
+        showNotes = settings.receiptShowNotes
+        showReportSummary = settings.reportShowSummaryCards
+        showReportExpenses = settings.reportShowExpensesSection
+        showReportContracts = settings.reportShowContractsSection
+    }
+
     val styleOptions = listOf(
-        "CLASSIC_EMERALD" to "كلاسيكي زمردي",
-        "MODERN_MINIMAL" to "عصري بسيط",
-        "EXECUTIVE_BORDERED" to "تنفيذي مؤطر"
+        "CLASSIC_EMERALD" to localizeReceiptCategoryStyleLabel("CLASSIC_EMERALD", lang),
+        "MODERN_MINIMAL" to localizeReceiptCategoryStyleLabel("MODERN_MINIMAL", lang),
+        "EXECUTIVE_BORDERED" to localizeReceiptCategoryStyleLabel("EXECUTIVE_BORDERED", lang)
     )
 
     Surface(
@@ -81,15 +101,15 @@ fun ReceiptAndReportCustomizationCard(
     ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = colors.primary)
+                Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = colors.primaryAccent)
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
-                    Text("تخصيص شكل الإيصال والتقارير", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
-                    Text("تحكم في التصميم والعناصر الظاهرة في سندات القبض والتقارير", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                    Text(tr("تخصيص شكل الإيصال والتقارير", "Receipt & Report Customization"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    Text(tr("تحكم في التصميم والعناصر الظاهرة في سندات القبض والتقارير", "Control design and visible fields on receipts and reports"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                 }
             }
 
-            Text("قالب تصميم الإيصال", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+            Text(tr("قالب تصميم الإيصال", "Receipt Template Style"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -99,11 +119,8 @@ fun ReceiptAndReportCustomizationCard(
                         selected = templateStyle == key,
                         onClick = { templateStyle = key },
                         label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.primary,
-                            selectedLabelColor = colors.onPrimary,
-                            labelColor = colors.textPrimary
-                        ),
+                        colors = emeraldFilterChipColors(),
+                        border = emeraldFilterChipBorder(templateStyle == key),
                         modifier = Modifier.weight(1f).testTag("receipt_style_$key")
                     )
                 }
@@ -115,7 +132,11 @@ fun ReceiptAndReportCustomizationCard(
                 "MODERN_MINIMAL" -> colors.canvasBg
                 else -> colors.primary
             }
-            val previewHeaderText = if (templateStyle == "MODERN_MINIMAL") colors.textPrimary else Color.White
+            val previewHeaderText = when (templateStyle) {
+                "MODERN_MINIMAL" -> colors.textPrimary
+                "EXECUTIVE_BORDERED" -> Color.White
+                else -> colors.onPrimary
+            }
             val previewBorderColor = if (templateStyle == "EXECUTIVE_BORDERED") Color(0xFFB45309) else colors.border
 
             Surface(
@@ -139,19 +160,19 @@ fun ReceiptAndReportCustomizationCard(
                         ) {
                             Column {
                                 Text(
-                                    text = settings.officeName.ifBlank { "اسم المكتب العقاري" },
+                                    text = settings.officeName.ifBlank { tr("اسم المكتب العقاري", "Real Estate Office") },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = previewHeaderText
                                 )
                                 Text(
-                                    text = "سند #REC-1042  •  مدفوع",
+                                    text = tr("سند #REC-1042  •  مدفوع", "Receipt #REC-1042  •  Paid"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (templateStyle == "EXECUTIVE_BORDERED") Color(0xFFFDE68A) else previewHeaderText.copy(alpha = 0.8f)
                                 )
                                 if (showTaxInfo) {
                                     Text(
-                                        text = "س.ت / ضريبي يظهر هنا",
+                                        text = tr("س.ت / ضريبي يظهر هنا", "CR / VAT info shown here"),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = previewHeaderText.copy(alpha = 0.75f)
                                     )
@@ -162,43 +183,54 @@ fun ReceiptAndReportCustomizationCard(
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(colors.primary.copy(alpha = 0.25f)),
+                                        .background(
+                                            if (templateStyle == "MODERN_MINIMAL") {
+                                                colors.primaryAccent.copy(alpha = 0.18f)
+                                            } else {
+                                                previewHeaderText.copy(alpha = 0.2f)
+                                            }
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("شعار", style = MaterialTheme.typography.labelSmall, color = previewHeaderText)
+                                    Text(tr("شعار", "Logo"), style = MaterialTheme.typography.labelSmall, color = previewHeaderText)
                                 }
                             }
                         }
                     }
 
-                    Text("• المستأجر: نموذج مستأجر", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                    Text(tr("• المستأجر: نموذج مستأجر", "• Tenant: Sample Tenant"), style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
                     if (showTenantPhone) {
-                        Text("• جوال المستأجر: 05XXXXXXXX", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                        Text(tr("• جوال المستأجر: 05XXXXXXXX", "• Tenant Phone: 05XXXXXXXX"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                     }
                     if (showUnitDetails) {
-                        Text("• العقار / الوحدة: برج النخيل - 101", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                        Text(tr("• العقار / الوحدة: برج النخيل - 101", "• Property / Unit: Palm Tower - 101"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                     }
                     if (showNotes) {
-                        Text("• الملاحظات وتذييل الإيصال: ${settings.receiptFooterNote.take(28)}", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                        val localizedFooter = localizeDefaultSystemText(settings.receiptFooterNote, lang).take(28)
+                        Text(
+                            if (lang == "en") "• Notes & footer: $localizedFooter" else "• الملاحظات وتذييل الإيصال: $localizedFooter",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
                     }
                 }
             }
 
             HorizontalDivider(color = colors.border)
-            Text("محتويات سند القبض (الإيصال)", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+            Text(tr("محتويات سند القبض (الإيصال)", "Receipt Contents"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
 
-            CustomizationSwitchRow("إظهار شعار الشركة في الإيصال والتقرير", showLogo) { showLogo = it }
-            CustomizationSwitchRow("إظهار السجل التجاري والرقم الضريبي", showTaxInfo) { showTaxInfo = it }
-            CustomizationSwitchRow("إظهار رقم جوال المستأجر في الإيصال", showTenantPhone) { showTenantPhone = it }
-            CustomizationSwitchRow("إظهار تفاصيل العقار والوحدة في الإيصال", showUnitDetails) { showUnitDetails = it }
-            CustomizationSwitchRow("إظهار الملاحظات وتذييل الإيصال", showNotes) { showNotes = it }
+            CustomizationSwitchRow(tr("إظهار شعار الشركة في الإيصال والتقرير", "Show company logo on receipt & report"), showLogo) { showLogo = it }
+            CustomizationSwitchRow(tr("إظهار السجل التجاري والرقم الضريبي", "Show CR & VAT registration numbers"), showTaxInfo) { showTaxInfo = it }
+            CustomizationSwitchRow(tr("إظهار رقم جوال المستأجر في الإيصال", "Show tenant phone on receipt"), showTenantPhone) { showTenantPhone = it }
+            CustomizationSwitchRow(tr("إظهار تفاصيل العقار والوحدة في الإيصال", "Show property & unit details on receipt"), showUnitDetails) { showUnitDetails = it }
+            CustomizationSwitchRow(tr("إظهار الملاحظات وتذييل الإيصال", "Show notes and receipt footer"), showNotes) { showNotes = it }
 
             HorizontalDivider(color = colors.border)
-            Text("محتويات التقارير المالية PDF", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+            Text(tr("محتويات التقارير المالية PDF", "PDF Financial Report Contents"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
 
-            CustomizationSwitchRow("إظهار بطاقة الملخص المالي في التقرير", showReportSummary) { showReportSummary = it }
-            CustomizationSwitchRow("إظهار قسم الصيانات والمصاريف", showReportExpenses) { showReportExpenses = it }
-            CustomizationSwitchRow("إظهار قسم ملخص عقود المستأجرين", showReportContracts) { showReportContracts = it }
+            CustomizationSwitchRow(tr("إظهار بطاقة الملخص المالي في التقرير", "Show financial summary card in report"), showReportSummary) { showReportSummary = it }
+            CustomizationSwitchRow(tr("إظهار قسم الصيانات والمصاريف", "Show maintenance & expenses section"), showReportExpenses) { showReportExpenses = it }
+            CustomizationSwitchRow(tr("إظهار قسم ملخص عقود المستأجرين", "Show tenant contracts summary section"), showReportContracts) { showReportContracts = it }
 
             Button(
                 onClick = {
@@ -221,7 +253,7 @@ fun ReceiptAndReportCustomizationCard(
                     .height(48.dp)
                     .testTag("save_receipt_customization_button")
             ) {
-                Text("حفظ تخصيص الإيصال والتقارير", color = colors.onPrimary)
+                Text(tr("حفظ تخصيص الإيصال والتقارير", "Save Receipt & Report Customization"), color = colors.onPrimary)
             }
         }
     }
@@ -248,7 +280,7 @@ private fun CustomizationSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary)
+            colors = emeraldSwitchColors()
         )
     }
 }

@@ -53,6 +53,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,11 +74,18 @@ import coil.compose.AsyncImage
 import com.example.data.local.AvailableCountries
 import com.example.data.local.AvailableCurrencies
 import com.example.data.local.CompanySettings
+import com.example.migration.mstodo.MsToDoImportCoordinator
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
+import com.example.localization.lLang
+import com.example.localization.localizedName
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import java.io.File
 
@@ -110,9 +119,11 @@ fun CompanyInfoScreen(
         reportShowContractsSection: Boolean
     ) -> Unit,
     onUploadLogo: (Uri) -> Unit,
-    onRemoveLogo: () -> Unit
+    onRemoveLogo: () -> Unit,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     var officeName by remember(settings.officeName) { mutableStateOf(settings.officeName) }
     var ownerName by remember(settings.ownerName) { mutableStateOf(settings.ownerName) }
     var phone by remember(settings.companyPhone) { mutableStateOf(settings.companyPhone) }
@@ -132,6 +143,27 @@ fun CompanyInfoScreen(
     }
 
     val listState = rememberLazyListState()
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = effectiveRouteActive,
+        listState = listState
+    ) {
+        officeName = settings.officeName
+        ownerName = settings.ownerName
+        phone = settings.companyPhone
+        email = settings.companyEmail
+        address = settings.companyAddress
+        crNumber = settings.crNumber
+        vatNumber = settings.vatNumber
+        taxRateText = settings.taxRatePercent.toString()
+        footerNote = settings.receiptFooterNote
+        leadRecipientPhone = settings.leadRecipientPhone
+        leadGroupLink = settings.leadGroupLink
+        selectedCountry = AvailableCountries.find { it.code == settings.countryCode } ?: AvailableCountries.first()
+        selectedCurrency = AvailableCurrencies.find { it.code == settings.currencyCode } ?: AvailableCurrencies.first()
+    }
+
     val officeFocus = remember { FocusRequester() }
     val ownerFocus = remember { FocusRequester() }
     val phoneFocus = remember { FocusRequester() }
@@ -150,6 +182,7 @@ fun CompanyInfoScreen(
         if (uri != null) onUploadLogo(uri)
     }
 
+    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -166,7 +199,7 @@ fun CompanyInfoScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("الهوية البصرية والشعار", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    Text(tr("الهوية البصرية والشعار", "Visual Identity & Logo"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -177,7 +210,7 @@ fun CompanyInfoScreen(
                             modifier = Modifier
                                 .size(80.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(colors.primary.copy(alpha = 0.1f))
+                                .background(colors.primaryAccent.copy(alpha = 0.12f))
                                 .clickable {
                                     logoPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -188,18 +221,18 @@ fun CompanyInfoScreen(
                             if (settings.logoPath.isNotBlank() && File(settings.logoPath).exists()) {
                                 AsyncImage(
                                     model = File(settings.logoPath),
-                                    contentDescription = "شعار الشركة",
+                                    contentDescription = tr("شعار الشركة", "Company Logo"),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
-                                Icon(Icons.Rounded.Image, contentDescription = "شعار الشركة", tint = colors.primary, modifier = Modifier.size(34.dp))
+                                Icon(Icons.Rounded.Image, contentDescription = tr("شعار الشركة", "Company Logo"), tint = colors.primaryAccent, modifier = Modifier.size(34.dp))
                             }
                         }
 
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("شعار الشركة / المكتب", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                            Text("يظهر في رأس السندات والتقارير المالية المطبوعة.", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("شعار الشركة / المكتب", "Company / Office Logo"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                            Text(tr("يظهر في رأس السندات والتقارير المالية المطبوعة.", "Displayed at the top of printed receipts and financial reports."), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
@@ -208,16 +241,16 @@ fun CompanyInfoScreen(
                                         )
                                     },
                                     shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, colors.primary),
+                                    border = BorderStroke(1.dp, colors.primaryAccent),
                                     modifier = Modifier.testTag("upload_company_logo_button")
                                 ) {
-                                    Icon(Icons.Rounded.Upload, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Upload, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("رفع الشعار", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                                    Text(tr("رفع الشعار", "Upload Logo"), color = colors.primaryAccent, style = MaterialTheme.typography.labelLarge)
                                 }
                                 if (settings.logoPath.isNotBlank()) {
                                     TextButton(onClick = onRemoveLogo) {
-                                        Text("إزالة", color = colors.error)
+                                        Text(tr("إزالة", "Remove"), color = colors.error)
                                     }
                                 }
                             }
@@ -235,12 +268,12 @@ fun CompanyInfoScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("البيانات الرسمية والتواصل", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    Text(tr("البيانات الرسمية والتواصل", "Official Details & Contact"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
 
                     EmeraldTextField(
                         value = officeName,
                         onValueChange = { officeName = it },
-                        label = "اسم المكتب / الشركة",
+                        label = tr("اسم المكتب / الشركة", "Office / Company Name"),
                         required = true,
                         leadingIcon = Icons.Rounded.Business,
                         imeAction = ImeAction.Next,
@@ -252,7 +285,7 @@ fun CompanyInfoScreen(
                     EmeraldTextField(
                         value = ownerName,
                         onValueChange = { ownerName = it },
-                        label = "اسم المالك / المدير المسؤول",
+                        label = tr("اسم المالك / المدير المسؤول", "Owner / Manager Name"),
                         leadingIcon = Icons.Rounded.Person,
                         imeAction = ImeAction.Next,
                         focusRequester = ownerFocus,
@@ -264,7 +297,7 @@ fun CompanyInfoScreen(
                         EmeraldTextField(
                             value = phone,
                             onValueChange = { phone = it },
-                            label = "رقم الهاتف",
+                            label = tr("رقم الهاتف", "Phone Number"),
                             placeholder = "05XXXXXXXX",
                             keyboardType = KeyboardType.Phone,
                             leadingIcon = Icons.Rounded.Phone,
@@ -276,7 +309,7 @@ fun CompanyInfoScreen(
                         EmeraldTextField(
                             value = email,
                             onValueChange = { email = it },
-                            label = "البريد الإلكتروني",
+                            label = tr("البريد الإلكتروني", "Email Address"),
                             placeholder = "info@company.com",
                             keyboardType = KeyboardType.Email,
                             leadingIcon = Icons.Rounded.Email,
@@ -290,8 +323,8 @@ fun CompanyInfoScreen(
                     EmeraldTextField(
                         value = address,
                         onValueChange = { address = it },
-                        label = "عنوان المكتب / المدينة",
-                        placeholder = "الرياض - طريق الملك فهد",
+                        label = tr("عنوان المكتب / المدينة", "Office Address / City"),
+                        placeholder = tr("الرياض - طريق الملك فهد", "Riyadh - King Fahd Rd"),
                         leadingIcon = Icons.Rounded.LocationOn,
                         imeAction = ImeAction.Next,
                         focusRequester = addressFocus,
@@ -300,19 +333,23 @@ fun CompanyInfoScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         EmeraldDropdownSelector(
-                            label = "البلد",
-                            selectedText = selectedCountry.arabicName,
+                            label = tr("البلد", "Country"),
+                            selectedText = selectedCountry.localizedName(lang),
                             options = AvailableCountries,
-                            optionLabel = { it.arabicName },
+                            optionLabel = { it.localizedName(lang) },
                             onSelect = { selectedCountry = it },
                             leadingIcon = Icons.Rounded.Public,
                             modifier = Modifier.weight(1f)
                         )
                         EmeraldDropdownSelector(
-                            label = "العملة",
-                            selectedText = selectedCurrency.code,
+                            label = tr("العملة", "Currency"),
+                            selectedText = if (selectedCurrency.code == settings.currencyCode && settings.currencySymbol.isNotBlank()) {
+                                settings.currencySymbol
+                            } else {
+                                selectedCurrency.symbol
+                            },
                             options = AvailableCurrencies,
-                            optionLabel = { "${it.arabicName} (${it.symbol})" },
+                            optionLabel = { "${it.localizedName(lang)} (${it.symbol})" },
                             onSelect = { selectedCurrency = it },
                             leadingIcon = Icons.Rounded.CurrencyExchange,
                             modifier = Modifier.weight(1f)
@@ -323,7 +360,7 @@ fun CompanyInfoScreen(
                         EmeraldTextField(
                             value = crNumber,
                             onValueChange = { crNumber = it },
-                            label = "رقم السجل التجاري (CR)",
+                            label = tr("رقم السجل التجاري (CR)", "Commercial Reg. (CR)"),
                             placeholder = "1010XXXXXX",
                             keyboardType = KeyboardType.Number,
                             leadingIcon = Icons.Rounded.Numbers,
@@ -335,7 +372,7 @@ fun CompanyInfoScreen(
                         EmeraldTextField(
                             value = vatNumber,
                             onValueChange = { vatNumber = it },
-                            label = "الرقم الضريبي (VAT)",
+                            label = tr("الرقم الضريبي (VAT)", "Tax / VAT Number"),
                             placeholder = "300XXXXXXX00003",
                             keyboardType = KeyboardType.Number,
                             leadingIcon = Icons.Rounded.Receipt,
@@ -349,7 +386,7 @@ fun CompanyInfoScreen(
                     EmeraldTextField(
                         value = taxRateText,
                         onValueChange = { taxRateText = it },
-                        label = "نسبة ضريبة القيمة المضافة (%)",
+                        label = tr("نسبة ضريبة القيمة المضافة (%)", "VAT Tax Rate (%)"),
                         keyboardType = KeyboardType.Decimal,
                         leadingIcon = Icons.Rounded.Percent,
                         imeAction = ImeAction.Next,
@@ -360,7 +397,7 @@ fun CompanyInfoScreen(
                     EmeraldTextField(
                         value = footerNote,
                         onValueChange = { footerNote = it },
-                        label = "ملاحظة تذييل السندات والمطبوعات",
+                        label = tr("ملاحظة تذييل السندات والمطبوعات", "Receipt & Print Footer Note"),
                         leadingIcon = Icons.Rounded.Description,
                         imeAction = ImeAction.Done,
                         focusRequester = footerFocus,
@@ -397,7 +434,7 @@ fun CompanyInfoScreen(
                             .height(50.dp)
                             .testTag("save_company_info_button")
                     ) {
-                        Text("حفظ معلومات الشركة", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(tr("حفظ معلومات الشركة", "Save Company Info"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
@@ -412,19 +449,19 @@ fun CompanyInfoScreen(
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.PhoneForwarded, contentDescription = null, tint = colors.primary)
+                        Icon(Icons.Rounded.PhoneForwarded, contentDescription = null, tint = colors.primaryAccent)
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
-                            Text("مستلم بيانات المهتمين والتسويق", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
-                            Text("تخصيص رقم المالك ورابط جروب واتساب لإرسال بيانات المهتمين", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("مستلم بيانات المهتمين والتسويق", "Marketing & Lead Recipient"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                            Text(tr("تخصيص رقم المالك ورابط جروب واتساب لإرسال بيانات المهتمين", "Configure owner number and WhatsApp group link for lead routing"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
                     EmeraldTextField(
                         value = leadRecipientPhone,
                         onValueChange = { leadRecipientPhone = it },
-                        label = "رقم المالك / المستلم (واتساب)",
-                        placeholder = "05XXXXXXXX أو 9665XXXXXXXX",
+                        label = tr("رقم المالك / المستلم (واتساب)", "Owner / Recipient Phone (WhatsApp)"),
+                        placeholder = tr("05XXXXXXXX أو 9665XXXXXXXX", "05XXXXXXXX or +9665XXXXXXXX"),
                         keyboardType = KeyboardType.Phone,
                         leadingIcon = Icons.Rounded.PhoneForwarded,
                         imeAction = ImeAction.Next,
@@ -436,7 +473,7 @@ fun CompanyInfoScreen(
                     EmeraldTextField(
                         value = leadGroupLink,
                         onValueChange = { leadGroupLink = it },
-                        label = "رابط جروب العقارات / واتساب",
+                        label = tr("رابط جروب العقارات / واتساب", "Properties / WhatsApp Group Link"),
                         placeholder = "https://chat.whatsapp.com/...",
                         keyboardType = KeyboardType.Uri,
                         leadingIcon = Icons.Rounded.Group,
@@ -454,7 +491,7 @@ fun CompanyInfoScreen(
                             .height(48.dp)
                             .testTag("save_lead_routing_button")
                     ) {
-                        Text("حفظ رقم المستلم ورابط الجروب", color = colors.onPrimary)
+                        Text(tr("حفظ رقم المستلم ورابط الجروب", "Save Lead Routing Settings"), color = colors.onPrimary)
                     }
                 }
             }
@@ -469,6 +506,7 @@ fun CompanyInfoScreen(
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
+    }
 }
 
 @Composable
@@ -476,10 +514,22 @@ fun BackupScreen(
     uiState: MainUiState,
     onExportBackupToUri: (Uri) -> Unit,
     onShareBackupToGoogleDrive: () -> Unit,
-    onRestoreBackupFromUri: (Uri) -> Unit
+    onRestoreBackupFromUri: (Uri) -> Unit,
+    msToDoCoordinator: MsToDoImportCoordinator? = null,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val settings = uiState.settings
+    val listState = rememberLazyListState()
+    var showMsToDoSheet by remember { mutableStateOf(false) }
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState
+    ) {
+        showMsToDoSheet = false
+    }
 
     val createBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -494,6 +544,7 @@ fun BackupScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -515,29 +566,29 @@ fun BackupScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = colors.primary)
+                            Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = colors.primaryAccent)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("حالة النسخة الاحتياطية", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                            Text(tr("حالة النسخة الاحتياطية", "Backup Status"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                         }
                         if (uiState.isExporting) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = colors.primary, strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = colors.primaryAccent, strokeWidth = 2.dp)
                         }
                     }
 
                     Text(
                         text = if (settings.lastBackupMillis > 0L)
-                            "آخر نسخة احتياطية: ${Formatters.formatDate(settings.lastBackupMillis)}"
+                            tr("آخر نسخة احتياطية: ", "Last backup: ") + Formatters.formatDate(settings.lastBackupMillis)
                         else
-                            "لم يتم إنشاء نسخة احتياطية بعد. يُنصح بحفظ نسخة دورية لتأمين بياناتك.",
+                            tr("لم يتم إنشاء نسخة احتياطية بعد. يُنصح بحفظ نسخة دورية لتأمين بياناتك.", "No backup created yet. Periodic backups are recommended to safeguard your data."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textMuted
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatusPill("${uiState.properties.size} عقارات", colors.surfaceSubtle, colors.textPrimary)
-                        StatusPill("${uiState.tenants.size} مستأجرين", colors.surfaceSubtle, colors.textPrimary)
-                        StatusPill("${uiState.payments.size} سندات", colors.surfaceSubtle, colors.textPrimary)
-                        StatusPill("${uiState.expenses.size} مصاريف", colors.surfaceSubtle, colors.textPrimary)
+                        StatusPill(lLang(lang, "${uiState.properties.size} عقارات", "${uiState.properties.size} properties"), colors.surfaceSubtle, colors.textPrimary)
+                        StatusPill(lLang(lang, "${uiState.tenants.size} مستأجرين", "${uiState.tenants.size} tenants"), colors.surfaceSubtle, colors.textPrimary)
+                        StatusPill(lLang(lang, "${uiState.payments.size} سندات", "${uiState.payments.size} receipts"), colors.surfaceSubtle, colors.textPrimary)
+                        StatusPill(lLang(lang, "${uiState.expenses.size} مصاريف", "${uiState.expenses.size} expenses"), colors.surfaceSubtle, colors.textPrimary)
                     }
                 }
             }
@@ -557,15 +608,15 @@ fun BackupScreen(
                             modifier = Modifier
                                 .size(42.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(colors.primary.copy(alpha = 0.12f)),
+                                .background(colors.primaryAccent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Smartphone, contentDescription = null, tint = colors.primary)
+                            Icon(Icons.Rounded.Smartphone, contentDescription = null, tint = colors.primaryAccent)
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Text("النسخ الاحتياطي على الجهاز", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                            Text("حفظ ملف JSON مشمل لجميع البيانات في مجلد التنزيلات أو ذاكرة الهاتف", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("النسخ الاحتياطي على الجهاز", "Device Local Backup"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                            Text(tr("حفظ ملف JSON مشمل لجميع البيانات في مجلد التنزيلات أو ذاكرة الهاتف", "Save a complete JSON backup file to Downloads or device storage"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
@@ -582,7 +633,7 @@ fun BackupScreen(
                     ) {
                         Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("حفظ نسخة احتياطية على الجهاز", color = colors.onPrimary, fontWeight = FontWeight.Bold)
+                        Text(tr("حفظ نسخة احتياطية على الجهاز", "Save Backup to Device"), color = colors.onPrimary, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -602,30 +653,30 @@ fun BackupScreen(
                             modifier = Modifier
                                 .size(42.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(colors.secondary.copy(alpha = 0.14f)),
+                                .background(colors.secondaryAccent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = colors.secondary)
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = colors.secondaryAccent)
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Text("النسخ الاحتياطي على جوجل درايف", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                            Text("رفع ملف النسخة الاحتياطية مباشرة إلى حسابك في Google Drive", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("النسخ الاحتياطي على جوجل درايف", "Google Drive Backup"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                            Text(tr("رفع ملف النسخة الاحتياطية مباشرة إلى حسابك في Google Drive", "Upload the backup file directly to your Google Drive account"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
                     Button(
                         onClick = onShareBackupToGoogleDrive,
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
                             .testTag("backup_to_drive_button")
                     ) {
-                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = colors.onSecondary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("رفع وحفظ في جوجل درايف", color = colors.onPrimary, fontWeight = FontWeight.Bold)
+                        Text(tr("رفع وحفظ في جوجل درايف", "Upload & Save to Google Drive"), color = colors.onSecondary, fontWeight = FontWeight.Bold)
                     }
 
                     OutlinedButton(
@@ -633,12 +684,12 @@ fun BackupScreen(
                             createBackupLauncher.launch("AqarPlus_Drive_Backup_${Formatters.formatFileTimestamp()}.json")
                         },
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border),
+                        border = BorderStroke(1.dp, colors.inputBorder),
                         modifier = Modifier.fillMaxWidth().height(46.dp)
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("اختيار مجلد جوجل درايف عبر مستعرض الملفات", color = colors.textPrimary)
+                        Text(tr("اختيار مجلد جوجل درايف عبر مستعرض الملفات", "Pick Google Drive Folder via Files"), color = colors.textPrimary)
                     }
                 }
             }
@@ -665,8 +716,8 @@ fun BackupScreen(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Text("استعادة نسخة احتياطية", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                            Text("اختر ملف النسخة (.json) من ذاكرة الجهاز أو من Google Drive", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("استعادة نسخة احتياطية", "Restore Backup"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                            Text(tr("اختر ملف النسخة (.json) من ذاكرة الجهاز أو من Google Drive", "Select a (.json) backup file from device storage or Google Drive"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
@@ -675,18 +726,114 @@ fun BackupScreen(
                             restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
                         },
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.primary),
+                        border = BorderStroke(1.dp, colors.primaryAccent),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
                             .testTag("restore_backup_button")
                     ) {
-                        Icon(Icons.Rounded.RestorePage, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.RestorePage, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("استيراد واستعادة من الجهاز أو جوجل درايف", color = colors.primary, fontWeight = FontWeight.Bold)
+                        Text(tr("استيراد واستعادة من الجهاز أو جوجل درايف", "Import & Restore from Device or Drive"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
+
+        // Microsoft To Do Data Migration
+        item {
+            val hasResumableBatch = uiState.importBatches.any {
+                it.sourceSystem == "MICROSOFT_TODO" && it.status == "IN_PROGRESS"
+            }
+            val latestCompletedBatch = uiState.importBatches.firstOrNull {
+                it.sourceSystem == "MICROSOFT_TODO" && it.status == "COMPLETED"
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ms_todo_backup_card")
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.primaryAccent.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            MicrosoftToDoIcon(size = 28.dp)
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("استيراد البيانات من Microsoft To Do", "Import Data from Microsoft To Do"),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = tr(
+                                    "ترحيل العقارات والشقق والإيجارات والمستأجرين والمرفقات إلى قاعدة البيانات المحلية بأمان وبصلاحية قراءة فقط.",
+                                    "Migrate properties, units, rents, tenants, roles, and attachments locally with read-only access."
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textMuted
+                            )
+                        }
+                    }
+
+                    if (hasResumableBatch) {
+                        StatusPill(
+                            text = tr("يوجد استيراد غير مكتمل قابل للاستئناف", "Interrupted import ready to resume"),
+                            containerColor = colors.amberBackground,
+                            contentColor = colors.amberText
+                        )
+                    } else if (latestCompletedBatch != null) {
+                        StatusPill(
+                            text = lLang(
+                                lang,
+                                "آخر ترحيل: ${latestCompletedBatch.importedProperties} عقارات • ${latestCompletedBatch.importedUnits} وحدات • ${latestCompletedBatch.importedTenants} أشخاص",
+                                "Last import: ${latestCompletedBatch.importedProperties} properties • ${latestCompletedBatch.importedUnits} units • ${latestCompletedBatch.importedTenants} people"
+                            ),
+                            containerColor = colors.successBg,
+                            contentColor = colors.successText
+                        )
+                    }
+
+                    Button(
+                        onClick = { showMsToDoSheet = true },
+                        enabled = msToDoCoordinator != null,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("open_ms_todo_import_button")
+                    ) {
+                        MicrosoftToDoIcon(size = 20.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (hasResumableBatch) {
+                                tr("استئناف أو بدء استيراد Microsoft To Do", "Resume or Start Microsoft To Do Import")
+                            } else {
+                                tr("استيراد البيانات من Microsoft To Do", "Import Data from Microsoft To Do")
+                            },
+                            color = colors.onPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMsToDoSheet && msToDoCoordinator != null) {
+        MsToDoImportSheet(
+            coordinator = msToDoCoordinator,
+            onDismiss = { showMsToDoSheet = false }
+        )
     }
 }

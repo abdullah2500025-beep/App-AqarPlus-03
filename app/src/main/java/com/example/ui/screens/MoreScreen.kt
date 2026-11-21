@@ -17,27 +17,46 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DashboardCustomize
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.EventNote
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,10 +70,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.local.DashboardQuickShortcut
 import com.example.ui.MainUiState
+import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
+import com.example.localization.lLang
+import com.example.localization.localizedSubtitle
+import com.example.localization.localizedTitle
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import java.io.File
 
@@ -73,16 +101,36 @@ fun MoreScreen(
     onOpenBackup: () -> Unit,
     onOpenUserAccounts: () -> Unit,
     onOpenAboutApp: () -> Unit,
-    onLockApp: () -> Unit
+    onLockApp: () -> Unit,
+    onOpenDrafts: () -> Unit = {},
+    onUpdateDashboardQuickShortcuts: (List<String>) -> Unit = {},
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val settings = uiState.settings
     val metrics = uiState.metrics
     val currentUser = uiState.userAccounts.find { it.isCurrent } ?: uiState.userAccounts.firstOrNull()
+    val listState = rememberLazyListState()
+
+    val savedShortcuts = remember(settings.dashboardQuickShortcuts) {
+        DashboardQuickShortcut.normalize(settings.dashboardQuickShortcuts)
+    }
+    var showShortcutsSheet by remember { mutableStateOf(false) }
+    var draftShortcuts by remember(savedShortcuts) { mutableStateOf(savedShortcuts) }
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState
+    ) {
+        showShortcutsSheet = false
+        draftShortcuts = savedShortcuts
+    }
 
     val bottomClearance = LocalBottomBarClearance.current
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -100,6 +148,7 @@ fun MoreScreen(
                 shape = RoundedCornerShape(18.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
@@ -118,14 +167,14 @@ fun MoreScreen(
                         if (settings.logoPath.isNotBlank() && File(settings.logoPath).exists()) {
                             AsyncImage(
                                 model = File(settings.logoPath),
-                                contentDescription = "شعار الشركة",
+                                contentDescription = tr("شعار الشركة", "Company Logo"),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
                             Image(
                                 painter = painterResource(id = R.drawable.logo_aqar_plus),
-                                contentDescription = "شعار Aqar Plus",
+                                contentDescription = tr("شعار Aqar Plus", "Aqar Plus Logo"),
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -145,7 +194,7 @@ fun MoreScreen(
                         Text(
                             text = listOfNotNull(
                                 currentUser?.fullName?.takeIf { it.isNotBlank() } ?: settings.ownerName.takeIf { it.isNotBlank() },
-                                "${settings.currencyCode} (${settings.currencySymbol})"
+                                settings.currencySymbol
                             ).joinToString(" • "),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted,
@@ -155,7 +204,7 @@ fun MoreScreen(
                     }
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "فتح",
+                        contentDescription = tr("فتح", "Open"),
                         tint = colors.textMuted
                     )
                 }
@@ -164,7 +213,7 @@ fun MoreScreen(
 
         item {
             Text(
-                text = "الإدارة والعمليات",
+                text = tr("الإدارة والعمليات", "Operations & Management"),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textMuted,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -172,10 +221,23 @@ fun MoreScreen(
         }
 
         item {
+            val activeDraftsCount = uiState.activeDrafts.size
+            MoreMenuItemCard(
+                icon = Icons.Rounded.EditNote,
+                title = tr("المسودات غير المكتملة", "Saved Drafts"),
+                subtitle = tr("استكمال النماذج المحفوظة تلقائياً وحذف غير المطلوب منها", "Resume auto-saved incomplete forms or clean up old drafts"),
+                badgeText = if (activeDraftsCount > 0) lLang(lang, "$activeDraftsCount مسودة", "$activeDraftsCount draft(s)") else null,
+                accentTint = if (activeDraftsCount > 0) colors.primaryAccent else colors.textMuted,
+                testTag = "more_drafts",
+                onClick = onOpenDrafts
+            )
+        }
+
+        item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.EventRepeat,
-                title = "المتوقع تحصيله",
-                subtitle = "الدفعات المعلقة والمتأخرة وجدول الاستحقاقات القادمة",
+                title = tr("المتوقع تحصيله", "Expected Collections"),
+                subtitle = tr("الدفعات المعلقة والمتأخرة وجدول الاستحقاقات القادمة", "Pending, overdue, and upcoming due payments"),
                 badgeText = Formatters.formatAmount(metrics.expectedTotalCollections, settings.currencySymbol),
                 accentTint = colors.tertiary,
                 testTag = "more_expected_collections",
@@ -186,10 +248,10 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.People,
-                title = "المستأجرون",
-                subtitle = "إدارة المستأجرين، الجداول المرنة، والوثائق المرفقة",
-                badgeText = "${metrics.activeTenantsCount} نشط",
-                accentTint = colors.primary,
+                title = tr("المستأجرون", "Tenants"),
+                subtitle = tr("إدارة المستأجرين، الجداول المرنة، والوثائق المرفقة", "Manage tenants, flexible schedules, and documents"),
+                badgeText = lLang(lang, "${metrics.activeTenantsCount} نشط", "${metrics.activeTenantsCount} active"),
+                accentTint = colors.primaryAccent,
                 testTag = "more_tenants",
                 onClick = onOpenTenants
             )
@@ -198,10 +260,10 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.Inventory2,
-                title = "الأرشيف والعقود",
-                subtitle = "العقود النشطة، قريبة الانتهاء، والمنتهية مع خيار التجديد",
-                badgeText = if (metrics.expiringSoonContractsCount > 0) "${metrics.expiringSoonContractsCount} قريب الانتهاء" else null,
-                accentTint = if (metrics.expiringSoonContractsCount > 0) colors.error else colors.primary,
+                title = tr("الأرشيف والعقود", "Contracts & Archive"),
+                subtitle = tr("العقود النشطة، قريبة الانتهاء، والمنتهية مع خيار التجديد", "Active, expiring soon, and expired leases with renewal"),
+                badgeText = if (metrics.expiringSoonContractsCount > 0) lLang(lang, "${metrics.expiringSoonContractsCount} قريب الانتهاء", "${metrics.expiringSoonContractsCount} expiring soon") else null,
+                accentTint = if (metrics.expiringSoonContractsCount > 0) colors.error else colors.primaryAccent,
                 testTag = "more_contracts_archive",
                 onClick = onOpenContractsArchive
             )
@@ -210,9 +272,9 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.Assessment,
-                title = "التقارير والتحليلات",
-                subtitle = "رسوم بيانية وانفوجرافيك وتصدير PDF و Excel ومشاركتها",
-                accentTint = colors.primary,
+                title = tr("التقارير والتحليلات", "Reports & Analytics"),
+                subtitle = tr("رسوم بيانية وانفوجرافيك وتصدير PDF و Excel ومشاركتها", "Charts, analytics, and PDF / Excel export & sharing"),
+                accentTint = colors.primaryAccent,
                 testTag = "more_reports",
                 onClick = onOpenReports
             )
@@ -221,16 +283,16 @@ fun MoreScreen(
         item {
             val actionableLeadsCount = uiState.marketingLeads.count { it.statusEnum.isActionable }
             val marketingBadge = when {
-                actionableLeadsCount > 0 -> "$actionableLeadsCount مهتم"
-                uiState.marketingOffers.isNotEmpty() -> "${uiState.marketingOffers.size} عرض"
+                actionableLeadsCount > 0 -> lLang(lang, "$actionableLeadsCount مهتم", "$actionableLeadsCount leads")
+                uiState.marketingOffers.isNotEmpty() -> lLang(lang, "${uiState.marketingOffers.size} عرض", "${uiState.marketingOffers.size} offers")
                 else -> null
             }
             MoreMenuItemCard(
                 icon = Icons.Rounded.Campaign,
-                title = "التسويق العقاري والمهتمين",
-                subtitle = "قائمة المهتمين، اعتمادهم كمستأجرين، وعروض الوحدات المتاحة",
+                title = tr("التسويق العقاري والمهتمين", "Marketing & Leads"),
+                subtitle = tr("قائمة المهتمين، اعتمادهم كمستأجرين، وعروض الوحدات المتاحة", "Prospect leads, tenant onboarding, and unit listings"),
                 badgeText = marketingBadge,
-                accentTint = colors.primary,
+                accentTint = colors.primaryAccent,
                 testTag = "more_marketing",
                 onClick = onOpenMarketing
             )
@@ -239,9 +301,9 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.Forum,
-                title = "قوالب التواصل",
-                subtitle = "رسائل جاهزة لتذكير الإيجار، التجديد، الصيانة عبر واتساب والإيميل",
-                badgeText = "${uiState.communicationTemplates.size} قالب",
+                title = tr("قوالب التواصل", "Message Templates"),
+                subtitle = tr("رسائل جاهزة لتذكير الإيجار، التجديد، الصيانة عبر واتساب والإيميل", "Ready templates for rent, renewal & maintenance via WhatsApp/Email"),
+                badgeText = lLang(lang, "${uiState.communicationTemplates.size} قالب", "${uiState.communicationTemplates.size} templates"),
                 accentTint = colors.tertiary,
                 testTag = "more_communication_templates",
                 onClick = onOpenCommunicationTemplates
@@ -251,10 +313,10 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.CalendarMonth,
-                title = "التقويم والمهام",
-                subtitle = "جدول الاستحقاقات، انتهاء العقود، والمهام اليومية",
-                badgeText = "${uiState.tasks.count { !it.isCompleted }} نشطة",
-                accentTint = colors.primary,
+                title = tr("التقويم والمهام", "Calendar & Tasks"),
+                subtitle = tr("جدول الاستحقاقات، انتهاء العقود، والمهام اليومية", "Due dates, lease expirations, and daily tasks"),
+                badgeText = lLang(lang, "${uiState.tasks.count { !it.isCompleted }} نشطة", "${uiState.tasks.count { !it.isCompleted }} active"),
+                accentTint = colors.primaryAccent,
                 testTag = "more_calendar_tasks",
                 onClick = onOpenCalendarTasks
             )
@@ -262,7 +324,7 @@ fun MoreScreen(
 
         item {
             Text(
-                text = "الإعدادات والنسخ الاحتياطي",
+                text = tr("التخصيص والإعدادات والنسخ الاحتياطي", "Customization, Settings & Backup"),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textMuted,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -270,11 +332,27 @@ fun MoreScreen(
         }
 
         item {
+            val shortcutNames = savedShortcuts.joinToString(" • ") { it.localizedTitle(lang) }
+            MoreMenuItemCard(
+                icon = Icons.Rounded.DashboardCustomize,
+                title = tr("تخصيص الوصول السريع بالرئيسية", "Customize Home Quick Actions"),
+                subtitle = lLang(lang, "اختر 4 اختصارات للعرض في الرئيسية: $shortcutNames", "Choose 4 shortcuts for the Home screen: $shortcutNames"),
+                badgeText = lLang(lang, "${savedShortcuts.size} من 6", "${savedShortcuts.size} of 6"),
+                accentTint = colors.secondaryAccent,
+                testTag = "more_customize_quick_shortcuts",
+                onClick = {
+                    draftShortcuts = savedShortcuts
+                    showShortcutsSheet = true
+                }
+            )
+        }
+
+        item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.Business,
-                title = "معلومات الشركة كاملة",
-                subtitle = "الشعار، الهاتف، البريد، العنوان، السجل التجاري والضريبة",
-                accentTint = colors.primary,
+                title = tr("معلومات الشركة كاملة", "Company Profile & Branding"),
+                subtitle = tr("الشعار، الهاتف، البريد، العنوان، السجل التجاري والضريبة", "Logo, phone, email, address, CR & VAT details"),
+                accentTint = colors.primaryAccent,
                 testTag = "more_company_info",
                 onClick = onOpenCompanyInfo
             )
@@ -283,9 +361,9 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.Settings,
-                title = "إعدادات التطبيق",
-                subtitle = "اللغة، تنسيق التاريخ والأرقام، السمات، العملة والبلد، والحماية",
-                accentTint = colors.primary,
+                title = tr("إعدادات التطبيق", "App Settings"),
+                subtitle = tr("اللغة، تنسيق التاريخ والأرقام، السمات، العملة والبلد، والحماية", "Language, date & numbers, themes, currency & security"),
+                accentTint = colors.primaryAccent,
                 testTag = "more_app_settings",
                 onClick = onOpenSettings
             )
@@ -294,10 +372,10 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.Backup,
-                title = "النسخ الاحتياطي والاستعادة",
-                subtitle = "حفظ أو استرجاع بياناتك على الجهاز أو على جوجل درايف",
-                badgeText = if (settings.lastBackupMillis > 0L) Formatters.formatDate(settings.lastBackupMillis) else "لم يُنسخ بعد",
-                accentTint = colors.secondary,
+                title = tr("النسخ الاحتياطي والاستعادة", "Backup, Restore & Import"),
+                subtitle = tr("حفظ أو استرجاع بياناتك على الجهاز أو على جوجل درايف", "Save or restore data locally, on Google Drive, or Microsoft To Do"),
+                badgeText = if (settings.lastBackupMillis > 0L) Formatters.formatDate(settings.lastBackupMillis) else tr("لم يُنسخ بعد", "Not backed up"),
+                accentTint = colors.secondaryAccent,
                 testTag = "more_backup",
                 onClick = onOpenBackup
             )
@@ -306,10 +384,10 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.ManageAccounts,
-                title = "الحسابات وتسجيل المستخدمين",
-                subtitle = "تسجيل مستخدم جديد، التبديل بين الحسابات، وإدارة الصلاحيات",
-                badgeText = if (uiState.userAccounts.isNotEmpty()) "${uiState.userAccounts.size} حساب" else null,
-                accentTint = colors.primary,
+                title = tr("الحسابات وتسجيل المستخدمين", "Accounts & Users"),
+                subtitle = tr("تسجيل مستخدم جديد، التبديل بين الحسابات، وإدارة الصلاحيات", "Register users, switch accounts, and manage roles"),
+                badgeText = if (uiState.userAccounts.isNotEmpty()) lLang(lang, "${uiState.userAccounts.size} حساب", "${uiState.userAccounts.size} accounts") else null,
+                accentTint = colors.primaryAccent,
                 testTag = "more_user_accounts",
                 onClick = onOpenUserAccounts
             )
@@ -318,9 +396,9 @@ fun MoreScreen(
         item {
             MoreMenuItemCard(
                 icon = Icons.Rounded.Info,
-                title = "حول التطبيق والدعم والمساعدة",
-                subtitle = "بيانات المطور، التقييم، المقترحات، الخصوصية، حذف البيانات، وتسجيل الخروج",
-                accentTint = colors.primary,
+                title = tr("حول التطبيق والدعم والمساعدة", "About, Support & Help"),
+                subtitle = tr("بيانات المطور، التقييم، المقترحات، الخصوصية، حذف البيانات، وتسجيل الخروج", "Developer info, feedback, privacy, data wipe, and sign out"),
+                accentTint = colors.primaryAccent,
                 testTag = "more_about_app",
                 onClick = onOpenAboutApp
             )
@@ -330,8 +408,8 @@ fun MoreScreen(
             item {
                 MoreMenuItemCard(
                     icon = Icons.Rounded.Shield,
-                    title = "قفل التطبيق الآن",
-                    subtitle = "تأمين الشاشة وطلب رمز PIN عند الفتح",
+                    title = tr("قفل التطبيق الآن", "Lock App Now"),
+                    subtitle = tr("تأمين الشاشة وطلب رمز PIN عند الفتح", "Lock screen and require PIN on reopen"),
                     accentTint = colors.error,
                     testTag = "more_lock_app",
                     onClick = onLockApp
@@ -340,6 +418,228 @@ fun MoreScreen(
         }
 
         item { Spacer(modifier = Modifier.height(76.dp)) }
+    }
+
+    if (showShortcutsSheet) {
+        DashboardQuickShortcutsSheet(
+            selectedShortcuts = draftShortcuts,
+            onToggleShortcut = { shortcut ->
+                draftShortcuts = if (shortcut in draftShortcuts) {
+                    draftShortcuts.filter { it != shortcut }
+                } else if (draftShortcuts.size < 4) {
+                    draftShortcuts + shortcut
+                } else {
+                    draftShortcuts
+                }
+            },
+            onResetDefault = {
+                draftShortcuts = DashboardQuickShortcut.DEFAULT_SHORTCUTS
+            },
+            onSave = {
+                onUpdateDashboardQuickShortcuts(draftShortcuts.map { it.name })
+                showShortcutsSheet = false
+            },
+            onDismiss = { showShortcutsSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun DashboardQuickShortcutsSheet(
+    selectedShortcuts: List<DashboardQuickShortcut>,
+    onToggleShortcut: (DashboardQuickShortcut) -> Unit,
+    onResetDefault: () -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = AppColors.current
+    val lang = LocalAppLanguage.current
+    EmeraldFormBottomSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier.testTag("quick_shortcuts_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DashboardCustomize,
+                            contentDescription = null,
+                            tint = colors.primaryAccent
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = tr("تخصيص الوصول السريع", "Customize Quick Actions"),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = tr("اختر 4 اختصارات للعرض في الصفحة الرئيسية", "Select 4 shortcuts to display on the Home screen"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+                StatusPill(
+                    text = "${selectedShortcuts.size} / 4",
+                    containerColor = if (selectedShortcuts.size == 4) colors.successBg else colors.amberBackground,
+                    contentColor = if (selectedShortcuts.size == 4) colors.successText else colors.amberText
+                )
+            }
+
+            if (selectedShortcuts.size < 4) {
+                val remaining = 4 - selectedShortcuts.size
+                Text(
+                    text = tr("يرجى اختيار $remaining اختصارات إضافية لاستكمال 4 اختصارات.", "Please select $remaining more shortcut(s) to reach 4."),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.tertiary
+                )
+            } else {
+                Text(
+                    text = tr("اضغط على أي اختصار محدد لإلغاء تحديده ثم اختر البديل المطلوب.", "Tap any selected shortcut to deselect it, then pick a replacement."),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted
+                )
+            }
+
+            DashboardQuickShortcut.entries.forEach { shortcut ->
+                val isSelected = shortcut in selectedShortcuts
+                val orderIndex = selectedShortcuts.indexOf(shortcut)
+                val shortcutIcon = when (shortcut) {
+                    DashboardQuickShortcut.ADD_TENANT -> Icons.Rounded.PersonAdd
+                    DashboardQuickShortcut.ADD_PROPERTY -> Icons.Rounded.Apartment
+                    DashboardQuickShortcut.ADD_PAYMENT -> Icons.Rounded.ReceiptLong
+                    DashboardQuickShortcut.ADD_MAINTENANCE -> Icons.Rounded.Build
+                    DashboardQuickShortcut.ADD_TASK -> Icons.Rounded.EventNote
+                    DashboardQuickShortcut.ADD_LEAD -> Icons.Rounded.GroupAdd
+                }
+                val titleText = shortcut.localizedTitle(lang)
+                val subtitleText = shortcut.localizedSubtitle(lang)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) colors.primaryAccent.copy(alpha = 0.1f) else colors.canvasBg,
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) colors.primaryAccent else colors.border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onToggleShortcut(shortcut) }
+                        .testTag("shortcut_option_${shortcut.name}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) colors.primaryAccent.copy(alpha = 0.16f)
+                                    else colors.surfaceSubtle
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = shortcutIcon,
+                                contentDescription = titleText,
+                                tint = if (isSelected) colors.primaryAccent else colors.textMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = subtitleText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted
+                            )
+                        }
+                        if (isSelected) {
+                            StatusPill(
+                                text = "#${orderIndex + 1}",
+                                containerColor = colors.primaryAccent.copy(alpha = 0.16f),
+                                contentColor = colors.primaryAccent
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Icon(
+                            imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) tr("محدد", "Selected") else tr("غير محدد", "Not selected"),
+                            tint = if (isSelected) colors.primaryAccent else colors.textMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onResetDefault,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.inputBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("reset_quick_shortcuts_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Restore,
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(tr("الافتراضي", "Default"), color = colors.textPrimary)
+                }
+                Button(
+                    onClick = onSave,
+                    enabled = selectedShortcuts.size == 4,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                        disabledContainerColor = colors.surfaceSubtle,
+                        disabledContentColor = colors.textMuted
+                    ),
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .height(48.dp)
+                        .testTag("save_quick_shortcuts_button")
+                ) {
+                    Text(
+                        text = tr("حفظ الاختصارات (4)", "Save Shortcuts (4)"),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -358,6 +658,7 @@ private fun MoreMenuItemCard(
         shape = RoundedCornerShape(16.dp),
         color = colors.surface,
         border = BorderStroke(1.dp, colors.border),
+        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
@@ -372,7 +673,7 @@ private fun MoreMenuItemCard(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(accentTint.copy(alpha = 0.12f)),
+                    .background(accentTint.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -402,7 +703,7 @@ private fun MoreMenuItemCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 StatusPill(
                     text = badgeText,
-                    containerColor = accentTint.copy(alpha = 0.12f),
+                    containerColor = accentTint.copy(alpha = 0.14f),
                     contentColor = accentTint
                 )
             }

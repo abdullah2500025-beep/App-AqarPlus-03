@@ -73,6 +73,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -114,10 +115,19 @@ import androidx.compose.ui.text.input.ImeAction
 import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
+import com.example.ui.components.emeraldFilterChipBorder
+import com.example.ui.components.emeraldFilterChipColors
 import com.example.ui.components.safeRequestFocus
+import com.example.localization.formatFloorDisplay
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import java.io.File
@@ -149,10 +159,13 @@ fun MarketingScreen(
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
     onOpenTenantDetail: (Long) -> Unit = {},
     onOpenUnitDetail: (Long) -> Unit = {},
-    onCopyOrderedMediaUris: (List<Uri>, String, (MediaBatchCopyResult) -> Unit) -> Unit = { _, _, _ -> }
+    onCopyOrderedMediaUris: (List<Uri>, String, (MediaBatchCopyResult) -> Unit) -> Unit = { _, _, _ -> },
+    initialTab: Int = 0,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var editingOffer by remember { mutableStateOf<MarketingOfferEntity?>(null) }
     var showOfferSheet by remember { mutableStateOf(false) }
 
@@ -160,82 +173,92 @@ fun MarketingScreen(
     var showLeadSheet by remember { mutableStateOf(false) }
     var approvingLead by remember { mutableStateOf<MarketingLeadEntity?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.canvasBg)
-    ) {
-        TabRow(
-            selectedTabIndex = selectedTab,
-            containerColor = colors.surface,
-            contentColor = colors.primary
-        ) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                text = {
-                    Text(
-                        text = "المهتمون (${uiState.marketingLeads.size})",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                modifier = Modifier.testTag("marketing_tab_leads")
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text("العروض", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                modifier = Modifier.testTag("marketing_tab_offers")
-            )
-            Tab(
-                selected = selectedTab == 2,
-                onClick = { selectedTab = 2 },
-                text = { Text("تسجيل مهتم", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                modifier = Modifier.testTag("marketing_tab_lead")
-            )
-        }
-
-        when (selectedTab) {
-            0 -> MarketingLeadsTab(
-                uiState = uiState,
-                onCreateLead = {
-                    editingLead = null
-                    showLeadSheet = true
-                },
-                onEditLead = {
-                    editingLead = it
-                    showLeadSheet = true
-                },
-                onUpdateLeadStatus = onUpdateLeadStatus,
-                onDeleteLead = onDeleteLead,
-                onApproveLead = { approvingLead = it },
-                onOpenTenantDetail = onOpenTenantDetail,
-                onOpenUnitDetail = onOpenUnitDetail
-            )
-            1 -> MarketingOffersTab(
-                uiState = uiState,
-                onCreateOffer = {
-                    editingOffer = null
-                    showOfferSheet = true
-                },
-                onEditOffer = {
-                    editingOffer = it
-                    showOfferSheet = true
-                },
-                onDeleteOffer = onDeleteOffer
-            )
-            else -> NewLeadSubmissionTab(
-                uiState = uiState,
-                onCopyDocumentUri = onCopyDocumentUri,
-                onSaveLead = onSaveLead,
-                onApproveLead = onApproveLead,
-                onConvertLeadToTenant = onConvertLeadToTenant,
-                onLeadSavedOrApproved = { selectedTab = 0 },
-                onOpenCompanyInfo = onOpenCompanyInfo
-            )
-        }
+    ResetOnRouteLeaveEffect(isRouteActive = effectiveRouteActive) {
+        selectedTab = 0
+        editingOffer = null
+        showOfferSheet = false
+        editingLead = null
+        showLeadSheet = false
+        approvingLead = null
     }
+
+    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.canvasBg)
+        ) {
+            TabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = colors.surface,
+                contentColor = colors.primaryAccent
+            ) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = {
+                        Text(
+                            text = tr("المهتمون (${uiState.marketingLeads.size})", "Leads (${uiState.marketingLeads.size})"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier.testTag("marketing_tab_leads")
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text(tr("العروض", "Offers"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.testTag("marketing_tab_offers")
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text(tr("تسجيل مهتم", "Add Lead"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.testTag("marketing_tab_lead")
+                )
+            }
+
+            when (selectedTab) {
+                0 -> MarketingLeadsTab(
+                    uiState = uiState,
+                    onCreateLead = {
+                        editingLead = null
+                        showLeadSheet = true
+                    },
+                    onEditLead = {
+                        editingLead = it
+                        showLeadSheet = true
+                    },
+                    onUpdateLeadStatus = onUpdateLeadStatus,
+                    onDeleteLead = onDeleteLead,
+                    onApproveLead = { approvingLead = it },
+                    onOpenTenantDetail = onOpenTenantDetail,
+                    onOpenUnitDetail = onOpenUnitDetail
+                )
+                1 -> MarketingOffersTab(
+                    uiState = uiState,
+                    onCreateOffer = {
+                        editingOffer = null
+                        showOfferSheet = true
+                    },
+                    onEditOffer = {
+                        editingOffer = it
+                        showOfferSheet = true
+                    },
+                    onDeleteOffer = onDeleteOffer
+                )
+                else -> NewLeadSubmissionTab(
+                    uiState = uiState,
+                    onCopyDocumentUri = onCopyDocumentUri,
+                    onSaveLead = onSaveLead,
+                    onApproveLead = onApproveLead,
+                    onConvertLeadToTenant = onConvertLeadToTenant,
+                    onLeadSavedOrApproved = { selectedTab = 0 },
+                    onOpenCompanyInfo = onOpenCompanyInfo
+                )
+            }
+        }
 
     if (showOfferSheet) {
         MarketingOfferFormSheet(
@@ -302,6 +325,7 @@ fun MarketingScreen(
             }
         )
     }
+    }
 }
 
 @Composable
@@ -312,12 +336,22 @@ private fun MarketingOffersTab(
     onDeleteOffer: (MarketingOfferEntity) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val currency = uiState.settings.currencySymbol
     val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
     var shareErrorDialog by remember { mutableStateOf<Pair<MarketingOfferEntity, String>?>(null) }
+    val listState = rememberLazyListState()
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current,
+        listState = listState
+    ) {
+        shareErrorDialog = null
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -325,8 +359,8 @@ private fun MarketingOffersTab(
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = colors.primary.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+                color = colors.primaryAccent.copy(alpha = 0.09f),
+                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.28f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -335,9 +369,16 @@ private fun MarketingOffersTab(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("قوالب تسويق الوحدات المتاحة", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                         Text(
-                            "جهز العرض بعدة صور وفيديوهات مع النص الإعلاني لمشاركتها بالترتيب عبر واتساب وتطبيقات المراسلة (${vacantUnits.size} وحدة شاغرة)",
+                            tr("قوالب تسويق الوحدات المتاحة", "Available Unit Marketing Templates"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            tr(
+                                "جهز العرض بعدة صور وفيديوهات مع النص الإعلاني لمشاركتها بالترتيب عبر واتساب وتطبيقات المراسلة (${vacantUnits.size} وحدة شاغرة)",
+                                "Prepare offers with multiple photos, videos, and ad copy to share in order on WhatsApp and messaging apps (${vacantUnits.size} vacant units)"
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
@@ -351,7 +392,7 @@ private fun MarketingOffersTab(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("عرض جديد", color = colors.onPrimary)
+                        Text(tr("عرض جديد", "New Offer"), color = colors.onPrimary)
                     }
                 }
             }
@@ -361,9 +402,12 @@ private fun MarketingOffersTab(
             item {
                 EmptyStateCard(
                     icon = Icons.Rounded.Campaign,
-                    title = "لا توجد قوالب عروض محفوظة بعد",
-                    subtitle = "أضف قالب عرض لوحدة شاغرة يتضمن صوراً وفيديوهات متعددة ورسالة جاهزة لإرسالها للعملاء المهتمين.",
-                    actionLabel = "إنشاء قالب عرض الآن",
+                    title = tr("لا توجد قوالب عروض محفوظة بعد", "No marketing offer templates saved yet"),
+                    subtitle = tr(
+                        "أضف قالب عرض لوحدة شاغرة يتضمن صوراً وفيديوهات متعددة ورسالة جاهزة لإرسالها للعملاء المهتمين.",
+                        "Create an offer template for a vacant unit with multiple photos, videos, and a ready message for prospective tenants."
+                    ),
+                    actionLabel = tr("إنشاء قالب عرض الآن", "Create Offer Template Now"),
                     onActionClick = onCreateOffer
                 )
             }
@@ -386,7 +430,8 @@ private fun MarketingOffersTab(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(offer.title, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                                val loc = listOf(offer.propertyNameSnapshot, offer.unitNumberSnapshot).filter { it.isNotBlank() }.joinToString(" - وحدة ")
+                                val loc = listOf(offer.propertyNameSnapshot, offer.unitNumberSnapshot).filter { it.isNotBlank() }
+                                    .joinToString(tr(" - وحدة ", " - Unit "))
                                 if (loc.isNotBlank()) {
                                     Text(loc, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                                 }
@@ -405,14 +450,22 @@ private fun MarketingOffersTab(
                             val photosCount = orderedMedia.count { !OfferMediaHelper.isVideoPath(it) }
                             val videosCount = orderedMedia.count { OfferMediaHelper.isVideoPath(it) }
                             Text(
-                                text = "الوسائط المرفقة بالترتيب: ${photosCount} صورة • ${videosCount} فيديو",
+                                text = tr(
+                                    "الوسائط المرفقة بالترتيب: ${photosCount} صورة • ${videosCount} فيديو",
+                                    "Ordered media attachments: $photosCount photo(s) • $videosCount video(s)"
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
+                            )
+                            val mediaScrollState = rememberScrollState()
+                            ResetOnRouteLeaveEffect(
+                                isRouteActive = LocalRouteActive.current,
+                                scrollStates = listOf(mediaScrollState)
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .horizontalScroll(mediaScrollState),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 orderedMedia.forEachIndexed { idx, path ->
@@ -438,8 +491,8 @@ private fun MarketingOffersTab(
                                                     horizontalAlignment = Alignment.CenterHorizontally,
                                                     verticalArrangement = Arrangement.Center
                                                 ) {
-                                                    Icon(Icons.Rounded.BrokenImage, contentDescription = "ملف تالف", tint = colors.error, modifier = Modifier.size(20.dp))
-                                                    Text("مفقود", style = MaterialTheme.typography.labelSmall, color = colors.error)
+                                                    Icon(Icons.Rounded.BrokenImage, contentDescription = tr("ملف تالف", "Corrupt file"), tint = colors.error, modifier = Modifier.size(20.dp))
+                                                    Text(tr("مفقود", "Missing"), style = MaterialTheme.typography.labelSmall, color = colors.error)
                                                 }
                                             }
                                             isVideo -> {
@@ -448,14 +501,14 @@ private fun MarketingOffersTab(
                                                     horizontalAlignment = Alignment.CenterHorizontally,
                                                     verticalArrangement = Arrangement.Center
                                                 ) {
-                                                    Icon(Icons.Rounded.VideoLibrary, contentDescription = "فيديو ${idx + 1}", tint = colors.primary)
-                                                    Text("فيديو", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                                                    Icon(Icons.Rounded.VideoLibrary, contentDescription = tr("فيديو ${idx + 1}", "Video ${idx + 1}"), tint = colors.primaryAccent)
+                                                    Text(tr("فيديو", "Video"), style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent)
                                                 }
                                             }
                                             else -> {
                                                 AsyncImage(
                                                     model = file,
-                                                    contentDescription = "صورة ${idx + 1}",
+                                                    contentDescription = tr("صورة ${idx + 1}", "Photo ${idx + 1}"),
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
@@ -523,7 +576,7 @@ private fun MarketingOffersTab(
                             ) {
                                 WhatsAppIcon(contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("إرسال عبر واتساب", color = colors.onPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr("إرسال عبر واتساب", "Send via WhatsApp"), color = colors.onPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             IconButton(
                                 onClick = {
@@ -543,13 +596,13 @@ private fun MarketingOffersTab(
                                 },
                                 modifier = Modifier.testTag("share_offer_apps_${offer.id}")
                             ) {
-                                Icon(Icons.Rounded.Share, contentDescription = "مشاركة لتطبيقات أخرى", tint = colors.primary)
+                                Icon(Icons.Rounded.Share, contentDescription = tr("مشاركة لتطبيقات أخرى", "Share to other apps"), tint = colors.primaryAccent)
                             }
                             IconButton(onClick = { onEditOffer(offer) }) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "تعديل", tint = colors.primary)
+                                Icon(Icons.Rounded.Edit, contentDescription = tr("تعديل", "Edit"), tint = colors.primaryAccent)
                             }
                             IconButton(onClick = { onDeleteOffer(offer) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = colors.error)
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error)
                             }
                         }
                     }
@@ -566,12 +619,15 @@ private fun MarketingOffersTab(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.error)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("تعذر إرسال مرفقات العرض", color = colors.textPrimary)
+                    Text(tr("تعذر إرسال مرفقات العرض", "Failed to share offer media"), color = colors.textPrimary)
                 }
             },
             text = {
                 Text(
-                    text = "$errorMessage\n\nلم يتم الإرسال بنص فقط حفاظاً على ظهور الوسائط للعميل. يمكنك تعديل العرض لإعادة إرفاق الملفات أو حذف الملف التالف.",
+                    text = tr(
+                        "$errorMessage\n\nلم يتم الإرسال بنص فقط حفاظاً على ظهور الوسائط للعميل. يمكنك تعديل العرض لإعادة إرفاق الملفات أو حذف الملف التالف.",
+                        "$errorMessage\n\nText-only sending was skipped to ensure media reaches the client. Edit the offer to re-attach or remove the corrupt file."
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textPrimary
                 )
@@ -585,12 +641,12 @@ private fun MarketingOffersTab(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                     modifier = Modifier.testTag("fix_offer_media_button")
                 ) {
-                    Text("تعديل المرفقات", color = colors.onPrimary)
+                    Text(tr("تعديل المرفقات", "Edit Attachments"), color = colors.onPrimary)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { shareErrorDialog = null }) {
-                    Text("إغلاق", color = colors.textPrimary)
+                    Text(tr("إغلاق", "Close"), color = colors.textPrimary)
                 }
             },
             modifier = Modifier.testTag("offer_share_error_dialog")
@@ -637,6 +693,7 @@ fun MarketingOfferFormSheet(
     onSave: (MarketingOfferEntity) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val vacantFirst = remember(units, existing) {
         units
             .filter { it.statusEnum.isLeasable || it.id == existing?.unitId }
@@ -657,7 +714,8 @@ fun MarketingOfferFormSheet(
                 unit = selectedUnit,
                 property = properties.find { it.id == selectedUnit?.propertyId },
                 currency = currency,
-                officeName = officeName
+                officeName = officeName,
+                lang = lang
             )
         )
     }
@@ -678,7 +736,7 @@ fun MarketingOfferFormSheet(
             }
             mediaErrorMsg = if (batch.failedItems.isNotEmpty()) {
                 val reasons = batch.failedItems.joinToString("\n") { "• ${it.reason}" }
-                "فشل إرفاق ${batch.failedItems.size} ملف:\n$reasons"
+                lLang(lang, "فشل إرفاق ${batch.failedItems.size} ملف:\n$reasons", "Failed to attach ${batch.failedItems.size} file(s):\n$reasons")
             } else {
                 null
             }
@@ -716,21 +774,25 @@ fun MarketingOfferFormSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
             Text(
-                text = if (existing == null) "إنشاء قالب عرض وحدة للإيجار" else "تعديل قالب العرض",
+                text = if (existing == null) tr("إنشاء قالب عرض وحدة للإيجار", "Create Rental Offer Template") else tr("تعديل قالب العرض", "Edit Offer Template"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary
             )
 
             val unitLabel: (UnitEntity?) -> String = { u ->
-                if (u == null) "عرض عام غير مرتبط بوحدة"
+                if (u == null) lLang(lang, "عرض عام غير مرتبط بوحدة", "General offer (no specific unit)")
                 else {
                     val p = properties.find { it.id == u.propertyId }
-                    "${p?.name ?: "عقار"} - وحدة ${u.unitNumber} (${u.statusEnum.arabicLabel})"
+                    if (lang == "en") {
+                        "${p?.name ?: "Property"} - Unit ${u.unitNumber} (${u.statusEnum.localizedLabel(lang)})"
+                    } else {
+                        "${p?.name ?: "عقار"} - وحدة ${u.unitNumber} (${u.statusEnum.arabicLabel})"
+                    }
                 }
             }
 
             EmeraldDropdownSelector(
-                label = "الوحدة المتاحة للتأجير",
+                label = tr("الوحدة المتاحة للتأجير", "Available Unit"),
                 selectedText = unitLabel(selectedUnit),
                 options = listOf<UnitEntity?>(null) + vacantFirst,
                 optionLabel = unitLabel,
@@ -738,9 +800,15 @@ fun MarketingOfferFormSheet(
                     selectedUnit = chosen
                     if (chosen != null) {
                         val prop = properties.find { it.id == chosen.propertyId }
-                        if (title.isBlank()) title = "عرض ${prop?.name ?: ""} - وحدة ${chosen.unitNumber}"
+                        if (title.isBlank()) {
+                            title = if (lang == "en") {
+                                "Offer: ${prop?.name ?: ""} - Unit ${chosen.unitNumber}"
+                            } else {
+                                "عرض ${prop?.name ?: ""} - وحدة ${chosen.unitNumber}"
+                            }
+                        }
                         rentText = chosen.rentAmount.toInt().toString()
-                        message = buildDefaultOfferMessage(chosen, prop, currency, officeName)
+                        message = buildDefaultOfferMessage(chosen, prop, currency, officeName, lang)
                     }
                 },
                 leadingIcon = Icons.Rounded.Apartment
@@ -749,8 +817,8 @@ fun MarketingOfferFormSheet(
             EmeraldTextField(
                 value = title,
                 onValueChange = { title = it },
-                label = "عنوان العرض",
-                placeholder = "مثال: شقة فاخرة للإيجار - برج النخيل",
+                label = tr("عنوان العرض", "Offer Title"),
+                placeholder = tr("مثال: شقة فاخرة للإيجار - برج النخيل", "e.g., Luxury Apartment for Rent - Al Nakheel Tower"),
                 required = true,
                 imeAction = ImeAction.Next,
                 focusRequester = titleFocus,
@@ -760,7 +828,7 @@ fun MarketingOfferFormSheet(
             EmeraldTextField(
                 value = rentText,
                 onValueChange = { rentText = it },
-                label = "السعر المطلوب للإيجار ($currency)",
+                label = tr("السعر المطلوب للإيجار ($currency)", "Asking Rent ($currency)"),
                 placeholder = "3500",
                 keyboardType = KeyboardType.Decimal,
                 imeAction = ImeAction.Next,
@@ -769,7 +837,7 @@ fun MarketingOfferFormSheet(
             )
 
             Text(
-                text = "الوسائط المرفقة ($photosCount صور • $videosCount فيديو)",
+                text = tr("الوسائط المرفقة ($photosCount صور • $videosCount فيديو)", "Attached Media ($photosCount photos • $videosCount videos)"),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textPrimary
             )
@@ -782,14 +850,14 @@ fun MarketingOfferFormSheet(
                         )
                     },
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colors.primary),
+                    border = BorderStroke(1.dp, colors.primaryAccent),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("offer_pick_photos_button")
                 ) {
-                    Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("صور ($photosCount)", color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(tr("صور ($photosCount)", "Photos ($photosCount)"), color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = {
@@ -798,14 +866,14 @@ fun MarketingOfferFormSheet(
                         )
                     },
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (videosCount > 0) colors.successBorder else colors.primary),
+                    border = BorderStroke(1.dp, if (videosCount > 0) colors.successBorder else colors.primaryAccent),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("offer_pick_videos_button")
                 ) {
-                    Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("فيديوهات ($videosCount)", color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(tr("فيديوهات ($videosCount)", "Videos ($videosCount)"), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -816,14 +884,14 @@ fun MarketingOfferFormSheet(
                     )
                 },
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, colors.border),
+                border = BorderStroke(1.dp, colors.inputBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("offer_pick_mixed_button")
             ) {
-                Icon(Icons.Rounded.PermMedia, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.PermMedia, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("إضافة صور وفيديوهات معاً بالترتيب", color = colors.textPrimary)
+                Text(tr("إضافة صور وفيديوهات معاً بالترتيب", "Add photos & videos together in order"), color = colors.textPrimary)
             }
 
             if (mediaErrorMsg != null) {
@@ -848,7 +916,7 @@ fun MarketingOfferFormSheet(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = { mediaErrorMsg = null }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "إغلاق التنبيه", tint = colors.error, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = tr("إغلاق التنبيه", "Close alert"), tint = colors.error, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -862,7 +930,7 @@ fun MarketingOfferFormSheet(
                         .testTag("offer_ordered_media_list")
                 ) {
                     Text(
-                        text = "ترتيب الإرسال الفعلي (يمكنك تقديم أو تأخير أي ملف):",
+                        text = tr("ترتيب الإرسال الفعلي (يمكنك تقديم أو تأخير أي ملف):", "Sending order (move files up or down):"),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textMuted
                     )
@@ -895,21 +963,21 @@ fun MarketingOfferFormSheet(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 if (isMissing) {
-                                    Icon(Icons.Rounded.BrokenImage, contentDescription = "ملف تالف", tint = colors.error, modifier = Modifier.size(36.dp))
+                                    Icon(Icons.Rounded.BrokenImage, contentDescription = tr("ملف تالف", "Corrupt file"), tint = colors.error, modifier = Modifier.size(36.dp))
                                 } else if (isVideo) {
                                     Box(
                                         modifier = Modifier
                                             .size(40.dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(colors.primary.copy(alpha = 0.14f)),
+                                            .background(colors.primaryAccent.copy(alpha = 0.14f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(Icons.Rounded.VideoLibrary, contentDescription = "فيديو", tint = colors.primary, modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Rounded.VideoLibrary, contentDescription = tr("فيديو", "Video"), tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                                     }
                                 } else {
                                     AsyncImage(
                                         model = file,
-                                        contentDescription = "صورة",
+                                        contentDescription = tr("صورة", "Photo"),
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .size(40.dp)
@@ -919,12 +987,12 @@ fun MarketingOfferFormSheet(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (isVideo) "فيديو #${idx + 1}" else "صورة #${idx + 1}",
+                                        text = if (isVideo) tr("فيديو #${idx + 1}", "Video #${idx + 1}") else tr("صورة #${idx + 1}", "Photo #${idx + 1}"),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (isMissing) colors.error else colors.textPrimary
                                     )
                                     Text(
-                                        text = if (isMissing) "الملف غير متاح أو فارغ — يرجى إزالته" else file.name,
+                                        text = if (isMissing) tr("الملف غير متاح أو فارغ — يرجى إزالته", "File unavailable or empty — please remove") else file.name,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isMissing) colors.error else colors.textMuted,
                                         maxLines = 1,
@@ -941,7 +1009,7 @@ fun MarketingOfferFormSheet(
                                     enabled = idx > 0,
                                     modifier = Modifier.testTag("offer_media_move_up_$idx")
                                 ) {
-                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "تقديم الترتيب", tint = if (idx > 0) colors.primary else colors.textMuted.copy(alpha = 0.35f))
+                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = tr("تقديم الترتيب", "Move up"), tint = if (idx > 0) colors.primaryAccent else colors.textMuted.copy(alpha = 0.35f))
                                 }
                                 IconButton(
                                     onClick = {
@@ -953,13 +1021,13 @@ fun MarketingOfferFormSheet(
                                     enabled = idx < orderedMediaPaths.lastIndex,
                                     modifier = Modifier.testTag("offer_media_move_down_$idx")
                                 ) {
-                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "تأخير الترتيب", tint = if (idx < orderedMediaPaths.lastIndex) colors.primary else colors.textMuted.copy(alpha = 0.35f))
+                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = tr("تأخير الترتيب", "Move down"), tint = if (idx < orderedMediaPaths.lastIndex) colors.primaryAccent else colors.textMuted.copy(alpha = 0.35f))
                                 }
                                 IconButton(
                                     onClick = { orderedMediaPaths.removeAt(idx) },
                                     modifier = Modifier.testTag("offer_media_remove_$idx")
                                 ) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف المرفق", tint = colors.error)
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف المرفق", "Remove attachment"), tint = colors.error)
                                 }
                             }
                         }
@@ -970,8 +1038,8 @@ fun MarketingOfferFormSheet(
             EmeraldTextField(
                 value = message,
                 onValueChange = { message = it },
-                label = "رسالة العرض الجاهزة للواتساب وتطبيقات المراسلة",
-                placeholder = "اكتب تفاصيل الوحدة والمميزات والسعر...",
+                label = tr("رسالة العرض الجاهزة للواتساب وتطبيقات المراسلة", "Offer Message Ready for WhatsApp & Messaging Apps"),
+                placeholder = tr("اكتب تفاصيل الوحدة والمميزات والسعر...", "Write unit details, highlights, and rent price..."),
                 imeAction = ImeAction.Done,
                 focusRequester = messageFocus,
                 singleLine = false
@@ -984,7 +1052,11 @@ fun MarketingOfferFormSheet(
                         !f.exists() || f.length() <= 0L
                     }
                     if (missingItems.isNotEmpty()) {
-                        mediaErrorMsg = "يوجد ${missingItems.size} مرفق غير صالح أو مفقود. يرجى إزالته أو استبداله قبل الحفظ."
+                        mediaErrorMsg = lLang(
+                            lang,
+                            "يوجد ${missingItems.size} مرفق غير صالح أو مفقود. يرجى إزالته أو استبداله قبل الحفظ.",
+                            "${missingItems.size} attachment(s) are invalid or missing. Remove or replace them before saving."
+                        )
                         return@Button
                     }
                     val prop = properties.find { it.id == selectedUnit?.propertyId }
@@ -994,7 +1066,7 @@ fun MarketingOfferFormSheet(
                     onSave(
                         MarketingOfferEntity(
                             id = existing?.id ?: 0L,
-                            title = title.ifBlank { "عرض تأجير وحدة" }.trim(),
+                            title = title.ifBlank { lLang(lang, "عرض تأجير وحدة", "Unit Rental Offer") }.trim(),
                             propertyId = prop?.id,
                             propertyNameSnapshot = prop?.name ?: "",
                             unitId = selectedUnit?.id,
@@ -1014,7 +1086,7 @@ fun MarketingOfferFormSheet(
                     .height(50.dp)
                     .testTag("save_offer_button")
             ) {
-                Text("حفظ قالب العرض", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
+                Text(tr("حفظ قالب العرض", "Save Offer Template"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
             }
     }
 }
@@ -1023,8 +1095,20 @@ private fun buildDefaultOfferMessage(
     unit: UnitEntity?,
     property: PropertyEntity?,
     currency: String,
-    officeName: String
+    officeName: String,
+    lang: String = "ar"
 ): String {
+    if (lang == "en") {
+        val office = officeName.ifBlank { "Property Management" }
+        if (unit == null) return "Featured residential unit available for rent with $office. Reply to this message for details & viewing."
+        return buildString {
+            appendLine("Featured rental opportunity from $office")
+            property?.let { appendLine("• Property: ${it.name} (${it.location})") }
+            appendLine("• Unit: ${unit.unitNumber} - ${formatFloorDisplay(unit.floor, lang)}")
+            appendLine("• Rent: ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)})")
+            append("We're happy to answer inquiries and schedule a viewing.")
+        }
+    }
     if (unit == null) return "وحدة سكنية مميزة متاحة للإيجار لدى $officeName. للتواصل والمعاينة يرجى الرد على هذه الرسالة."
     return buildString {
         appendLine("فرصة تأجير مميزة من ${officeName.ifBlank { "إدارة الأملاك" }}")
@@ -1059,6 +1143,7 @@ private fun NewLeadSubmissionTab(
     onOpenCompanyInfo: () -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val settings = uiState.settings
     val currency = settings.currencySymbol
@@ -1088,20 +1173,22 @@ private fun NewLeadSubmissionTab(
     var notes by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    val liveDupLead = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.marketingLeads) {
+    val liveDupLead = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.marketingLeads, lang) {
         LeadAndTenantDedupHelper.findDuplicateLead(
             primaryPhone = primaryPhone,
             secondaryPhone = secondaryPhone,
             nationalIdNumber = nationalIdNumber,
-            existingLeads = uiState.marketingLeads
+            existingLeads = uiState.marketingLeads,
+            languageCode = lang
         )
     }
-    val liveDupTenant = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.tenants) {
+    val liveDupTenant = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.tenants, lang) {
         LeadAndTenantDedupHelper.findDuplicateTenant(
             primaryPhone = primaryPhone,
             secondaryPhone = secondaryPhone,
             nationalIdNumber = nationalIdNumber,
-            existingTenants = uiState.tenants
+            existingTenants = uiState.tenants,
+            languageCode = lang
         )
     }
 
@@ -1162,7 +1249,30 @@ private fun NewLeadSubmissionTab(
 
     fun buildLeadSummaryMessage(): String {
         val chosenUnits = propertyUnits.filter { it.id in selectedUnitIds }
-        val unitsStr = if (chosenUnits.isEmpty()) "غير محددة" else chosenUnits.joinToString("، ") { it.unitNumber }
+        val unitsStr = if (chosenUnits.isEmpty()) {
+            lLang(lang, "غير محددة", "Not specified")
+        } else {
+            chosenUnits.joinToString(lLang(lang, "، ", ", ")) { it.unitNumber }
+        }
+        if (lang == "en") {
+            return buildString {
+                appendLine("*New Prospective Tenant Lead*")
+                appendLine("• Name: ${leadName.ifBlank { "-" }}")
+                appendLine("• Primary Phone: ${primaryPhone.ifBlank { "-" }}")
+                if (secondaryPhone.isNotBlank()) appendLine("• Secondary Phone: $secondaryPhone")
+                if (nationalIdNumber.isNotBlank()) appendLine("• National ID: $nationalIdNumber")
+                birthDateMillis?.let { appendLine("• Date of Birth: ${Formatters.formatDate(it)}") }
+                appendLine("• Property: ${selectedProperty?.name ?: "-"}")
+                appendLine("• Unit(s): $unitsStr")
+                appendLine("• Rent Amount: ${rentAmountText.ifBlank { "0" }} $currency")
+                appendLine("• Payment Cycle: ${paymentCycle.localizedLabel(lang)}${if (paymentCycle == PaymentCycle.CUSTOM && customScheduleNote.isNotBlank()) " ($customScheduleNote)" else ""}")
+                appendLine("• Brokerage Fee: ${brokerageFeeText.ifBlank { "0" }} $currency")
+                if (securityDepositText.isNotBlank()) appendLine("• Security Deposit: $securityDepositText $currency")
+                appendLine("• Early Cancellation Fee: ${earlyCancelFeeText.ifBlank { "0" }} $currency")
+                if (notes.isNotBlank()) appendLine("• Notes: $notes")
+                if (idDocPath.isNotBlank()) appendLine("(ID photo attached)")
+            }
+        }
         return buildString {
             appendLine("*بيانات مهتم جديد بالاستئجار*")
             appendLine("• الاسم: ${leadName.ifBlank { "-" }}")
@@ -1183,6 +1293,17 @@ private fun NewLeadSubmissionTab(
     }
 
     val leadListState = rememberLazyListState()
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current,
+        listState = leadListState
+    ) {
+        resetForm()
+        selectedProperty = uiState.properties.firstOrNull()
+        paymentCycle = PaymentCycle.MONTHLY
+        showBirthDatePicker = false
+    }
+
     val leadNameFocus = remember { FocusRequester() }
     val primaryPhoneFocus = remember { FocusRequester() }
     val secondaryPhoneFocus = remember { FocusRequester() }
@@ -1215,18 +1336,26 @@ private fun NewLeadSubmissionTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (settings.leadRecipientPhone.isNotBlank()) "المالك المستلم: ${settings.leadRecipientPhone}" else "لم يُحدد رقم المالك المستلم بعد",
+                            text = if (settings.leadRecipientPhone.isNotBlank()) {
+                                tr("المالك المستلم: ${settings.leadRecipientPhone}", "Recipient Owner: ${settings.leadRecipientPhone}")
+                            } else {
+                                tr("لم يُحدد رقم المالك المستلم بعد", "Recipient owner phone not set yet")
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
                         Text(
-                            text = if (settings.leadGroupLink.isNotBlank()) "رابط الجروب مهيأ للإرسال المباشر" else "يمكنك ضبط رقم المالك ورابط الجروب من معلومات الشركة",
+                            text = if (settings.leadGroupLink.isNotBlank()) {
+                                tr("رابط الجروب مهيأ للإرسال المباشر", "Group link configured for direct sharing")
+                            } else {
+                                tr("يمكنك ضبط رقم المالك ورابط الجروب من معلومات الشركة", "Configure owner phone & group link in Company Profile")
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
                     }
                     TextButton(onClick = onOpenCompanyInfo) {
-                        Text("تخصيص", color = colors.primary, fontWeight = FontWeight.Bold)
+                        Text(tr("تخصيص", "Configure"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1240,12 +1369,12 @@ private fun NewLeadSubmissionTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("استمارة بيانات المهتم الجديد", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    Text(tr("استمارة بيانات المهتم الجديد", "New Lead Registration Form"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
 
                     if (uiState.properties.isNotEmpty()) {
                         EmeraldDropdownSelector(
-                            label = "العمارة / العقار",
-                            selectedText = selectedProperty?.name ?: "اختر العقار",
+                            label = tr("العمارة / العقار", "Property / Building"),
+                            selectedText = selectedProperty?.name ?: tr("اختر العقار", "Select Property"),
                             options = uiState.properties,
                             optionLabel = { "${it.name} (${it.location})" },
                             onSelect = {
@@ -1257,7 +1386,7 @@ private fun NewLeadSubmissionTab(
                     }
 
                     if (propertyUnits.isNotEmpty()) {
-                        Text("رقم الوحدة (يمكن اختيار وحدة أو أكثر)", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        Text(tr("رقم الوحدة (يمكن اختيار وحدة أو أكثر)", "Unit Number (select one or more)"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1276,12 +1405,16 @@ private fun NewLeadSubmissionTab(
                                             }
                                         }
                                     },
-                                    label = { Text("وحدة ${u.unitNumber} (${u.statusEnum.arabicLabel})") },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = colors.primary,
-                                        selectedLabelColor = colors.onPrimary,
-                                        labelColor = colors.textPrimary
-                                    )
+                                    label = {
+                                        Text(
+                                            tr(
+                                                "وحدة ${u.unitNumber} (${u.statusEnum.arabicLabel})",
+                                                "Unit ${u.unitNumber} (${u.statusEnum.localizedLabel(lang)})"
+                                            )
+                                        )
+                                    },
+                                    colors = emeraldFilterChipColors(),
+                                    border = emeraldFilterChipBorder(picked)
                                 )
                             }
                         }
@@ -1290,8 +1423,8 @@ private fun NewLeadSubmissionTab(
                     EmeraldTextField(
                         value = leadName,
                         onValueChange = { leadName = it; errorMsg = null },
-                        label = "اسم المهتم الكامل",
-                        placeholder = "الاسم الثلاثي أو الرباعي",
+                        label = tr("اسم المهتم الكامل", "Full Lead Name"),
+                        placeholder = tr("الاسم الثلاثي أو الرباعي", "Full name"),
                         required = true,
                         leadingIcon = Icons.Rounded.Person,
                         imeAction = ImeAction.Next,
@@ -1304,7 +1437,7 @@ private fun NewLeadSubmissionTab(
                         EmeraldTextField(
                             value = primaryPhone,
                             onValueChange = { primaryPhone = it; errorMsg = null },
-                            label = "رقم المهتم الأساسي",
+                            label = tr("رقم المهتم الأساسي", "Primary Phone"),
                             placeholder = "05XXXXXXXX",
                             required = true,
                             keyboardType = KeyboardType.Phone,
@@ -1318,7 +1451,7 @@ private fun NewLeadSubmissionTab(
                         EmeraldTextField(
                             value = secondaryPhone,
                             onValueChange = { secondaryPhone = it },
-                            label = "الرقم الثانوي (اختياري)",
+                            label = tr("الرقم الثانوي (اختياري)", "Secondary Phone (Optional)"),
                             placeholder = "05XXXXXXXX",
                             keyboardType = KeyboardType.Phone,
                             leadingIcon = Icons.Rounded.PhoneInTalk,
@@ -1333,7 +1466,7 @@ private fun NewLeadSubmissionTab(
                         EmeraldTextField(
                             value = nationalIdNumber,
                             onValueChange = { nationalIdNumber = it },
-                            label = "رقم الهوية",
+                            label = tr("رقم الهوية", "National ID Number"),
                             placeholder = "10XXXXXXXX",
                             keyboardType = KeyboardType.Number,
                             leadingIcon = Icons.Rounded.Badge,
@@ -1349,22 +1482,22 @@ private fun NewLeadSubmissionTab(
                                 )
                             },
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, if (idDocPath.isNotBlank()) colors.successBorder else colors.primary),
+                            border = BorderStroke(1.dp, if (idDocPath.isNotBlank()) colors.successBorder else colors.primaryAccent),
                             modifier = Modifier.height(52.dp)
                         ) {
                             Icon(
                                 imageVector = if (idDocPath.isNotBlank()) Icons.Rounded.CheckCircle else Icons.Rounded.Image,
-                                contentDescription = "صورة الهوية",
-                                tint = if (idDocPath.isNotBlank()) colors.successText else colors.primary,
+                                contentDescription = tr("صورة الهوية", "ID Photo"),
+                                tint = if (idDocPath.isNotBlank()) colors.successText else colors.primaryAccent,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (idDocPath.isNotBlank()) "الهوية ✓" else "صورة الهوية", color = colors.textPrimary)
+                            Text(if (idDocPath.isNotBlank()) tr("الهوية ✓", "ID ✓") else tr("صورة الهوية", "ID Photo"), color = colors.textPrimary)
                         }
                     }
 
                     OptionalDatePickerField(
-                        label = "تاريخ الميلاد",
+                        label = tr("تاريخ الميلاد", "Date of Birth"),
                         dateMillis = birthDateMillis,
                         onClick = { showBirthDatePicker = true },
                         onClear = { birthDateMillis = null }
@@ -1374,7 +1507,7 @@ private fun NewLeadSubmissionTab(
                         EmeraldTextField(
                             value = rentAmountText,
                             onValueChange = { rentAmountText = it },
-                            label = "قيمة الإيجار",
+                            label = tr("قيمة الإيجار", "Rent Amount"),
                             placeholder = "3500",
                             keyboardType = KeyboardType.Decimal,
                             leadingIcon = Icons.Rounded.Handshake,
@@ -1386,7 +1519,7 @@ private fun NewLeadSubmissionTab(
                         EmeraldTextField(
                             value = brokerageFeeText,
                             onValueChange = { brokerageFeeText = it },
-                            label = "قيمة السعي",
+                            label = tr("قيمة السعي", "Brokerage Fee"),
                             placeholder = "0",
                             keyboardType = KeyboardType.Decimal,
                             leadingIcon = Icons.Rounded.Handshake,
@@ -1403,10 +1536,10 @@ private fun NewLeadSubmissionTab(
                     }
 
                     EmeraldDropdownSelector(
-                        label = "نوع الدفعة",
-                        selectedText = paymentCycle.arabicLabel,
+                        label = tr("نوع الدفعة", "Payment Cycle"),
+                        selectedText = paymentCycle.localizedLabel(lang),
                         options = PaymentCycle.entries,
-                        optionLabel = { it.arabicLabel },
+                        optionLabel = { it.localizedLabel(lang) },
                         onSelect = { paymentCycle = it },
                         leadingIcon = Icons.Rounded.EventRepeat
                     )
@@ -1415,8 +1548,8 @@ private fun NewLeadSubmissionTab(
                         EmeraldTextField(
                             value = customScheduleNote,
                             onValueChange = { customScheduleNote = it },
-                            label = "تفاصيل الدفعة المخصصة",
-                            placeholder = "مثال: 3 دفعات كل 4 أشهر",
+                            label = tr("تفاصيل الدفعة المخصصة", "Custom Schedule Details"),
+                            placeholder = tr("مثال: 3 دفعات كل 4 أشهر", "e.g., 3 installments every 4 months"),
                             imeAction = ImeAction.Next,
                             focusRequester = customNoteFocus,
                             nextFocusRequester = securityFocus
@@ -1427,7 +1560,7 @@ private fun NewLeadSubmissionTab(
                         EmeraldTextField(
                             value = securityDepositText,
                             onValueChange = { securityDepositText = it },
-                            label = "قيمة التأمين (اختياري)",
+                            label = tr("قيمة التأمين (اختياري)", "Security Deposit (Optional)"),
                             placeholder = "0",
                             keyboardType = KeyboardType.Decimal,
                             leadingIcon = Icons.Rounded.Security,
@@ -1439,7 +1572,7 @@ private fun NewLeadSubmissionTab(
                         EmeraldTextField(
                             value = earlyCancelFeeText,
                             onValueChange = { earlyCancelFeeText = it },
-                            label = "رسوم فسخ العقد المبكر",
+                            label = tr("رسوم فسخ العقد المبكر", "Early Cancellation Fee"),
                             placeholder = "0",
                             keyboardType = KeyboardType.Decimal,
                             leadingIcon = Icons.Rounded.Gavel,
@@ -1453,8 +1586,8 @@ private fun NewLeadSubmissionTab(
                     EmeraldTextField(
                         value = notes,
                         onValueChange = { notes = it },
-                        label = "الملاحظات",
-                        placeholder = "أي شروط إضافية أو ملاحظات حول المهتم...",
+                        label = tr("الملاحظات", "Notes"),
+                        placeholder = tr("أي شروط إضافية أو ملاحظات حول المهتم...", "Any extra terms or notes about the lead..."),
                         leadingIcon = Icons.Rounded.Notes,
                         imeAction = ImeAction.Done,
                         focusRequester = notesFocus,
@@ -1470,7 +1603,7 @@ private fun NewLeadSubmissionTab(
                         )
                     } else if (liveDupTenant != null) {
                         Text(
-                            text = "تنبيه: ${liveDupTenant.second}",
+                            text = tr("تنبيه: ${liveDupTenant.second}", "Notice: ${liveDupTenant.second}"),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.amberText
                         )
@@ -1485,7 +1618,7 @@ private fun NewLeadSubmissionTab(
                     Button(
                         onClick = {
                             if (leadName.isBlank() || primaryPhone.isBlank()) {
-                                errorMsg = "يرجى إدخال اسم المهتم ورقم الجوال الأساسي"
+                                errorMsg = lLang(lang, "يرجى إدخال اسم المهتم ورقم الجوال الأساسي", "Please enter the lead's name and primary phone")
                                 return@Button
                             }
                             if (liveDupLead != null) {
@@ -1500,26 +1633,26 @@ private fun NewLeadSubmissionTab(
                                     }
                                     is LeadSaveResult.ValidationError -> errorMsg = res.message
                                     is LeadSaveResult.DuplicateLead -> errorMsg = res.reason
-                                    is LeadSaveResult.AlreadyApprovedLocked -> errorMsg = "هذا المهتم معتمد مسبقاً"
+                                    is LeadSaveResult.AlreadyApprovedLocked -> errorMsg = lLang(lang, "هذا المهتم معتمد مسبقاً", "This lead is already approved")
                                 }
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("save_lead_to_list_button")
                     ) {
-                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onSecondary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("حفظ في قائمة المهتمين", color = colors.onPrimary, fontWeight = FontWeight.Bold)
+                        Text(tr("حفظ في قائمة المهتمين", "Save to Leads List"), color = colors.onSecondary, fontWeight = FontWeight.Bold)
                     }
 
                     Button(
                         onClick = {
                             if (leadName.isBlank() || primaryPhone.isBlank()) {
-                                errorMsg = "يرجى إدخال اسم المهتم ورقم الجوال الأساسي"
+                                errorMsg = lLang(lang, "يرجى إدخال اسم المهتم ورقم الجوال الأساسي", "Please enter the lead's name and primary phone")
                                 return@Button
                             }
                             val msg = buildLeadSummaryMessage()
@@ -1549,7 +1682,7 @@ private fun NewLeadSubmissionTab(
                     ) {
                         WhatsAppIcon(contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("إرسال بيانات المهتم لواتساب المالك", color = colors.onPrimary)
+                        Text(tr("إرسال بيانات المهتم لواتساب المالك", "Send Lead Details to Owner WhatsApp"), color = colors.onPrimary)
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1559,18 +1692,18 @@ private fun NewLeadSubmissionTab(
                                     ReportExporter.openExternalUrl(context, settings.leadGroupLink)
                                 },
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, colors.primary),
+                                border = BorderStroke(1.dp, colors.primaryAccent),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.Group, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Group, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("فتح الجروب", color = colors.primary)
+                                Text(tr("فتح الجروب", "Open Group"), color = colors.primaryAccent)
                             }
                         }
                         OutlinedButton(
                             onClick = {
                                 if (leadName.isBlank() || primaryPhone.isBlank()) {
-                                    errorMsg = "يرجى إدخال اسم المهتم ورقم الجوال لتحويله لمستأجر"
+                                    errorMsg = lLang(lang, "يرجى إدخال اسم المهتم ورقم الجوال لتحويله لمستأجر", "Please enter the lead's name and phone to convert")
                                     return@OutlinedButton
                                 }
                                 if (liveDupLead != null) {
@@ -1585,7 +1718,7 @@ private fun NewLeadSubmissionTab(
                                 val unitObj = propertyUnits.find { it.id == primaryUnitId }
                                     ?: uiState.units.find { it.id == primaryUnitId }
                                 if (unitObj == null || unitObj.statusEnum != UnitStatus.VACANT) {
-                                    errorMsg = "يرجى اختيار وحدة شاغرة لاعتماد المهتم وتحويله لمستأجر"
+                                    errorMsg = lLang(lang, "يرجى اختيار وحدة شاغرة لاعتماد المهتم وتحويله لمستأجر", "Please choose a vacant unit to approve and convert this lead")
                                     return@OutlinedButton
                                 }
                                 val now = System.currentTimeMillis()
@@ -1602,7 +1735,7 @@ private fun NewLeadSubmissionTab(
                                     brokerageFeeText.toDoubleOrNull() ?: 0.0,
                                     securityDepositText.toDoubleOrNull() ?: 0.0,
                                     earlyCancelFeeText.toDoubleOrNull() ?: 0.0,
-                                    "اعتماد مباشر من نموذج تسجيل المهتم"
+                                    lLang(lang, "اعتماد مباشر من نموذج تسجيل المهتم", "Approved directly from lead registration form")
                                 ) { res ->
                                     when (res) {
                                         is LeadApprovalResult.Success -> {
@@ -1612,20 +1745,20 @@ private fun NewLeadSubmissionTab(
                                         is LeadApprovalResult.ValidationError -> errorMsg = res.message
                                         is LeadApprovalResult.DuplicateLead -> errorMsg = res.reason
                                         is LeadApprovalResult.DuplicateTenant -> errorMsg = res.reason
-                                        is LeadApprovalResult.AlreadyApproved -> errorMsg = "تم اعتماد هذا المهتم مسبقاً"
+                                        is LeadApprovalResult.AlreadyApproved -> errorMsg = lLang(lang, "تم اعتماد هذا المهتم مسبقاً", "This lead is already approved")
                                         is LeadApprovalResult.UnitNotAvailable -> errorMsg = res.reason
                                     }
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.border),
+                            border = BorderStroke(1.dp, colors.inputBorder),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("approve_lead_from_form_button")
                         ) {
-                            Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("اعتماد كمستأجر", color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(tr("اعتماد كمستأجر", "Approve as Tenant"), color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1638,7 +1771,7 @@ private fun NewLeadSubmissionTab(
     if (showBirthDatePicker) {
         val defaultBirth = birthDateMillis ?: Calendar.getInstance().apply { add(Calendar.YEAR, -30) }.timeInMillis
         EmeraldDatePickerDialog(
-            title = "تاريخ الميلاد",
+            title = tr("تاريخ الميلاد", "Date of Birth"),
             initialDateMillis = defaultBirth,
             minYear = 1940,
             maxYear = 2030,

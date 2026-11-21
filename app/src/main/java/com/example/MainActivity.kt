@@ -46,7 +46,6 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,9 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -69,13 +65,17 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.local.ExpenseCategory
+import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
+import com.example.data.local.FormDraftEntity
+import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
-import com.example.domain.payments.PaymentScheduleEngine
-import com.example.domain.payments.SaudiCalendar
+import com.example.forms.DraftApprovalResult
+import com.example.forms.FormType
+import com.example.localization.tr
 import com.example.notifications.NotificationChannelHelper
 import com.example.notifications.NotificationIntentExtras
 import com.example.notifications.NotificationPermissionHelper
@@ -88,6 +88,7 @@ import com.example.ui.components.EmeraldBottomBar
 import com.example.ui.components.EmeraldTopBar
 import com.example.ui.components.ExportedFileActionSheet
 import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.NavRoutes
 import com.example.ui.components.NotificationsSheet
 import com.example.ui.components.QuickAddActionSheet
@@ -100,6 +101,7 @@ import com.example.ui.screens.CommunicationTemplatesScreen
 import com.example.ui.screens.CompanyInfoScreen
 import com.example.ui.screens.ContractsArchiveScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DraftsScreen
 import com.example.ui.screens.ExpectedCollectionsScreen
 import com.example.ui.screens.ExpenseFormSheet
 import com.example.ui.screens.FinancialsScreen
@@ -119,8 +121,10 @@ import com.example.ui.screens.UnitFormSheet
 import com.example.ui.screens.UserAccountScreen
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.AppThemePreset
+import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemeProvider
+import com.example.utils.Formatters
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -237,17 +241,6 @@ private fun EmeraldEstateApp(
         }
     }
 
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, uiState.isReady, uiState.isUnlocked) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && uiState.isReady && uiState.isUnlocked) {
-                viewModel.syncStatusesAndNotificationsOnResume()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -261,7 +254,7 @@ private fun EmeraldEstateApp(
                 .background(colors.canvasBg),
             contentAlignment = Alignment.Center
         ) {
-            CircularProgressIndicator(color = colors.primary)
+            CircularProgressIndicator(color = colors.primaryAccent)
         }
         return
     }
@@ -289,6 +282,7 @@ private fun EmeraldEstateApp(
     var showNotificationsSheet by remember { mutableStateOf(false) }
 
     var editingProperty by remember { mutableStateOf<PropertyEntity?>(null) }
+    var resumingPropertyDraft by remember { mutableStateOf<FormDraftEntity?>(null) }
     var showPropertyForm by remember { mutableStateOf(false) }
 
     var unitTargetPropertyId by remember { mutableStateOf<Long?>(null) }
@@ -303,6 +297,8 @@ private fun EmeraldEstateApp(
     var showPaymentForm by remember { mutableStateOf(false) }
     var preselectedUnitIdForExpense by remember { mutableStateOf<Long?>(null) }
     var defaultExpenseCategory by remember { mutableStateOf(ExpenseCategory.MAINTENANCE) }
+    var resumingExpenseDraft by remember { mutableStateOf<FormDraftEntity?>(null) }
+    var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
     var showExpenseForm by remember { mutableStateOf(false) }
     var showTaskForm by remember { mutableStateOf(false) }
 
@@ -317,9 +313,8 @@ private fun EmeraldEstateApp(
     fun navigateTab(route: String) {
         if (currentRoute != route) {
             navController.navigate(route) {
-                popUpTo(NavRoutes.DASHBOARD) { saveState = true }
+                popUpTo(NavRoutes.DASHBOARD) { inclusive = false }
                 launchSingleTop = true
-                restoreState = true
             }
         }
     }
@@ -341,45 +336,53 @@ private fun EmeraldEstateApp(
         }
     }
 
+    val isEn = LocalAppLanguage.current == "en"
+
     val topBarTitle = when {
         currentRoute == NavRoutes.DASHBOARD -> uiState.settings.officeName.ifBlank { "Aqar Plus" }
-        currentRoute == NavRoutes.PROPERTIES -> "العقارات والوحدات"
-        currentRoute == NavRoutes.FINANCIALS -> "السندات والمالية"
-        currentRoute == NavRoutes.MORE -> "المزيد والإدارة"
-        currentRoute == NavRoutes.TENANTS -> "المستأجرون والعقود"
-        currentRoute == NavRoutes.SETTINGS -> "إعدادات التطبيق"
-        currentRoute == NavRoutes.COMPANY_INFO -> "معلومات الشركة كاملة"
-        currentRoute == NavRoutes.EXPECTED_COLLECTIONS -> "المتوقع تحصيله"
-        currentRoute == NavRoutes.CONTRACTS_ARCHIVE -> "الأرشيف والعقود"
-        currentRoute == NavRoutes.REPORTS -> "التقارير والتحليلات"
-        currentRoute == NavRoutes.BACKUP -> "النسخ الاحتياطي والاستعادة"
-        currentRoute == NavRoutes.MARKETING -> "التسويق والمهتمين"
-        currentRoute == NavRoutes.CALENDAR_TASKS -> "التقويم والمهام"
-        currentRoute == NavRoutes.COMMUNICATION_TEMPLATES -> "قوالب التواصل"
-        currentRoute == NavRoutes.USER_ACCOUNT -> "تسجيل مستخدم والحسابات"
-        currentRoute == NavRoutes.ABOUT_APP -> "حول التطبيق والدعم"
-        currentRoute.startsWith("tenant_detail") -> "ملف المستأجر"
-        currentRoute.startsWith("unit_detail") -> "تفاصيل الوحدة"
+        currentRoute == NavRoutes.PROPERTIES -> tr("العقارات والوحدات", "Properties & Units")
+        currentRoute == NavRoutes.FINANCIALS -> tr("السندات والمالية", "Receipts & Financials")
+        currentRoute == NavRoutes.MORE -> tr("المزيد والإدارة", "More & Management")
+        currentRoute == NavRoutes.TENANTS -> tr("المستأجرون والعقود", "Tenants & Leases")
+        currentRoute == NavRoutes.SETTINGS -> tr("إعدادات التطبيق", "App Settings")
+        currentRoute == NavRoutes.COMPANY_INFO -> tr("معلومات الشركة كاملة", "Company Profile")
+        currentRoute == NavRoutes.EXPECTED_COLLECTIONS -> tr("المتوقع تحصيله", "Expected Collections")
+        currentRoute == NavRoutes.CONTRACTS_ARCHIVE -> tr("الأرشيف والعقود", "Contracts Archive")
+        currentRoute == NavRoutes.REPORTS -> tr("التقارير والتحليلات", "Reports & Analytics")
+        currentRoute == NavRoutes.BACKUP -> tr("النسخ الاحتياطي والاستعادة", "Backup & Restore")
+        currentRoute == NavRoutes.MARKETING || currentRoute.startsWith(NavRoutes.MARKETING) -> tr("التسويق والمهتمين", "Marketing & Leads")
+        currentRoute == NavRoutes.CALENDAR_TASKS -> tr("التقويم والمهام", "Calendar & Tasks")
+        currentRoute == NavRoutes.COMMUNICATION_TEMPLATES -> tr("قوالب التواصل", "Message Templates")
+        currentRoute == NavRoutes.DRAFTS -> tr("المسودات غير المكتملة", "Saved Drafts")
+        currentRoute == NavRoutes.USER_ACCOUNT -> tr("تسجيل مستخدم والحسابات", "Users & Accounts")
+        currentRoute == NavRoutes.ABOUT_APP -> tr("حول التطبيق والدعم", "About & Support")
+        currentRoute.startsWith("tenant_detail") -> tr("ملف المستأجر", "Tenant Profile")
+        currentRoute.startsWith("unit_detail") -> tr("تفاصيل الوحدة", "Unit Details")
         else -> "Aqar Plus"
     }
 
     val topBarSubtitle = when (currentRoute) {
-        NavRoutes.DASHBOARD -> if (uiState.settings.ownerName.isNotBlank()) "مرحباً، ${uiState.settings.ownerName}" else "لوحة التحكم التنفيذية"
-        NavRoutes.PROPERTIES -> "${uiState.properties.size} عقارات • ${uiState.units.size} وحدة"
-        NavRoutes.FINANCIALS -> "إدارة الإيرادات والصيانات"
-        NavRoutes.MORE -> "الإعدادات، الأرشيف، التقارير والنسخ الاحتياطي"
+        NavRoutes.DASHBOARD -> if (uiState.settings.ownerName.isNotBlank()) {
+            tr("مرحباً، ${uiState.settings.ownerName}", "Welcome, ${uiState.settings.ownerName}")
+        } else {
+            tr("لوحة التحكم التنفيذية", "Executive Dashboard")
+        }
+        NavRoutes.PROPERTIES -> if (isEn) {
+            "${Formatters.formatCount(uiState.properties.size)} Properties • ${Formatters.formatCount(uiState.units.size)} Units"
+        } else {
+            "${uiState.properties.size} عقارات • ${uiState.units.size} وحدة"
+        }
+        NavRoutes.FINANCIALS -> tr("إدارة الإيرادات والصيانات", "Revenue & Maintenance Management")
+        NavRoutes.MORE -> tr("الإعدادات، الأرشيف، التقارير والنسخ الاحتياطي", "Settings, Archive, Reports & Backup")
         else -> null
     }
 
     val todayStartForBadge = remember(uiState.payments, uiState.tasks) {
-        SaudiCalendar.startOfDay(System.currentTimeMillis())
+        NotificationPlanner.startOfDay(System.currentTimeMillis())
     }
     val dueSoonPaymentsCount = uiState.payments.count {
-        !it.isCancelled &&
-            !it.isPaidInFull &&
-            it.effectiveRemainingAmount > 0.0 &&
-            !PaymentScheduleEngine.isPaymentOverdue(it) &&
-            SaudiCalendar.startOfDay(it.dueDateMillis) in todayStartForBadge..(todayStartForBadge + uiState.settings.rentReminderDaysBefore.coerceIn(1, 14) * SaudiCalendar.DAY_MILLIS)
+        it.statusEnum == PaymentStatus.PENDING &&
+            NotificationPlanner.startOfDay(it.dueDateMillis) in todayStartForBadge..(todayStartForBadge + uiState.settings.rentReminderDaysBefore.coerceIn(1, 14) * 86_400_000L)
     }
     val dueTasksCount = uiState.tasks.count {
         !it.isCompleted && NotificationPlanner.startOfDay(it.dueDateMillis) <= todayStartForBadge + 7 * 86_400_000L
@@ -410,10 +413,11 @@ private fun EmeraldEstateApp(
                     preselectedUnitIdForTenant = unit.id
                     showTenantForm = true
                 },
-                    onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
-                    onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) }
-                )
-            }
+                onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
+                onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
+                isOpen = !drawerState.isClosed
+            )
+        }
         ) {
             Scaffold(
                 containerColor = colors.canvasBg,
@@ -438,7 +442,7 @@ private fun EmeraldEstateApp(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                                contentDescription = "رجوع",
+                                                contentDescription = tr("رجوع", "Back"),
                                                 tint = colors.textPrimary
                                             )
                                         }
@@ -451,9 +455,9 @@ private fun EmeraldEstateApp(
                                         if (currentRoute == NavRoutes.SETTINGS) {
                                             BadgedTopBarIconButton(
                                                 icon = Icons.Rounded.CalendarMonth,
-                                                contentDescription = "التقويم والمهام",
+                                                contentDescription = tr("التقويم والمهام", "Calendar & Tasks"),
                                                 badgeCount = uiState.tasks.count { !it.isCompleted },
-                                                tint = colors.primary,
+                                                tint = colors.primaryAccent,
                                                 badgeColor = colors.primary,
                                                 testTag = "settings_calendar_tasks_button",
                                                 onClick = { navigateSubScreen(NavRoutes.CALENDAR_TASKS) }
@@ -471,7 +475,7 @@ private fun EmeraldEstateApp(
                                 {
                                     BadgedTopBarIconButton(
                                         icon = Icons.Rounded.Menu,
-                                        contentDescription = "المتأخرات والشواغر",
+                                        contentDescription = tr("المتأخرات والشواغر", "Overdue & Vacant"),
                                         badgeCount = drawerBadgeCount,
                                         badgeColor = colors.tertiary,
                                         testTag = "dashboard_alerts_menu_button",
@@ -484,7 +488,7 @@ private fun EmeraldEstateApp(
                                     NavRoutes.DASHBOARD -> {
                                         BadgedTopBarIconButton(
                                             icon = Icons.Rounded.Notifications,
-                                            contentDescription = "الإشعارات",
+                                            contentDescription = tr("الإشعارات", "Notifications"),
                                             badgeCount = notificationsBadgeCount,
                                             badgeColor = colors.error,
                                             testTag = "dashboard_notifications_button",
@@ -494,9 +498,9 @@ private fun EmeraldEstateApp(
                                     NavRoutes.PROPERTIES -> {
                                         BadgedTopBarIconButton(
                                             icon = Icons.Rounded.People,
-                                            contentDescription = "المستأجرين",
+                                            contentDescription = tr("المستأجرين", "Tenants"),
                                             badgeCount = uiState.metrics.activeTenantsCount,
-                                            tint = colors.primary,
+                                            tint = colors.primaryAccent,
                                             badgeColor = colors.primary,
                                             testTag = "properties_tenants_button",
                                             onClick = { navigateSubScreen(NavRoutes.TENANTS) }
@@ -505,8 +509,8 @@ private fun EmeraldEstateApp(
                                     NavRoutes.FINANCIALS -> {
                                         BadgedTopBarIconButton(
                                             icon = Icons.Rounded.Assessment,
-                                            contentDescription = "التقارير",
-                                            tint = colors.primary,
+                                            contentDescription = tr("التقارير", "Reports"),
+                                            tint = colors.primaryAccent,
                                             testTag = "financials_reports_button",
                                             onClick = { navigateSubScreen(NavRoutes.REPORTS) }
                                         )
@@ -514,9 +518,9 @@ private fun EmeraldEstateApp(
                                     NavRoutes.MORE -> {
                                         BadgedTopBarIconButton(
                                             icon = Icons.Rounded.PersonAdd,
-                                            contentDescription = "تسجيل مستخدم",
+                                            contentDescription = tr("تسجيل مستخدم", "Register User"),
                                             badgeCount = uiState.userAccounts.size,
-                                            tint = colors.primary,
+                                            tint = colors.primaryAccent,
                                             badgeColor = colors.primary,
                                             testTag = "more_register_user_button",
                                             onClick = { navigateSubScreen(NavRoutes.USER_ACCOUNT) }
@@ -565,373 +569,451 @@ private fun EmeraldEstateApp(
                             .fillMaxSize()
                             .widthIn(max = 840.dp)
                     ) {
-                    composable(NavRoutes.DASHBOARD) {
-                        DashboardScreen(
-                            uiState = uiState,
-                            onAddTenantClick = {
-                                editingTenant = null
-                                preselectedUnitIdForTenant = null
-                                showTenantForm = true
-                            },
-                            onAddPaymentClick = {
-                                preselectedTenantIdForPayment = null
-                                showPaymentForm = true
-                            },
-                            onAddMaintenanceClick = {
-                                preselectedUnitIdForExpense = null
-                                defaultExpenseCategory = ExpenseCategory.MAINTENANCE
-                                showExpenseForm = true
-                            },
-                            onAddTaskClick = {
-                                showTaskForm = true
-                            },
-                            onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
-                            onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
-                            onExportPdf = { viewModel.exportAndSharePdf(viaWhatsApp = false) },
-                            onExportExcel = { viewModel.exportAndShareExcel(viaWhatsApp = false) }
-                        )
+                    composable(NavRoutes.DASHBOARD) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            DashboardScreen(
+                                uiState = uiState,
+                                onAddTenantClick = {
+                                    editingTenant = null
+                                    preselectedUnitIdForTenant = null
+                                    showTenantForm = true
+                                },
+                                onAddPaymentClick = {
+                                    preselectedTenantIdForPayment = null
+                                    showPaymentForm = true
+                                },
+                                onAddMaintenanceClick = {
+                                    preselectedUnitIdForExpense = null
+                                    defaultExpenseCategory = ExpenseCategory.MAINTENANCE
+                                    showExpenseForm = true
+                                },
+                                onAddTaskClick = {
+                                    showTaskForm = true
+                                },
+                                onAddPropertyClick = {
+                                    editingProperty = null
+                                    showPropertyForm = true
+                                },
+                                onAddLeadClick = {
+                                    navigateSubScreen(NavRoutes.marketing(2))
+                                },
+                                onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
+                                onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
+                                onExportPdf = { viewModel.exportAndSharePdf(viaWhatsApp = false) },
+                                onExportExcel = { viewModel.exportAndShareExcel(viaWhatsApp = false) },
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.PROPERTIES) {
-                        PropertiesScreen(
-                            uiState = uiState,
-                            onAddProperty = {
-                                editingProperty = null
-                                showPropertyForm = true
-                            },
-                            onEditProperty = { prop ->
-                                editingProperty = prop
-                                showPropertyForm = true
-                            },
-                            onDeleteProperty = viewModel::deleteProperty,
-                            onAddUnit = { prop ->
-                                unitTargetPropertyId = prop.id
-                                editingUnit = null
-                                showUnitForm = true
-                            },
-                            onEditUnit = { unit ->
-                                unitTargetPropertyId = unit.propertyId
-                                editingUnit = unit
-                                showUnitForm = true
-                            },
-                            onDeleteUnit = viewModel::deleteUnit,
-                            onAssignTenantToUnit = { unit ->
-                                editingTenant = null
-                                preselectedUnitIdForTenant = unit.id
-                                showTenantForm = true
-                            },
-                            onOpenUnitDetail = { unit ->
-                                navigateSubScreen(NavRoutes.unitDetail(unit.id))
-                            },
-                            isRouteActive = currentRoute == NavRoutes.PROPERTIES
-                        )
+                    composable(NavRoutes.PROPERTIES) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            PropertiesScreen(
+                                uiState = uiState,
+                                onAddProperty = {
+                                    editingProperty = null
+                                    showPropertyForm = true
+                                },
+                                onEditProperty = { prop ->
+                                    editingProperty = prop
+                                    showPropertyForm = true
+                                },
+                                onDeleteProperty = viewModel::deleteProperty,
+                                onAddUnit = { prop ->
+                                    unitTargetPropertyId = prop.id
+                                    editingUnit = null
+                                    showUnitForm = true
+                                },
+                                onEditUnit = { unit ->
+                                    unitTargetPropertyId = unit.propertyId
+                                    editingUnit = unit
+                                    showUnitForm = true
+                                },
+                                onDeleteUnit = viewModel::deleteUnit,
+                                onAssignTenantToUnit = { unit ->
+                                    editingTenant = null
+                                    preselectedUnitIdForTenant = unit.id
+                                    showTenantForm = true
+                                },
+                                onOpenUnitDetail = { unit ->
+                                    navigateSubScreen(NavRoutes.unitDetail(unit.id))
+                                },
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.FINANCIALS) {
-                        FinancialsScreen(
-                            uiState = uiState,
-                            onAddPaymentClick = {
-                                preselectedTenantIdForPayment = null
-                                showPaymentForm = true
-                            },
-                            onAddExpenseClick = {
-                                preselectedUnitIdForExpense = null
-                                showExpenseForm = true
-                            },
-                            onMarkPaid = viewModel::markPaymentPaid,
-                            onDeletePayment = viewModel::deletePayment,
-                            onMarkExpensePaid = viewModel::markExpensePaid,
-                            onDeleteExpense = viewModel::deleteExpense,
-                            onExportPdf = { viaWa -> viewModel.exportAndSharePdf(viaWa) },
-                            onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
-                            onExportSingleReceiptPdf = { payment, viaWa ->
-                                viewModel.exportSingleReceiptPdf(payment, viaWa)
-                            },
-                            onRecordCollection = { pid, amt, method, date, notes ->
-                                viewModel.recordPaymentCollection(pid, amt, method, date, notes)
-                            },
-                            onEditInstallment = { pid, due, amt, notes ->
-                                viewModel.editSingleInstallment(pid, due, amt, notes)
-                            },
-                            onCancelInstallment = { pid, reason ->
-                                viewModel.cancelInstallment(pid, reason)
-                            },
-                            onExportCollectionReceiptPdf = { payment, col, viaWa ->
-                                viewModel.exportSingleReceiptPdf(payment, viaWa, col)
-                            }
-                        )
+                    composable(NavRoutes.FINANCIALS) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            FinancialsScreen(
+                                uiState = uiState,
+                                onAddPaymentClick = {
+                                    preselectedTenantIdForPayment = null
+                                    showPaymentForm = true
+                                },
+                                onAddExpenseClick = {
+                                    preselectedUnitIdForExpense = null
+                                    showExpenseForm = true
+                                },
+                                onMarkPaid = viewModel::markPaymentPaid,
+                                onDeletePayment = viewModel::deletePayment,
+                                onMarkExpensePaid = viewModel::markExpensePaid,
+                                onDeleteExpense = viewModel::deleteExpense,
+                                onExportPdf = { viaWa -> viewModel.exportAndSharePdf(viaWa) },
+                                onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
+                                onExportSingleReceiptPdf = { payment, viaWa ->
+                                    viewModel.exportSingleReceiptPdf(payment, viaWa)
+                                },
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.MORE) {
-                        MoreScreen(
-                            uiState = uiState,
-                            onOpenSettings = { navigateSubScreen(NavRoutes.SETTINGS) },
-                            onOpenCompanyInfo = { navigateSubScreen(NavRoutes.COMPANY_INFO) },
-                            onOpenExpectedCollections = { navigateSubScreen(NavRoutes.EXPECTED_COLLECTIONS) },
-                            onOpenTenants = { navigateSubScreen(NavRoutes.TENANTS) },
-                            onOpenContractsArchive = { navigateSubScreen(NavRoutes.CONTRACTS_ARCHIVE) },
-                            onOpenReports = { navigateSubScreen(NavRoutes.REPORTS) },
-                            onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
-                            onOpenCommunicationTemplates = { navigateSubScreen(NavRoutes.COMMUNICATION_TEMPLATES) },
-                            onOpenCalendarTasks = { navigateSubScreen(NavRoutes.CALENDAR_TASKS) },
-                            onOpenBackup = { navigateSubScreen(NavRoutes.BACKUP) },
-                            onOpenUserAccounts = { navigateSubScreen(NavRoutes.USER_ACCOUNT) },
-                            onOpenAboutApp = { navigateSubScreen(NavRoutes.ABOUT_APP) },
-                            onLockApp = viewModel::lockApp
-                        )
+                    composable(NavRoutes.MORE) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            MoreScreen(
+                                uiState = uiState,
+                                onOpenSettings = { navigateSubScreen(NavRoutes.SETTINGS) },
+                                onOpenCompanyInfo = { navigateSubScreen(NavRoutes.COMPANY_INFO) },
+                                onOpenExpectedCollections = { navigateSubScreen(NavRoutes.EXPECTED_COLLECTIONS) },
+                                onOpenTenants = { navigateSubScreen(NavRoutes.TENANTS) },
+                                onOpenContractsArchive = { navigateSubScreen(NavRoutes.CONTRACTS_ARCHIVE) },
+                                onOpenReports = { navigateSubScreen(NavRoutes.REPORTS) },
+                                onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
+                                onOpenCommunicationTemplates = { navigateSubScreen(NavRoutes.COMMUNICATION_TEMPLATES) },
+                                onOpenCalendarTasks = { navigateSubScreen(NavRoutes.CALENDAR_TASKS) },
+                                onOpenBackup = { navigateSubScreen(NavRoutes.BACKUP) },
+                                onOpenUserAccounts = { navigateSubScreen(NavRoutes.USER_ACCOUNT) },
+                                onOpenAboutApp = { navigateSubScreen(NavRoutes.ABOUT_APP) },
+                                onLockApp = viewModel::lockApp,
+                                onOpenDrafts = { navigateSubScreen(NavRoutes.DRAFTS) },
+                                onUpdateDashboardQuickShortcuts = viewModel::updateDashboardQuickShortcuts,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.TENANTS) {
-                        TenantsScreen(
-                            uiState = uiState,
-                            onAddTenantClick = {
-                                editingTenant = null
-                                preselectedUnitIdForTenant = null
-                                showTenantForm = true
-                            },
-                            onOpenTenantDetail = { tenant ->
-                                navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
-                            }
-                        )
+                    composable(NavRoutes.DRAFTS) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            DraftsScreen(
+                                drafts = uiState.activeDrafts,
+                                onResumeDraft = { draft ->
+                                    when (FormType.entries.find { it.name == draft.formType }) {
+                                        FormType.EXPENSE -> {
+                                            editingExpense = draft.targetRecordId?.let { id ->
+                                                uiState.expenses.find { it.id == id }
+                                            }
+                                            resumingExpenseDraft = draft
+                                            preselectedUnitIdForExpense = null
+                                            showExpenseForm = true
+                                        }
+                                        FormType.PROPERTY -> {
+                                            editingProperty = draft.targetRecordId?.let { id ->
+                                                uiState.properties.find { it.id == id }
+                                            }
+                                            resumingPropertyDraft = draft
+                                            showPropertyForm = true
+                                        }
+                                        else -> {}
+                                    }
+                                },
+                                onDeleteDraft = { draft -> viewModel.deleteFormDraft(draft.id) },
+                                isRouteActive = isEntryActive
+                            )
+                        }
+                    }
+
+                    composable(NavRoutes.TENANTS) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            TenantsScreen(
+                                uiState = uiState,
+                                onAddTenantClick = {
+                                    editingTenant = null
+                                    preselectedUnitIdForTenant = null
+                                    showTenantForm = true
+                                },
+                                onOpenTenantDetail = { tenant ->
+                                    navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
+                                },
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
                     composable(
                         route = NavRoutes.TENANT_DETAIL,
                         arguments = listOf(navArgument("tenantId") { type = NavType.LongType })
                     ) { backStack ->
+                        val isEntryActive = backStackEntry?.let { it.id == backStack.id } ?: true
                         val tenantId = backStack.arguments?.getLong("tenantId") ?: -1L
-                        TenantDetailScreen(
-                            tenantId = tenantId,
-                            uiState = uiState,
-                            onCopyDocumentUri = viewModel::copyDocumentUri,
-                            onUpdateTenant = { updated -> viewModel.saveTenant(updated, emptyList(), false) },
-                            onEditTenant = { tenant ->
-                                editingTenant = tenant
-                                preselectedUnitIdForTenant = null
-                                showTenantForm = true
-                            },
-                            onRenewContract = viewModel::renewTenantContract,
-                            onVacateUnitWithReason = viewModel::vacateTenantUnit,
-                            onDeleteTenant = viewModel::deleteTenant,
-                            onMarkPaymentPaid = viewModel::markPaymentPaid,
-                            onExportSingleReceiptPdf = { payment, viaWa ->
-                                viewModel.exportSingleReceiptPdf(payment, viaWa)
-                            },
-                            onAddPaymentForTenant = { tenant ->
-                                preselectedTenantIdForPayment = tenant.id
-                                showPaymentForm = true
-                            },
-                            onBack = { navController.popBackStack() },
-                            onRecordCollection = { pid, amt, method, date, notes ->
-                                viewModel.recordPaymentCollection(pid, amt, method, date, notes)
-                            },
-                            onEditInstallment = { pid, due, amt, notes ->
-                                viewModel.editSingleInstallment(pid, due, amt, notes)
-                            },
-                            onCancelInstallment = { pid, reason ->
-                                viewModel.cancelInstallment(pid, reason)
-                            },
-                            onAddFutureInstallment = { tenant, due, amt, cat, notes ->
-                                viewModel.addFutureInstallment(tenant, due, amt, cat, notes)
-                            },
-                            onRenewContractExtended = { tenant, newEnd, newRent, firstDue, cycleOverride, rentMode ->
-                                viewModel.renewTenantContract(tenant, newEnd, newRent, firstDue, cycleOverride, rentMode)
-                            },
-                            onExportCollectionReceiptPdf = { payment, col, viaWa ->
-                                viewModel.exportSingleReceiptPdf(payment, viaWa, col)
-                            }
-                        )
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            TenantDetailScreen(
+                                tenantId = tenantId,
+                                uiState = uiState,
+                                onCopyDocumentUri = viewModel::copyDocumentUri,
+                                onUpdateTenant = { updated -> viewModel.saveTenant(updated, emptyList(), false) },
+                                onEditTenant = { tenant ->
+                                    editingTenant = tenant
+                                    preselectedUnitIdForTenant = null
+                                    showTenantForm = true
+                                },
+                                onRenewContract = viewModel::renewTenantContract,
+                                onVacateUnitWithReason = viewModel::vacateTenantUnit,
+                                onDeleteTenant = viewModel::deleteTenant,
+                                onMarkPaymentPaid = viewModel::markPaymentPaid,
+                                onExportSingleReceiptPdf = { payment, viaWa ->
+                                    viewModel.exportSingleReceiptPdf(payment, viaWa)
+                                },
+                                onAddPaymentForTenant = { tenant ->
+                                    preselectedTenantIdForPayment = tenant.id
+                                    showPaymentForm = true
+                                },
+                                onBack = { navController.popBackStack() },
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
                     composable(
                         route = NavRoutes.UNIT_DETAIL,
                         arguments = listOf(navArgument("unitId") { type = NavType.LongType })
                     ) { backStack ->
+                        val isEntryActive = backStackEntry?.let { it.id == backStack.id } ?: true
                         val unitId = backStack.arguments?.getLong("unitId") ?: -1L
-                        UnitDetailScreen(
-                            unitId = unitId,
-                            uiState = uiState,
-                            onEditUnit = { unit ->
-                                unitTargetPropertyId = unit.propertyId
-                                editingUnit = unit
-                                showUnitForm = true
-                            },
-                            onDeleteUnit = viewModel::deleteUnit,
-                            onAssignTenantToUnit = { unit ->
-                                editingTenant = null
-                                preselectedUnitIdForTenant = unit.id
-                                showTenantForm = true
-                            },
-                            onOpenTenantDetail = { tenant ->
-                                navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
-                            },
-                            onAddExpenseForUnit = { unit ->
-                                preselectedUnitIdForExpense = unit.id
-                                showExpenseForm = true
-                            },
-                            onMarkExpensePaid = viewModel::markExpensePaid,
-                            onDeleteExpense = viewModel::deleteExpense,
-                            onMarkPaymentPaid = viewModel::markPaymentPaid,
-                            onExportSingleReceiptPdf = { payment, viaWa ->
-                                viewModel.exportSingleReceiptPdf(payment, viaWa)
-                            },
-                            onBack = { navController.popBackStack() },
-                            onChangeUnitStatus = viewModel::updateUnitStatus,
-                            onRecordCollection = { pid, amt, method, date, notes ->
-                                viewModel.recordPaymentCollection(pid, amt, method, date, notes)
-                            }
-                        )
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            UnitDetailScreen(
+                                unitId = unitId,
+                                uiState = uiState,
+                                onEditUnit = { unit ->
+                                    unitTargetPropertyId = unit.propertyId
+                                    editingUnit = unit
+                                    showUnitForm = true
+                                },
+                                onDeleteUnit = viewModel::deleteUnit,
+                                onAssignTenantToUnit = { unit ->
+                                    editingTenant = null
+                                    preselectedUnitIdForTenant = unit.id
+                                    showTenantForm = true
+                                },
+                                onOpenTenantDetail = { tenant ->
+                                    navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
+                                },
+                                onAddExpenseForUnit = { unit ->
+                                    preselectedUnitIdForExpense = unit.id
+                                    showExpenseForm = true
+                                },
+                                onMarkExpensePaid = viewModel::markExpensePaid,
+                                onDeleteExpense = viewModel::deleteExpense,
+                                onMarkPaymentPaid = viewModel::markPaymentPaid,
+                                onExportSingleReceiptPdf = { payment, viaWa ->
+                                    viewModel.exportSingleReceiptPdf(payment, viaWa)
+                                },
+                                onBack = { navController.popBackStack() },
+                                onChangeUnitStatus = viewModel::updateUnitStatus,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.SETTINGS) {
-                        SettingsScreen(
-                            settings = uiState.settings,
-                            onSavePreferences = viewModel::updateAppPreferences,
-                            onSelectFont = viewModel::updateFontPreference,
-                            onImportCustomFont = viewModel::importCustomFontUri,
-                            onRemoveCustomFont = viewModel::removeCustomFont,
-                            onUpdatePinSecurity = viewModel::updatePinSecurity,
-                            onLockNow = viewModel::lockApp,
-                            onLoadDemoData = viewModel::loadDemoData,
-                            onClearAllData = viewModel::clearAllData,
-                            onUpdateNotificationPrefs = { enabled, rent, contracts, tasks, maint, rentDays, contractDays, hour ->
-                                viewModel.updateNotificationPreferences(
-                                    enabled, rent, contracts, tasks, maint, rentDays, contractDays, hour
-                                )
-                                if (enabled && !NotificationPermissionHelper.hasPostNotificationPermission(context)) {
-                                    requestNotificationPermissionOrOpenSettings()
-                                }
-                            },
-                            onRequestNotificationPermission = ::requestNotificationPermissionOrOpenSettings,
-                            onOpenSystemNotificationSettings = {
-                                context.startActivity(NotificationPermissionHelper.buildAppNotificationSettingsIntent(context))
-                            },
-                            onTestNotification = {
-                                if (!NotificationPermissionHelper.canDispatchSystemNotifications(context)) {
-                                    requestNotificationPermissionOrOpenSettings()
-                                } else {
-                                    viewModel.sendTestNotification()
-                                }
-                            },
-                            onSyncNotificationsNow = { viewModel.syncNotificationsNow(showFeedback = true) }
-                        )
+                    composable(NavRoutes.SETTINGS) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            SettingsScreen(
+                                settings = uiState.settings,
+                                onSavePreferences = viewModel::updateAppPreferences,
+                                onSelectFont = viewModel::updateFontPreference,
+                                onImportCustomFont = viewModel::importCustomFontUri,
+                                onRemoveCustomFont = viewModel::removeCustomFont,
+                                onUpdatePinSecurity = viewModel::updatePinSecurity,
+                                onLockNow = viewModel::lockApp,
+                                onLoadDemoData = viewModel::loadDemoData,
+                                onClearAllData = viewModel::clearAllData,
+                                onUpdateNotificationPrefs = { enabled, rent, contracts, tasks, maint, rentDays, contractDays, hour ->
+                                    viewModel.updateNotificationPreferences(
+                                        enabled, rent, contracts, tasks, maint, rentDays, contractDays, hour
+                                    )
+                                    if (enabled && !NotificationPermissionHelper.hasPostNotificationPermission(context)) {
+                                        requestNotificationPermissionOrOpenSettings()
+                                    }
+                                },
+                                onRequestNotificationPermission = ::requestNotificationPermissionOrOpenSettings,
+                                onOpenSystemNotificationSettings = {
+                                    context.startActivity(NotificationPermissionHelper.buildAppNotificationSettingsIntent(context))
+                                },
+                                onTestNotification = {
+                                    if (!NotificationPermissionHelper.canDispatchSystemNotifications(context)) {
+                                        requestNotificationPermissionOrOpenSettings()
+                                    } else {
+                                        viewModel.sendTestNotification()
+                                    }
+                                },
+                                onSyncNotificationsNow = { viewModel.syncNotificationsNow(showFeedback = true) },
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.COMPANY_INFO) {
-                        CompanyInfoScreen(
-                            settings = uiState.settings,
-                            onSaveCompanyInfo = viewModel::updateCompanyInfo,
-                            onSaveLeadRoutingSettings = viewModel::updateLeadRoutingSettings,
-                            onSaveReceiptAndReportPrefs = viewModel::updateReceiptAndReportPreferences,
-                            onUploadLogo = viewModel::uploadCompanyLogo,
-                            onRemoveLogo = viewModel::removeCompanyLogo
-                        )
+                    composable(NavRoutes.COMPANY_INFO) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            CompanyInfoScreen(
+                                settings = uiState.settings,
+                                onSaveCompanyInfo = viewModel::updateCompanyInfo,
+                                onSaveLeadRoutingSettings = viewModel::updateLeadRoutingSettings,
+                                onSaveReceiptAndReportPrefs = viewModel::updateReceiptAndReportPreferences,
+                                onUploadLogo = viewModel::uploadCompanyLogo,
+                                onRemoveLogo = viewModel::removeCompanyLogo,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.EXPECTED_COLLECTIONS) {
-                        ExpectedCollectionsScreen(
-                            uiState = uiState,
-                            onMarkPaid = viewModel::markPaymentPaid,
-                            onAddPaymentClick = {
-                                preselectedTenantIdForPayment = null
-                                showPaymentForm = true
-                            },
-                            onRecordCollection = { pid, amt, method, date, notes ->
-                                viewModel.recordPaymentCollection(pid, amt, method, date, notes)
-                            }
-                        )
+                    composable(NavRoutes.EXPECTED_COLLECTIONS) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            ExpectedCollectionsScreen(
+                                uiState = uiState,
+                                onMarkPaid = viewModel::markPaymentPaid,
+                                onAddPaymentClick = {
+                                    preselectedTenantIdForPayment = null
+                                    showPaymentForm = true
+                                },
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.CONTRACTS_ARCHIVE) {
-                        ContractsArchiveScreen(
-                            uiState = uiState,
-                            onOpenTenantDetail = { tenant ->
-                                navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
-                            },
-                            onRenewContract = viewModel::renewTenantContract,
-                            onTerminateContract = viewModel::terminateContractWithPenalty,
-                            onRenewContractExtended = { tenant, newEnd, newRent, firstDue, cycleOverride, rentMode ->
-                                viewModel.renewTenantContract(tenant, newEnd, newRent, firstDue, cycleOverride, rentMode)
-                            }
-                        )
+                    composable(NavRoutes.CONTRACTS_ARCHIVE) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            ContractsArchiveScreen(
+                                uiState = uiState,
+                                onOpenTenantDetail = { tenant ->
+                                    navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
+                                },
+                                onRenewContract = viewModel::renewTenantContract,
+                                onTerminateContract = viewModel::terminateContractWithPenalty,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.REPORTS) {
-                        ReportsScreen(
-                            uiState = uiState,
-                            onExportPdf = { viaWa, viaEmail -> viewModel.exportAndSharePdf(viaWa, viaEmail) },
-                            onExportContractsPdf = { viaWa, viaEmail -> viewModel.exportContractsSummaryPdf(viaWa, viaEmail) },
-                            onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) }
-                        )
+                    composable(NavRoutes.REPORTS) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            ReportsScreen(
+                                uiState = uiState,
+                                onExportPdf = { viaWa, viaEmail -> viewModel.exportAndSharePdf(viaWa, viaEmail) },
+                                onExportContractsPdf = { viaWa, viaEmail -> viewModel.exportContractsSummaryPdf(viaWa, viaEmail) },
+                                onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.BACKUP) {
-                        BackupScreen(
-                            uiState = uiState,
-                            onExportBackupToUri = viewModel::exportBackupToUri,
-                            onShareBackupToGoogleDrive = viewModel::shareBackupToGoogleDrive,
-                            onRestoreBackupFromUri = viewModel::restoreBackupFromUri
-                        )
+                    composable(NavRoutes.BACKUP) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            BackupScreen(
+                                uiState = uiState,
+                                onExportBackupToUri = viewModel::exportBackupToUri,
+                                onShareBackupToGoogleDrive = viewModel::shareBackupToGoogleDrive,
+                                onRestoreBackupFromUri = viewModel::restoreBackupFromUri,
+                                msToDoCoordinator = viewModel.msToDoCoordinator,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.MARKETING) {
-                        MarketingScreen(
-                            uiState = uiState,
-                            onCopyDocumentUri = viewModel::copyDocumentUri,
-                            onSaveOffer = viewModel::saveMarketingOffer,
-                            onDeleteOffer = viewModel::deleteMarketingOffer,
-                            onConvertLeadToTenant = { tenant, drafts ->
-                                viewModel.saveTenant(tenant, drafts, true)
-                                navigateSubScreen(NavRoutes.TENANTS)
-                            },
-                            onOpenCompanyInfo = { navigateSubScreen(NavRoutes.COMPANY_INFO) },
-                            onSaveLead = viewModel::saveMarketingLead,
-                            onUpdateLeadStatus = viewModel::updateMarketingLeadStatus,
-                            onDeleteLead = viewModel::deleteMarketingLead,
-                            onApproveLead = viewModel::approveLeadAndConvertToTenant,
-                            onOpenTenantDetail = { tenantId ->
-                                navigateSubScreen(NavRoutes.tenantDetail(tenantId))
-                            },
-                            onOpenUnitDetail = { unitId ->
-                                navigateSubScreen(NavRoutes.unitDetail(unitId))
-                            },
-                            onCopyOrderedMediaUris = viewModel::copyOrderedMediaUris
-                        )
+                    composable(
+                        route = NavRoutes.MARKETING_TAB_ROUTE,
+                        arguments = listOf(navArgument("tab") { type = NavType.IntType; defaultValue = 0 })
+                    ) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        val initialTab = entry.arguments?.getInt("tab") ?: 0
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            MarketingScreen(
+                                uiState = uiState,
+                                onCopyDocumentUri = viewModel::copyDocumentUri,
+                                onSaveOffer = viewModel::saveMarketingOffer,
+                                onDeleteOffer = viewModel::deleteMarketingOffer,
+                                onConvertLeadToTenant = { tenant, drafts ->
+                                    viewModel.saveTenant(tenant, drafts, true)
+                                    navigateSubScreen(NavRoutes.TENANTS)
+                                },
+                                onOpenCompanyInfo = { navigateSubScreen(NavRoutes.COMPANY_INFO) },
+                                onSaveLead = viewModel::saveMarketingLead,
+                                onUpdateLeadStatus = viewModel::updateMarketingLeadStatus,
+                                onDeleteLead = viewModel::deleteMarketingLead,
+                                onApproveLead = viewModel::approveLeadAndConvertToTenant,
+                                onOpenTenantDetail = { tenantId ->
+                                    navigateSubScreen(NavRoutes.tenantDetail(tenantId))
+                                },
+                                onOpenUnitDetail = { unitId ->
+                                    navigateSubScreen(NavRoutes.unitDetail(unitId))
+                                },
+                                onCopyOrderedMediaUris = viewModel::copyOrderedMediaUris,
+                                initialTab = initialTab,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.CALENDAR_TASKS) {
-                        CalendarTasksScreen(
-                            uiState = uiState,
-                            onSaveTask = viewModel::saveTask,
-                            onToggleTask = viewModel::toggleTaskCompleted,
-                            onDeleteTask = viewModel::deleteTask
-                        )
+                    composable(NavRoutes.CALENDAR_TASKS) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            CalendarTasksScreen(
+                                uiState = uiState,
+                                onSaveTask = viewModel::saveTask,
+                                onToggleTask = viewModel::toggleTaskCompleted,
+                                onDeleteTask = viewModel::deleteTask,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.COMMUNICATION_TEMPLATES) {
-                        CommunicationTemplatesScreen(
-                            uiState = uiState,
-                            onSaveTemplate = viewModel::saveCommunicationTemplate,
-                            onDeleteTemplate = viewModel::deleteCommunicationTemplate
-                        )
+                    composable(NavRoutes.COMMUNICATION_TEMPLATES) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            CommunicationTemplatesScreen(
+                                uiState = uiState,
+                                onSaveTemplate = viewModel::saveCommunicationTemplate,
+                                onDeleteTemplate = viewModel::deleteCommunicationTemplate,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.USER_ACCOUNT) {
-                        UserAccountScreen(
-                            uiState = uiState,
-                            onSaveUserAccount = viewModel::saveUserAccount,
-                            onSwitchActiveUser = viewModel::switchActiveUser,
-                            onDeleteUserAccount = viewModel::deleteUserAccount
-                        )
+                    composable(NavRoutes.USER_ACCOUNT) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            UserAccountScreen(
+                                uiState = uiState,
+                                onSaveUserAccount = viewModel::saveUserAccount,
+                                onSwitchActiveUser = viewModel::switchActiveUser,
+                                onDeleteUserAccount = viewModel::deleteUserAccount,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
 
-                    composable(NavRoutes.ABOUT_APP) {
-                        AboutSupportScreen(
-                            uiState = uiState,
-                            onOpenUserAccounts = { navigateSubScreen(NavRoutes.USER_ACCOUNT) },
-                            onDeleteAllConfirmed = viewModel::deleteAllDataAndAccounts,
-                            onLogout = viewModel::logout
-                        )
+                    composable(NavRoutes.ABOUT_APP) { entry ->
+                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
+                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                            AboutSupportScreen(
+                                uiState = uiState,
+                                onOpenUserAccounts = { navigateSubScreen(NavRoutes.USER_ACCOUNT) },
+                                onDeleteAllConfirmed = viewModel::deleteAllDataAndAccounts,
+                                onLogout = viewModel::logout,
+                                isRouteActive = isEntryActive
+                            )
+                        }
                     }
                 }
             }
@@ -994,17 +1076,41 @@ private fun EmeraldEstateApp(
     }
 
     if (showPropertyForm) {
-        val existingPropUnitsCount = editingProperty?.let { prop ->
+        val targetProperty = editingProperty ?: resumingPropertyDraft?.targetRecordId?.let { tid ->
+            uiState.properties.find { it.id == tid }
+        }
+        val existingPropUnitsCount = targetProperty?.let { prop ->
             uiState.units.count { it.propertyId == prop.id }
         } ?: 0
         PropertyFormSheet(
-            existing = editingProperty,
+            existing = targetProperty,
             existingUnitsCount = existingPropUnitsCount,
+            initialDraft = resumingPropertyDraft,
+            onAutoSaveDraft = viewModel::upsertFormDraft,
+            onApproveWithDraft = { draftId, draftUuid, prop, autoGenerateUnits, defaultRent, defaultBasis ->
+                viewModel.approvePropertyDraft(
+                    draftId = draftId,
+                    draftUuid = draftUuid,
+                    property = prop,
+                    autoGenerateUnits = autoGenerateUnits,
+                    defaultRentAmount = defaultRent,
+                    defaultRentBasis = defaultBasis
+                )
+                showPropertyForm = false
+                resumingPropertyDraft = null
+                editingProperty = null
+            },
             onCopyImageUri = viewModel::copyDocumentUri,
-            onDismiss = { showPropertyForm = false },
+            onDismiss = {
+                showPropertyForm = false
+                resumingPropertyDraft = null
+                editingProperty = null
+            },
             onSave = { prop ->
                 viewModel.saveProperty(prop)
                 showPropertyForm = false
+                resumingPropertyDraft = null
+                editingProperty = null
             },
             onSaveWithConfig = { prop, autoGenerateUnits, defaultRent, defaultBasis ->
                 viewModel.saveProperty(
@@ -1014,6 +1120,8 @@ private fun EmeraldEstateApp(
                     defaultRentBasis = defaultBasis
                 )
                 showPropertyForm = false
+                resumingPropertyDraft = null
+                editingProperty = null
             }
         )
     }
@@ -1049,16 +1157,6 @@ private fun EmeraldEstateApp(
             onSave = { tenant, customDrafts, generateInitial ->
                 viewModel.saveTenant(tenant, customDrafts, generateInitial)
                 showTenantForm = false
-            },
-            onSaveWithScheduleOverride = { tenant, customDrafts, generateInitial, overridePlan, rentMode ->
-                viewModel.saveTenantWithScheduleOverride(
-                    tenant = tenant,
-                    customItems = customDrafts,
-                    generateInitialPayments = generateInitial,
-                    plannedInstallmentsOverride = overridePlan,
-                    rentInputMode = rentMode
-                )
-                showTenantForm = false
             }
         )
     }
@@ -1082,19 +1180,40 @@ private fun EmeraldEstateApp(
     }
 
     if (showExpenseForm) {
+        val targetExpense = editingExpense ?: resumingExpenseDraft?.targetRecordId?.let { tid ->
+            uiState.expenses.find { it.id == tid }
+        }
         ExpenseFormSheet(
+            existing = targetExpense,
             preselectedUnitId = preselectedUnitIdForExpense,
             defaultCategory = defaultExpenseCategory,
             properties = uiState.properties,
             units = uiState.units,
+            initialDraft = resumingExpenseDraft,
+            onAutoSaveDraft = viewModel::upsertFormDraft,
+            onApproveWithDraft = { draftId, draftUuid, expense ->
+                viewModel.approveExpenseDraft(
+                    draftId = draftId,
+                    draftUuid = draftUuid,
+                    expense = expense
+                )
+                showExpenseForm = false
+                preselectedUnitIdForExpense = null
+                resumingExpenseDraft = null
+                editingExpense = null
+            },
             onDismiss = {
                 showExpenseForm = false
                 preselectedUnitIdForExpense = null
+                resumingExpenseDraft = null
+                editingExpense = null
             },
             onSave = { expense ->
                 viewModel.saveExpense(expense)
                 showExpenseForm = false
                 preselectedUnitIdForExpense = null
+                resumingExpenseDraft = null
+                editingExpense = null
             }
         )
     }

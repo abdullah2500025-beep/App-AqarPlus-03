@@ -15,6 +15,8 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.NotificationCategory
+import com.example.localization.localizedDescription
+import com.example.localization.localizedTitle
 
 object NotificationIntentExtras {
     const val EXTRA_NAV_ROUTE = "aqar_extra_nav_route"
@@ -77,7 +79,7 @@ object NotificationPermissionHelper {
 
 object NotificationChannelHelper {
 
-    fun ensureChannels(context: Context) {
+    fun ensureChannels(context: Context, languageCode: String = "ar") {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
@@ -91,10 +93,10 @@ object NotificationChannelHelper {
             }
             NotificationChannel(
                 category.channelId,
-                category.arabicTitle,
+                category.localizedTitle(languageCode),
                 importance
             ).apply {
-                description = category.description
+                description = category.localizedDescription(languageCode)
                 enableVibration(true)
                 setShowBadge(true)
             }

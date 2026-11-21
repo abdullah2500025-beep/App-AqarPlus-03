@@ -33,7 +33,6 @@ import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.OfferMediaHelper
 import com.example.data.local.PaymentCategory
-import com.example.data.local.PaymentCollectionEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
@@ -207,12 +206,9 @@ object ReportExporter {
         status.arabicLabel
     } else {
         when (status) {
-            PaymentStatus.SCHEDULED -> "Scheduled"
-            PaymentStatus.DUE -> "Due Today"
-            PaymentStatus.OVERDUE -> "Overdue"
-            PaymentStatus.PARTIALLY_PAID -> "Partially Paid"
             PaymentStatus.PAID -> "Paid"
-            PaymentStatus.CANCELLED -> "Cancelled"
+            PaymentStatus.PENDING -> "Pending"
+            PaymentStatus.OVERDUE -> "Overdue"
         }
     }
 
@@ -421,18 +417,9 @@ object ReportExporter {
 
             var y = MARGIN + bannerHeight + 18f
 
-            val activePayments = payments.filter { !it.isCancelled }
-            val paidTotal = activePayments.sumOf { it.effectivePaidAmount }
-            val overdueTotal = activePayments
-                .filter { it.statusEnum == PaymentStatus.OVERDUE }
-                .sumOf { it.effectiveRemainingAmount }
-            val pendingTotal = activePayments
-                .filter {
-                    it.statusEnum == PaymentStatus.SCHEDULED ||
-                        it.statusEnum == PaymentStatus.DUE ||
-                        it.statusEnum == PaymentStatus.PARTIALLY_PAID
-                }
-                .sumOf { it.effectiveRemainingAmount }
+            val paidTotal = payments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
+            val pendingTotal = payments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
+            val overdueTotal = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
             val paidExpensesTotal = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
             val expensesTotal = expenses.sumOf { it.amount }
             val netTotal = paidTotal - paidExpensesTotal
@@ -570,24 +557,13 @@ object ReportExporter {
                 y += rowH
             } else {
                 payments.forEachIndexed { index, payment ->
-                    val amountText = if (payment.statusEnum == PaymentStatus.PARTIALLY_PAID) {
-                        "${Formatters.formatAmount(payment.effectivePaidAmount, cur)} / ${Formatters.formatAmount(payment.amount, cur)}"
-                    } else {
-                        Formatters.formatAmount(payment.amount, cur)
-                    }
-                    val catText = buildString {
-                        append(paymentCategoryLabel(payment.categoryEnum, isRtl))
-                        if (payment.installmentNumber > 0 && payment.installmentsTotal > 0) {
-                            append(" (${Formatters.formatCount(payment.installmentNumber)}/${Formatters.formatCount(payment.installmentsTotal)})")
-                        }
-                    }
                     val cellValues = listOf(
                         Formatters.formatDisplayDigits(payment.receiptNumber),
                         payment.tenantNameSnapshot.ifBlank { "-" },
-                        catText,
+                        paymentCategoryLabel(payment.categoryEnum, isRtl),
                         Formatters.formatDate(payment.dueDateMillis),
                         statusLabel(payment.statusEnum, isRtl),
-                        amountText
+                        Formatters.formatAmount(payment.amount, cur)
                     )
                     val cellLayouts = cellValues.mapIndexed { idx, text ->
                         val paintToUse = when (idx) {
@@ -720,8 +696,7 @@ object ReportExporter {
         context: Context,
         settings: CompanySettings,
         payment: PaymentEntity,
-        tenantPhone: String = "",
-        collection: PaymentCollectionEntity? = null
+        tenantPhone: String = ""
     ): File = withContext(Dispatchers.IO) {
         Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
         val isRtl = settings.languageCode != "en"
@@ -782,16 +757,11 @@ object ReportExporter {
                 MARGIN + innerPad
             }
 
-            val displayReceiptNumber = collection?.receiptNumber?.ifBlank { payment.receiptNumber } ?: payment.receiptNumber
-            val displayMethod = collection?.methodEnum ?: payment.methodEnum
-            val displayPaidDate = collection?.collectedAtMillis ?: payment.paidDateMillis
-            val displayNotes = collection?.notes?.takeIf { it.isNotBlank() } ?: payment.notes
-
             val officeHeader = settings.officeName.ifBlank { if (isRtl) "سند قبض مالي" else "Payment Receipt" }
             val receiptSub = if (isRtl) {
-                "سند رقم: ${Formatters.formatDisplayDigits(displayReceiptNumber)}  •  الحالة: ${statusLabel(payment.statusEnum, true)}"
+                "سند رقم: ${Formatters.formatDisplayDigits(payment.receiptNumber)}  •  الحالة: ${statusLabel(payment.statusEnum, true)}"
             } else {
-                "Receipt #: ${Formatters.formatDisplayDigits(displayReceiptNumber)}  •  Status: ${statusLabel(payment.statusEnum, false)}"
+                "Receipt #: ${Formatters.formatDisplayDigits(payment.receiptNumber)}  •  Status: ${statusLabel(payment.statusEnum, false)}"
             }
             val taxLine = if (settings.receiptShowTaxInfo) {
                 listOfNotNull(
@@ -832,27 +802,13 @@ object ReportExporter {
                             .ifBlank { "غير محدد" }
                         add("العقار / الوحدة:" to unitDesc)
                     }
-                    if (collection != null) {
-                        add("المبلغ المحصل بهذا الإيصال:" to Formatters.formatAmount(collection.amount, settings.currencySymbol))
-                        add("إجمالي الدفعة / المتبقي:" to "${Formatters.formatAmount(payment.amount, settings.currencySymbol)} (المتبقي: ${Formatters.formatAmount(payment.effectiveRemainingAmount, settings.currencySymbol)})")
-                    } else {
-                        add("مبلغ الدفعة:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
-                        if (payment.effectivePaidAmount > 0.0 && payment.effectiveRemainingAmount > 0.0) {
-                            add("المحصل / المتبقي:" to "${Formatters.formatAmount(payment.effectivePaidAmount, settings.currencySymbol)} / ${Formatters.formatAmount(payment.effectiveRemainingAmount, settings.currencySymbol)}")
-                        }
-                    }
-                    val catDesc = buildString {
-                        append(paymentCategoryLabel(payment.categoryEnum, true))
-                        if (payment.installmentNumber > 0 && payment.installmentsTotal > 0) {
-                            append(" • دفعة ${Formatters.formatCount(payment.installmentNumber)} من ${Formatters.formatCount(payment.installmentsTotal)}")
-                        }
-                    }
-                    add("وذلك عن:" to catDesc)
-                    add("طريقة الدفع:" to paymentMethodLabel(displayMethod, true))
+                    add("مبلغ وقدره:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
+                    add("وذلك عن:" to paymentCategoryLabel(payment.categoryEnum, true))
+                    add("طريقة الدفع:" to paymentMethodLabel(payment.methodEnum, true))
                     add("تاريخ الاستحقاق:" to Formatters.formatDate(payment.dueDateMillis))
-                    add("تاريخ السداد:" to (displayPaidDate?.let { Formatters.formatDate(it) } ?: "غير مسدد بعد"))
+                    add("تاريخ السداد:" to (payment.paidDateMillis?.let { Formatters.formatDate(it) } ?: "غير مسدد بعد"))
                     if (settings.receiptShowNotes) {
-                        add("ملاحظات:" to displayNotes.ifBlank { "-" })
+                        add("ملاحظات:" to payment.notes.ifBlank { "-" })
                     }
                 } else {
                     add("Received From:" to payment.tenantNameSnapshot.ifBlank { "-" })
@@ -866,27 +822,13 @@ object ReportExporter {
                             .ifBlank { "N/A" }
                         add("Property / Unit:" to unitDesc)
                     }
-                    if (collection != null) {
-                        add("Collected Amount:" to Formatters.formatAmount(collection.amount, settings.currencySymbol))
-                        add("Installment / Remaining:" to "${Formatters.formatAmount(payment.amount, settings.currencySymbol)} (Rem: ${Formatters.formatAmount(payment.effectiveRemainingAmount, settings.currencySymbol)})")
-                    } else {
-                        add("Amount:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
-                        if (payment.effectivePaidAmount > 0.0 && payment.effectiveRemainingAmount > 0.0) {
-                            add("Paid / Remaining:" to "${Formatters.formatAmount(payment.effectivePaidAmount, settings.currencySymbol)} / ${Formatters.formatAmount(payment.effectiveRemainingAmount, settings.currencySymbol)}")
-                        }
-                    }
-                    val catDesc = buildString {
-                        append(paymentCategoryLabel(payment.categoryEnum, false))
-                        if (payment.installmentNumber > 0 && payment.installmentsTotal > 0) {
-                            append(" • #${Formatters.formatCount(payment.installmentNumber)}/${Formatters.formatCount(payment.installmentsTotal)}")
-                        }
-                    }
-                    add("Category:" to catDesc)
-                    add("Payment Method:" to paymentMethodLabel(displayMethod, false))
+                    add("Amount:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
+                    add("Category:" to paymentCategoryLabel(payment.categoryEnum, false))
+                    add("Payment Method:" to paymentMethodLabel(payment.methodEnum, false))
                     add("Due Date:" to Formatters.formatDate(payment.dueDateMillis))
-                    add("Paid Date:" to (displayPaidDate?.let { Formatters.formatDate(it) } ?: "Unpaid"))
+                    add("Paid Date:" to (payment.paidDateMillis?.let { Formatters.formatDate(it) } ?: "Unpaid"))
                     if (settings.receiptShowNotes) {
-                        add("Notes:" to displayNotes.ifBlank { "-" })
+                        add("Notes:" to payment.notes.ifBlank { "-" })
                     }
                 }
             }
@@ -966,7 +908,7 @@ object ReportExporter {
             }
 
             pdfDocument.finishPage(page)
-            val safeReceipt = Formatters.sanitizeFileName(displayReceiptNumber, fallback = "Receipt")
+            val safeReceipt = Formatters.sanitizeFileName(payment.receiptNumber, fallback = "Receipt")
             val file = createUniqueReportFile(context, "AqarPlus_Receipt", safeReceipt, "pdf")
             FileOutputStream(file).use { pdfDocument.writeTo(it) }
             file
@@ -1075,7 +1017,7 @@ object ReportExporter {
                         (t.leaseEndMillis - now) <= thirtyDays -> if (isRtl) "قريب الانتهاء" else "Expiring Soon"
                         else -> if (isRtl) "ساري / نشط" else "Active"
                     }
-                    val paidForTenant = payments.filter { it.tenantId == t.id && !it.isCancelled }.sumOf { it.effectivePaidAmount }
+                    val paidForTenant = payments.filter { it.tenantId == t.id && it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
 
                     val line1 = "${t.fullName}  ($statusText)"
                     val line2 = if (isRtl) {
@@ -1155,22 +1097,13 @@ object ReportExporter {
 
         val file = createUniqueReportFile(context, "AqarPlus_Financial_Data", ext = "xlsx")
 
-        val activePayments = payments.filter { !it.isCancelled }
-        val paidTotal = activePayments.sumOf { it.effectivePaidAmount }
-        val pendingTotal = activePayments
-            .filter {
-                it.statusEnum == PaymentStatus.SCHEDULED ||
-                    it.statusEnum == PaymentStatus.DUE ||
-                    it.statusEnum == PaymentStatus.PARTIALLY_PAID
-            }
-            .sumOf { it.effectiveRemainingAmount }
-        val overdueTotal = activePayments
-            .filter { it.statusEnum == PaymentStatus.OVERDUE }
-            .sumOf { it.effectiveRemainingAmount }
+        val paidTotal = payments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
+        val pendingTotal = payments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
+        val overdueTotal = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
         val paidExpensesTotal = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
         val expensesTotal = expenses.sumOf { it.amount }
-        val brokerageTotal = activePayments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount }
-        val penaltyTotal = activePayments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount }
+        val brokerageTotal = payments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount }
+        val penaltyTotal = payments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount }
         val netProfit = paidTotal - paidExpensesTotal
 
         val styleHeader = 1
@@ -1211,7 +1144,7 @@ object ReportExporter {
         addSummaryText("العنوان", "Address", settings.companyAddress, 3)
         addSummaryText("السجل التجاري", "CR Number", settings.crNumber, 4)
         addSummaryText("الرقم الضريبي", "VAT Number", settings.vatNumber, 5)
-        addSummaryText("العملة", "Currency", "${settings.currencyCode} (${settings.currencySymbol})", 6)
+        addSummaryText("العملة", "Currency", settings.currencySymbol, 6)
         addSummaryText("تاريخ التقرير", "Report Date", Formatters.formatDate(System.currentTimeMillis()), 7)
         addSummaryInt("عدد العقارات", "Properties Count", properties.size, 8)
         addSummaryInt("إجمالي الوحدات", "Total Units", units.size, 9)
@@ -1485,7 +1418,10 @@ object ReportExporter {
                 }
             }
             prepareStartIntent(context, intent)
-            val chooser = Intent.createChooser(intent, "إرسال عبر البريد الإلكتروني").apply {
+            val chooser = Intent.createChooser(
+                intent,
+                if (Formatters.isRtl()) "إرسال عبر البريد الإلكتروني" else "Send via Email"
+            ).apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -1554,12 +1490,21 @@ object ReportExporter {
     }
 
     private fun resolveShareableFileAndUri(context: Context, rawPath: String): Pair<PreparedMediaItem?, FailedMediaAttachment?> {
+        val isRtl = Formatters.isRtl()
         val trimmed = rawPath.trim()
         if (trimmed.isBlank()) {
-            return null to FailedMediaAttachment(rawPath, "ملف غير معروف", "مسار المرفق فارغ")
+            return null to FailedMediaAttachment(
+                rawPath,
+                if (isRtl) "ملف غير معروف" else "Unknown file",
+                if (isRtl) "مسار المرفق فارغ" else "Attachment path is empty"
+            )
         }
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            return null to FailedMediaAttachment(rawPath, trimmed.substringAfterLast('/'), "الروابط النصية غير صالحة كمرفق وسائط فعلي")
+            return null to FailedMediaAttachment(
+                rawPath,
+                trimmed.substringAfterLast('/'),
+                if (isRtl) "الروابط النصية غير صالحة كمرفق وسائط فعلي" else "URL links are not valid local media attachments"
+            )
         }
 
         val sourceFile = if (trimmed.startsWith("file://", ignoreCase = true)) {
@@ -1567,16 +1512,28 @@ object ReportExporter {
         } else {
             File(trimmed)
         }
-        val displayName = sourceFile.name.ifBlank { "ملف مرفق" }
+        val displayName = sourceFile.name.ifBlank { if (isRtl) "ملف مرفق" else "Attachment" }
 
         if (!sourceFile.exists() || !sourceFile.isFile) {
-            return null to FailedMediaAttachment(rawPath, displayName, "الملف غير موجود على الجهاز (ربما تم حذفه أو نقله)")
+            return null to FailedMediaAttachment(
+                rawPath,
+                displayName,
+                if (isRtl) "الملف غير موجود على الجهاز (ربما تم حذفه أو نقله)" else "File not found on device (may have been deleted or moved)"
+            )
         }
         if (!sourceFile.canRead()) {
-            return null to FailedMediaAttachment(rawPath, displayName, "لا توجد صلاحية لقراءة الملف")
+            return null to FailedMediaAttachment(
+                rawPath,
+                displayName,
+                if (isRtl) "لا توجد صلاحية لقراءة الملف" else "No permission to read file"
+            )
         }
         if (sourceFile.length() <= 0L) {
-            return null to FailedMediaAttachment(rawPath, displayName, "الملف فارغ أو تالف (0 بايت)")
+            return null to FailedMediaAttachment(
+                rawPath,
+                displayName,
+                if (isRtl) "الملف فارغ أو تالف (0 بايت)" else "File is empty or corrupted (0 bytes)"
+            )
         }
 
         val authority = "${context.packageName}.fileprovider"
@@ -1596,7 +1553,11 @@ object ReportExporter {
                 copied.exists() && copied.length() > 0L
             }.getOrDefault(false)
             if (!copySuccess) {
-                return null to FailedMediaAttachment(rawPath, displayName, "تعذر تجهيز الملف للمشاركة عبر FileProvider")
+                return null to FailedMediaAttachment(
+                    rawPath,
+                    displayName,
+                    if (isRtl) "تعذر تجهيز الملف للمشاركة عبر FileProvider" else "Unable to prepare file for sharing"
+                )
             }
             copied
         }
@@ -1606,7 +1567,11 @@ object ReportExporter {
         }.getOrNull()
 
         if (contentUri == null || contentUri.scheme != "content") {
-            return null to FailedMediaAttachment(rawPath, displayName, "تعذر إنشاء رابط محتوى آمن (content://) للملف")
+            return null to FailedMediaAttachment(
+                rawPath,
+                displayName,
+                if (isRtl) "تعذر إنشاء رابط محتوى آمن (content://) للملف" else "Unable to create secure content:// URI for file"
+            )
         }
 
         val isVideo = OfferMediaHelper.isVideoPath(shareableFile.name)
@@ -1623,8 +1588,9 @@ object ReportExporter {
         context: Context,
         message: String,
         mediaPaths: List<String>,
-        subject: String = "عرض عقاري مميز"
+        subject: String = if (Formatters.isRtl()) "عرض عقاري مميز" else "Featured Property Offer"
     ): OfferSharePreparation {
+        val isRtl = Formatters.isRtl()
         val nonBlankPaths = mediaPaths.map { it.trim() }.filter { it.isNotBlank() }
         if (nonBlankPaths.isEmpty()) {
             val textIntent = Intent(Intent.ACTION_SEND).apply {
@@ -1653,7 +1619,11 @@ object ReportExporter {
             return OfferSharePreparation.AttachmentError(
                 failedItems = failed,
                 validItems = prepared,
-                message = "تعذر إرفاق ${failed.size} من الملفات المحددة:\n$details"
+                message = if (isRtl) {
+                    "تعذر إرفاق ${failed.size} من الملفات المحددة:\n$details"
+                } else {
+                    "Failed to attach ${failed.size} selected file(s):\n$details"
+                }
             )
         }
 
@@ -1745,14 +1715,20 @@ object ReportExporter {
             }
             is OfferSharePreparation.TextOnly -> {
                 if (preferChooser) {
-                    val chooser = Intent.createChooser(prep.intent, "مشاركة العرض العقاري").apply {
+                    val isRtl = Formatters.isRtl()
+                    val chooser = Intent.createChooser(
+                        prep.intent,
+                        if (isRtl) "مشاركة العرض العقاري" else "Share Property Offer"
+                    ).apply {
                         if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     try {
                         context.startActivity(chooser)
                         OfferShareResult.Success(attachedCount = 0, targetPackage = null)
                     } catch (_: Exception) {
-                        OfferShareResult.NoTargetApp("لم يتم العثور على تطبيق مراسلة متاح على الجهاز")
+                        OfferShareResult.NoTargetApp(
+                            if (isRtl) "لم يتم العثور على تطبيق مراسلة متاح على الجهاز" else "No messaging app found on device"
+                        )
                     }
                 } else {
                     shareTextToWhatsApp(context, message, targetPhone)
@@ -1760,6 +1736,7 @@ object ReportExporter {
                 }
             }
             is OfferSharePreparation.WithMedia -> {
+                val isRtl = Formatters.isRtl()
                 val uris = prep.items.map { it.uri }
                 val jid = formatWhatsAppJid(targetPhone)
 
@@ -1788,7 +1765,10 @@ object ReportExporter {
 
                 val fallback = Intent(prep.baseIntent).apply { setPackage(null) }
                 grantUriPermissionsForIntent(context, fallback, uris)
-                val chooser = Intent.createChooser(fallback, "مشاركة العرض مع الوسائط (${prep.items.size})").apply {
+                val chooser = Intent.createChooser(
+                    fallback,
+                    if (isRtl) "مشاركة العرض مع الوسائط (${prep.items.size})" else "Share Offer with Media (${prep.items.size})"
+                ).apply {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -1796,7 +1776,9 @@ object ReportExporter {
                     context.startActivity(chooser)
                     OfferShareResult.Success(attachedCount = prep.items.size, targetPackage = null)
                 } catch (_: Exception) {
-                    OfferShareResult.NoTargetApp("لم يتم العثور على تطبيق مراسلة يدعم مشاركة الصور والفيديو")
+                    OfferShareResult.NoTargetApp(
+                        if (isRtl) "لم يتم العثور على تطبيق مراسلة يدعم مشاركة الصور والفيديو" else "No messaging app found supporting photos/videos"
+                    )
                 }
             }
         }
@@ -1850,7 +1832,10 @@ object ReportExporter {
         }
         prepareStartIntent(context, chooser)
         try {
-            val c = Intent.createChooser(chooser, "مشاركة عبر واتساب").apply {
+            val c = Intent.createChooser(
+                chooser,
+                if (Formatters.isRtl()) "مشاركة عبر واتساب" else "Share via WhatsApp"
+            ).apply {
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(c)
@@ -1970,7 +1955,10 @@ object ReportExporter {
             true
         } catch (_: Exception) {
             try {
-                val chooser = Intent.createChooser(baseIntent, "مزامنة مع تقويم Google").apply {
+                val chooser = Intent.createChooser(
+                    baseIntent,
+                    if (Formatters.isRtl()) "مزامنة مع تقويم Google" else "Sync with Google Calendar"
+                ).apply {
                     if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(chooser)
@@ -1985,7 +1973,20 @@ object ReportExporter {
         if (path.isBlank()) return null
         val file = File(path)
         if (!file.exists()) return null
-        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        return runCatching {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 512) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize.coerceAtLeast(1)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+        }.getOrNull()
     }
 
     private fun writeZipEntry(zip: ZipOutputStream, name: String, content: String) {

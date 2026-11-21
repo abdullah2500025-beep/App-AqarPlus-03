@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,8 +56,13 @@ import com.example.data.local.ExpenseCategory
 import com.example.data.local.PaymentStatus
 import com.example.data.local.UnitStatus
 import com.example.ui.MainUiState
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.WhatsAppIcon
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 
 @Composable
@@ -64,11 +70,19 @@ fun ReportsScreen(
     uiState: MainUiState,
     onExportPdf: (viaWhatsApp: Boolean, viaEmail: Boolean) -> Unit,
     onExportContractsPdf: (viaWhatsApp: Boolean, viaEmail: Boolean) -> Unit,
-    onExportExcel: (viaWhatsApp: Boolean) -> Unit
+    onExportExcel: (viaWhatsApp: Boolean) -> Unit,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val metrics = uiState.metrics
     val currency = uiState.settings.currencySymbol
+    val listState = rememberLazyListState()
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState
+    )
 
     val totalBilled = metrics.totalCollected + metrics.totalPending + metrics.totalOverdue
     val collectionRatio = if (totalBilled > 0) (metrics.totalCollected / totalBilled).toFloat().coerceIn(0f, 1f) else 0f
@@ -76,6 +90,7 @@ fun ReportsScreen(
     val averageRent = if (uiState.units.isNotEmpty()) uiState.units.sumOf { it.rentAmount } / uiState.units.size else 0.0
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -89,21 +104,21 @@ fun ReportsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 InfographicKpiTile(
-                    title = "نسبة التحصيل",
+                    title = tr("نسبة التحصيل", "Collection Rate"),
                     value = "${(collectionRatio * 100).toInt()}%",
-                    subtitle = "من إجمالي المطالبات",
-                    accentColor = colors.primary,
+                    subtitle = tr("من إجمالي المطالبات", "of total billed"),
+                    accentColor = colors.primaryAccent,
                     modifier = Modifier.weight(1f)
                 )
                 InfographicKpiTile(
-                    title = "صافي الهامش",
+                    title = tr("صافي الهامش", "Net Margin"),
                     value = "${(netMarginRatio * 100).toInt()}%",
-                    subtitle = "بعد خصم المصاريف",
+                    subtitle = tr("بعد خصم المصاريف", "after expenses"),
                     accentColor = colors.successText,
                     modifier = Modifier.weight(1f)
                 )
                 InfographicKpiTile(
-                    title = "متوسط الإيجار",
+                    title = tr("متوسط الإيجار", "Avg. Rent"),
                     value = Formatters.formatNumber(averageRent),
                     subtitle = currency,
                     accentColor = colors.tertiary,
@@ -122,9 +137,9 @@ fun ReportsScreen(
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.PieChart, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.PieChart, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("انفوجرافيك الإشغال والشواغر", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                        Text(tr("انفوجرافيك الإشغال والشواغر", "Occupancy & Vacancy Infographic"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                     }
 
                     Row(
@@ -138,7 +153,7 @@ fun ReportsScreen(
                         ) {
                             val occupiedSweep = metrics.occupancyRate * 360f
                             val vacantSweep = 360f - occupiedSweep
-                            val occupiedColor = colors.primary
+                            val occupiedColor = colors.primaryAccent
                             val vacantColor = colors.tertiary.copy(alpha = 0.7f)
                             val trackColor = colors.progressTrack
 
@@ -180,7 +195,7 @@ fun ReportsScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = colors.textPrimary
                                 )
-                                Text("إشغال", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                Text(tr("إشغال", "Occupied"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                             }
                         }
 
@@ -189,38 +204,38 @@ fun ReportsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             LegendMetricRow(
-                                dotColor = colors.primary,
-                                label = "وحدات مؤجرة",
-                                value = "${metrics.occupiedUnits} من ${metrics.leasableUnits}"
+                                dotColor = colors.primaryAccent,
+                                label = tr("وحدات مؤجرة", "Occupied Units"),
+                                value = if (lang == "en") "${metrics.occupiedUnits} of ${metrics.leasableUnits}" else "${metrics.occupiedUnits} من ${metrics.leasableUnits}"
                             )
                             LegendMetricRow(
                                 dotColor = colors.tertiary,
-                                label = "شاغرة متاحة",
-                                value = "${metrics.vacantUnits} وحدة"
+                                label = tr("شاغرة متاحة", "Vacant Available"),
+                                value = if (lang == "en") "${metrics.vacantUnits} units" else "${metrics.vacantUnits} وحدة"
                             )
                             if (metrics.maintenanceUnits > 0) {
                                 LegendMetricRow(
                                     dotColor = colors.error,
-                                    label = "قيد الصيانة",
-                                    value = "${metrics.maintenanceUnits} وحدة"
+                                    label = tr("قيد الصيانة", "Under Maintenance"),
+                                    value = if (lang == "en") "${metrics.maintenanceUnits} units" else "${metrics.maintenanceUnits} وحدة"
                                 )
                             }
                             if (metrics.notEligibleUnits > 0) {
                                 LegendMetricRow(
                                     dotColor = colors.textMuted,
-                                    label = "غير مؤهلة للتأجير",
-                                    value = "${metrics.notEligibleUnits} وحدة"
+                                    label = tr("غير مؤهلة للتأجير", "Not Eligible"),
+                                    value = if (lang == "en") "${metrics.notEligibleUnits} units" else "${metrics.notEligibleUnits} وحدة"
                                 )
                             }
                             LegendMetricRow(
                                 dotColor = colors.successText,
-                                label = "عقود نشطة",
-                                value = "${metrics.activeTenantsCount} عقد"
+                                label = tr("عقود نشطة", "Active Leases"),
+                                value = if (lang == "en") "${metrics.activeTenantsCount} leases" else "${metrics.activeTenantsCount} عقد"
                             )
                             LegendMetricRow(
                                 dotColor = colors.error,
-                                label = "قريبة الانتهاء",
-                                value = "${metrics.expiringSoonContractsCount} عقد"
+                                label = tr("قريبة الانتهاء", "Expiring Soon"),
+                                value = if (lang == "en") "${metrics.expiringSoonContractsCount} leases" else "${metrics.expiringSoonContractsCount} عقد"
                             )
                         }
                     }
@@ -238,17 +253,17 @@ fun ReportsScreen(
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.TrendingUp, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.TrendingUp, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("الرسم البياني للأداء المالي", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                        Text(tr("الرسم البياني للأداء المالي", "Financial Performance Chart"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                     }
 
                     val bars = listOf(
-                        BarEntry("المحصل", metrics.totalCollected, colors.successText),
-                        BarEntry("المعلق", metrics.totalPending, colors.tertiary),
-                        BarEntry("المتأخر", metrics.totalOverdue, colors.error),
-                        BarEntry("المصاريف", metrics.totalExpenses, Color(0xFF7C3AED)),
-                        BarEntry("الصافي", metrics.netProfit.coerceAtLeast(0.0), colors.primary)
+                        BarEntry(tr("المحصل", "Collected"), metrics.totalCollected, colors.successText),
+                        BarEntry(tr("المعلق", "Pending"), metrics.totalPending, colors.tertiary),
+                        BarEntry(tr("المتأخر", "Overdue"), metrics.totalOverdue, colors.error),
+                        BarEntry(tr("المصاريف", "Expenses"), metrics.totalExpenses, colors.secondaryAccent),
+                        BarEntry(tr("الصافي", "Net"), metrics.netProfit.coerceAtLeast(0.0), colors.primaryAccent)
                     )
                     val maxVal = bars.maxOfOrNull { it.value }?.coerceAtLeast(1.0) ?: 1.0
 
@@ -315,7 +330,7 @@ fun ReportsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("توزيع الصيانات والمصاريف حسب الفئة", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                        Text(tr("توزيع الصيانات والمصاريف حسب الفئة", "Expenses Breakdown by Category"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
                         val totalExp = uiState.expenses.sumOf { it.amount }.coerceAtLeast(1.0)
                         ExpenseCategory.entries.forEach { cat ->
                             val catSum = uiState.expenses.filter { it.categoryEnum == cat }.sumOf { it.amount }
@@ -326,7 +341,7 @@ fun ReportsScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(cat.arabicLabel, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                        Text(cat.localizedLabel(lang), style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                                         Text(
                                             "${Formatters.formatAmount(catSum, currency)} (${(pct * 100).toInt()}%)",
                                             style = MaterialTheme.typography.labelMedium,
@@ -358,15 +373,15 @@ fun ReportsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("الملخص المالي العام", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    Text(tr("الملخص المالي العام", "General Financial Summary"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
 
-                    ReportRow("إجمالي الإيرادات المحصلة", Formatters.formatAmount(metrics.totalCollected, currency), colors.successText)
-                    ReportRow("إجمالي الصيانات والمصاريف", Formatters.formatAmount(metrics.totalExpenses, currency), colors.error)
+                    ReportRow(tr("إجمالي الإيرادات المحصلة", "Total Collected Revenue"), Formatters.formatAmount(metrics.totalCollected, currency), colors.successText)
+                    ReportRow(tr("إجمالي الصيانات والمصاريف", "Total Maintenance & Expenses"), Formatters.formatAmount(metrics.totalExpenses, currency), colors.error)
                     HorizontalDivider(color = colors.border)
-                    ReportRow("صافي الدخل الفعلي", Formatters.formatAmount(metrics.netProfit, currency), colors.primary, bold = true)
-                    ReportRow("المتوقع تحصيله (معلق + متأخر)", Formatters.formatAmount(metrics.expectedTotalCollections, currency), colors.tertiary)
-                    ReportRow("عمولات السعي المسجلة", Formatters.formatAmount(metrics.totalBrokerageFees, currency), colors.textPrimary)
-                    ReportRow("رسوم الإلغاء المبكر", Formatters.formatAmount(metrics.totalCancellationFees, currency), colors.textPrimary)
+                    ReportRow(tr("صافي الدخل الفعلي", "Actual Net Income"), Formatters.formatAmount(metrics.netProfit, currency), colors.primaryAccent, bold = true)
+                    ReportRow(tr("المتوقع تحصيله (معلق + متأخر)", "Expected Collections (Pending + Overdue)"), Formatters.formatAmount(metrics.expectedTotalCollections, currency), colors.tertiary)
+                    ReportRow(tr("عمولات السعي المسجلة", "Recorded Brokerage Fees"), Formatters.formatAmount(metrics.totalBrokerageFees, currency), colors.textPrimary)
+                    ReportRow(tr("رسوم الإلغاء المبكر", "Early Cancellation Fees"), Formatters.formatAmount(metrics.totalCancellationFees, currency), colors.textPrimary)
                 }
             }
         }
@@ -385,9 +400,9 @@ fun ReportsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("تصدير ومشاركة التقارير الرسمية", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                        Text(tr("تصدير ومشاركة التقارير الرسمية", "Export & Share Official Reports"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
                         if (uiState.isExporting) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = colors.primary, strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = colors.primaryAccent, strokeWidth = 2.dp)
                         }
                     }
 
@@ -401,17 +416,17 @@ fun ReportsScreen(
                         ) {
                             Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("تقرير مالي PDF", color = colors.onPrimary, maxLines = 1)
+                            Text(tr("تقرير مالي PDF", "Financial PDF"), color = colors.onPrimary, maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { onExportContractsPdf(false, false) },
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.primary),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
                             modifier = Modifier.weight(1f).testTag("reports_export_contracts_pdf")
                         ) {
-                            Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ملخص العقود PDF", color = colors.primary, maxLines = 1)
+                            Text(tr("ملخص العقود PDF", "Contracts PDF"), color = colors.primaryAccent, maxLines = 1)
                         }
                     }
 
@@ -423,9 +438,9 @@ fun ReportsScreen(
                             border = BorderStroke(1.dp, colors.border),
                             modifier = Modifier.weight(1f)
                         ) {
-                            WhatsAppIcon(contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("واتساب المالي", color = colors.textPrimary, maxLines = 1)
+                            Text(tr("واتساب المالي", "WhatsApp Financial"), color = colors.textPrimary, maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { onExportPdf(false, true) },
@@ -433,9 +448,9 @@ fun ReportsScreen(
                             border = BorderStroke(1.dp, colors.border),
                             modifier = Modifier.weight(1f).testTag("reports_email_pdf")
                         ) {
-                            Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("إيميل المالي", color = colors.textPrimary, maxLines = 1)
+                            Text(tr("إيميل المالي", "Email Financial"), color = colors.textPrimary, maxLines = 1)
                         }
                     }
 
@@ -448,7 +463,7 @@ fun ReportsScreen(
                         ) {
                             WhatsAppIcon(contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("واتساب العقود", color = colors.textPrimary, maxLines = 1)
+                            Text(tr("واتساب العقود", "WhatsApp Contracts"), color = colors.textPrimary, maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { onExportContractsPdf(false, true) },
@@ -458,7 +473,7 @@ fun ReportsScreen(
                         ) {
                             Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("إيميل العقود", color = colors.textPrimary, maxLines = 1)
+                            Text(tr("إيميل العقود", "Email Contracts"), color = colors.textPrimary, maxLines = 1)
                         }
                     }
 
@@ -469,9 +484,9 @@ fun ReportsScreen(
                             border = BorderStroke(1.dp, colors.border),
                             modifier = Modifier.weight(1f).testTag("reports_export_excel")
                         ) {
-                            Icon(Icons.Rounded.TableChart, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.TableChart, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("ملف Excel", color = colors.textPrimary)
+                            Text(tr("ملف Excel", "Excel File"), color = colors.textPrimary)
                         }
                         OutlinedButton(
                             onClick = { onExportExcel(true) },
@@ -479,9 +494,9 @@ fun ReportsScreen(
                             border = BorderStroke(1.dp, colors.border),
                             modifier = Modifier.weight(1f)
                         ) {
-                            WhatsAppIcon(contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("واتساب Excel", color = colors.textPrimary)
+                            Text(tr("واتساب Excel", "WhatsApp Excel"), color = colors.textPrimary)
                         }
                     }
                 }
@@ -491,14 +506,18 @@ fun ReportsScreen(
         // 7. Property-by-Property Breakdown
         if (uiState.properties.isNotEmpty()) {
             item {
-                Text("أداء العقارات (${uiState.properties.size})", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                Text(
+                    if (lang == "en") "Property Performance (${uiState.properties.size})" else "أداء العقارات (${uiState.properties.size})",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
             }
             items(uiState.properties, key = { it.id }) { prop ->
                 val propUnits = uiState.units.filter { it.propertyId == prop.id }
                 val occupied = propUnits.count { it.statusEnum == UnitStatus.OCCUPIED }
                 val leasable = propUnits.count { it.statusEnum.isLeasable }
                 val occupancy = if (leasable > 0) (occupied.toFloat() / leasable).coerceIn(0f, 1f) else 0f
-                val propCollected = uiState.payments.filter { it.propertyId == prop.id && !it.isCancelled }.sumOf { it.effectivePaidAmount }
+                val propCollected = uiState.payments.filter { it.propertyId == prop.id && it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
                 val propExpenses = uiState.expenses.filter { it.propertyId == prop.id }.sumOf { it.amount }
 
                 Surface(
@@ -509,18 +528,22 @@ fun ReportsScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Apartment, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Apartment, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(prop.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                                 Text(prop.location, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                             }
-                            Text("${(occupancy * 100).toInt()}% إشغال", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                            Text(
+                                if (lang == "en") "${(occupancy * 100).toInt()}% Occupied" else "${(occupancy * 100).toInt()}% إشغال",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primaryAccent
+                            )
                         }
                         LinearProgressIndicator(
                             progress = { occupancy },
                             modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
-                            color = colors.primary,
+                            color = colors.primaryAccent,
                             trackColor = colors.progressTrack,
                             strokeCap = StrokeCap.Round
                         )
@@ -528,8 +551,16 @@ fun ReportsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("محصل: ${Formatters.formatAmount(propCollected, currency)}", style = MaterialTheme.typography.labelMedium, color = colors.successText)
-                            Text("مصاريف: ${Formatters.formatAmount(propExpenses, currency)}", style = MaterialTheme.typography.labelMedium, color = colors.error)
+                            Text(
+                                if (lang == "en") "Collected: ${Formatters.formatAmount(propCollected, currency)}" else "محصل: ${Formatters.formatAmount(propCollected, currency)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.successText
+                            )
+                            Text(
+                                if (lang == "en") "Expenses: ${Formatters.formatAmount(propExpenses, currency)}" else "مصاريف: ${Formatters.formatAmount(propExpenses, currency)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.error
+                            )
                         }
                     }
                 }

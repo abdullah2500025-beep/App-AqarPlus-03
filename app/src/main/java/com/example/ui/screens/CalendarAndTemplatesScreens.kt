@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,10 +52,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,7 +79,6 @@ import com.example.data.local.PaymentStatus
 import com.example.data.local.TaskCategory
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TemplateCategory
-import com.example.domain.payments.PaymentScheduleEngine
 import com.example.data.local.TenantEntity
 import com.example.ui.MainUiState
 import androidx.compose.ui.focus.FocusRequester
@@ -88,9 +88,16 @@ import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
+import com.example.ui.components.emeraldSwitchColors
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 
@@ -108,19 +115,16 @@ private fun dayKeyOf(millis: Long): Triple<Int, Int, Int> {
     return Triple(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
 }
 
-private val arabicMonths = listOf(
-    "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
-    "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
-)
-
 @Composable
 fun CalendarTasksScreen(
     uiState: MainUiState,
     onSaveTask: (TaskEventEntity) -> Unit,
     onToggleTask: (TaskEventEntity) -> Unit,
-    onDeleteTask: (TaskEventEntity) -> Unit
+    onDeleteTask: (TaskEventEntity) -> Unit,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val currency = uiState.settings.currencySymbol
     var showTaskSheet by remember { mutableStateOf(false) }
@@ -132,27 +136,33 @@ fun CalendarTasksScreen(
     var displayedYear by remember { mutableIntStateOf(todayCal.get(Calendar.YEAR)) }
     var displayedMonth by remember { mutableIntStateOf(todayCal.get(Calendar.MONTH)) }
     var selectedDay by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+    val listState = rememberLazyListState()
 
-    val autoEvents = remember(uiState.payments, uiState.tenants) {
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState
+    ) {
+        val currentCal = Calendar.getInstance()
+        displayedYear = currentCal.get(Calendar.YEAR)
+        displayedMonth = currentCal.get(Calendar.MONTH)
+        selectedDay = null
+        showTaskSheet = false
+    }
+
+    val autoEvents = remember(uiState.payments, uiState.tenants, colors, lang) {
         val list = mutableListOf<AutoCalendarEvent>()
         val now = System.currentTimeMillis()
         val ninetyDays = 90L * 86_400_000L
 
-        uiState.payments.filter { !it.isCancelled && !it.isPaidInFull && it.effectiveRemainingAmount > 0.0 }.forEach { pay ->
-            val isOverdue = PaymentScheduleEngine.isPaymentOverdue(pay, now)
+        uiState.payments.filter { it.statusEnum != PaymentStatus.PAID }.forEach { pay ->
             list.add(
                 AutoCalendarEvent(
                     id = "pay_${pay.id}",
-                    title = "تحصيل: ${pay.tenantNameSnapshot}",
-                    subtitle = "${Formatters.formatAmount(pay.effectiveRemainingAmount, currency)} • ${pay.categoryEnum.arabicLabel}",
+                    title = lLang(lang, "تحصيل: ${pay.tenantNameSnapshot}", "Collection: ${pay.tenantNameSnapshot}"),
+                    subtitle = "${Formatters.formatAmount(pay.amount, currency)} • ${pay.categoryEnum.localizedLabel(lang)}",
                     dateMillis = pay.dueDateMillis,
-                    badge = pay.statusEnum.arabicLabel,
-                    badgeColor = when {
-                        isOverdue -> Color(0xFFDC2626)
-                        pay.statusEnum == PaymentStatus.PARTIALLY_PAID -> Color(0xFF0E7490)
-                        pay.statusEnum == PaymentStatus.DUE -> Color(0xFFD97706)
-                        else -> Color(0xFF475569)
-                    }
+                    badge = pay.statusEnum.localizedLabel(lang),
+                    badgeColor = if (pay.statusEnum == PaymentStatus.OVERDUE) colors.error else colors.tertiary
                 )
             )
         }
@@ -161,11 +171,11 @@ fun CalendarTasksScreen(
             list.add(
                 AutoCalendarEvent(
                     id = "lease_${t.id}",
-                    title = "انتهاء عقد: ${t.fullName}",
-                    subtitle = "الجوال: ${t.primaryPhone}",
+                    title = lLang(lang, "انتهاء عقد: ${t.fullName}", "Lease Expiry: ${t.fullName}"),
+                    subtitle = lLang(lang, "الجوال: ${t.primaryPhone}", "Phone: ${t.primaryPhone}"),
                     dateMillis = t.leaseEndMillis,
-                    badge = "تجديد عقد",
-                    badgeColor = Color(0xFF146342)
+                    badge = lLang(lang, "تجديد عقد", "Lease Renewal"),
+                    badgeColor = colors.primaryAccent
                 )
             )
         }
@@ -174,7 +184,7 @@ fun CalendarTasksScreen(
 
     val taskDayKeys = remember(uiState.tasks) { uiState.tasks.map { dayKeyOf(it.dueDateMillis) }.toSet() }
     val paymentDayKeys = remember(uiState.payments) {
-        uiState.payments.filter { !it.isCancelled && !it.isPaidInFull && it.effectiveRemainingAmount > 0.0 }.map { dayKeyOf(it.dueDateMillis) }.toSet()
+        uiState.payments.filter { it.statusEnum != PaymentStatus.PAID }.map { dayKeyOf(it.dueDateMillis) }.toSet()
     }
     val leaseDayKeys = remember(uiState.tenants) {
         uiState.tenants.filter { it.isActive }.map { dayKeyOf(it.leaseEndMillis) }.toSet()
@@ -190,6 +200,7 @@ fun CalendarTasksScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -199,8 +210,8 @@ fun CalendarTasksScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = colors.primary.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+                color = colors.primaryAccent.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -209,9 +220,12 @@ fun CalendarTasksScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("التقويم والمهام العقارية", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        Text(tr("التقويم والمهام العقارية", "Calendar & Property Tasks"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                         Text(
-                            "${uiState.tasks.count { !it.isCompleted }} مهام نشطة • ${autoEvents.size} استحقاق مجدول",
+                            tr(
+                                "${uiState.tasks.count { !it.isCompleted }} مهام نشطة • ${autoEvents.size} استحقاق مجدول",
+                                "${uiState.tasks.count { !it.isCompleted }} active tasks • ${autoEvents.size} scheduled events"
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
@@ -224,7 +238,7 @@ fun CalendarTasksScreen(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("مهمة جديدة", color = colors.onPrimary)
+                        Text(tr("مهمة جديدة", "New Task"), color = colors.onPrimary)
                     }
                 }
             }
@@ -270,10 +284,11 @@ fun CalendarTasksScreen(
         if (selectedDay != null) {
             item {
                 val (y, m, d) = selectedDay!!
+                val months = Formatters.monthNames(lang == "en")
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = colors.primary.copy(alpha = 0.1f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                    color = colors.primaryAccent.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -282,14 +297,17 @@ fun CalendarTasksScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "عرض مهام واستحقاقات يوم $d ${arabicMonths[m]} $y",
+                            text = tr(
+                                "عرض مهام واستحقاقات يوم $d ${months[m]} $y",
+                                "Tasks & dues for ${months[m]} $d, $y"
+                            ),
                             style = MaterialTheme.typography.labelLarge,
-                            color = colors.primary
+                            color = colors.primaryAccent
                         )
                         TextButton(onClick = { selectedDay = null }) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("عرض الكل", color = colors.primary)
+                            Text(tr("عرض الكل", "Show All"), color = colors.primaryAccent)
                         }
                     }
                 }
@@ -297,16 +315,23 @@ fun CalendarTasksScreen(
         }
 
         item {
-            Text("قائمة المهام والتذكيرات (${displayedTasks.size})", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+            Text(
+                tr("قائمة المهام والتذكيرات (${displayedTasks.size})", "Tasks & Reminders (${displayedTasks.size})"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.textPrimary
+            )
         }
 
         if (displayedTasks.isEmpty()) {
             item {
                 EmptyStateCard(
                     icon = Icons.Rounded.EventNote,
-                    title = if (selectedDay == null) "لا توجد مهام مسجلة" else "لا توجد مهام في هذا اليوم",
-                    subtitle = "أضف مهام المعاينات أو الصيانة أو متابعات التحصيل لترتيب جدول أعمالك.",
-                    actionLabel = "إضافة مهمة",
+                    title = if (selectedDay == null) tr("لا توجد مهام مسجلة", "No tasks recorded") else tr("لا توجد مهام في هذا اليوم", "No tasks on this day"),
+                    subtitle = tr(
+                        "أضف مهام المعاينات أو الصيانة أو متابعات التحصيل لترتيب جدول أعمالك.",
+                        "Add viewing, maintenance, or collection follow-up tasks to organize your schedule."
+                    ),
+                    actionLabel = tr("إضافة مهمة", "Add Task"),
                     onActionClick = { showTaskSheet = true }
                 )
             }
@@ -325,7 +350,7 @@ fun CalendarTasksScreen(
                         Checkbox(
                             checked = task.isCompleted,
                             onCheckedChange = { onToggleTask(task) },
-                            colors = CheckboxDefaults.colors(checkedColor = colors.primary)
+                            colors = CheckboxDefaults.colors(checkedColor = colors.primary, checkmarkColor = colors.onPrimary)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -335,7 +360,7 @@ fun CalendarTasksScreen(
                                 color = if (task.isCompleted) colors.textMuted else colors.textPrimary
                             )
                             Text(
-                                text = "${task.categoryEnum.arabicLabel} • ${Formatters.formatDate(task.dueDateMillis)}",
+                                text = "${task.categoryEnum.localizedLabel(lang)} • ${Formatters.formatDate(task.dueDateMillis)}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
                             )
@@ -349,7 +374,7 @@ fun CalendarTasksScreen(
                                     context = context,
                                     title = task.title,
                                     description = buildString {
-                                        append(task.categoryEnum.arabicLabel)
+                                        append(task.categoryEnum.localizedLabel(lang))
                                         if (task.notes.isNotBlank()) {
                                             append("\n")
                                             append(task.notes)
@@ -358,19 +383,23 @@ fun CalendarTasksScreen(
                                     startMillis = task.dueDateMillis
                                 )
                                 if (!launched) {
-                                    Toast.makeText(context, "لا يوجد تطبيق تقويم متاح على الجهاز", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        lLang(lang, "لا يوجد تطبيق تقويم متاح على الجهاز", "No calendar app available on device"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             modifier = Modifier.testTag("sync_task_google_calendar_${task.id}")
                         ) {
                             Icon(
                                 Icons.Rounded.EventAvailable,
-                                contentDescription = "مزامنة مع تقويم Google",
-                                tint = colors.primary
+                                contentDescription = tr("مزامنة مع تقويم Google", "Sync with Google Calendar"),
+                                tint = colors.primaryAccent
                             )
                         }
                         IconButton(onClick = { onDeleteTask(task) }) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = colors.error)
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error)
                         }
                     }
                 }
@@ -378,7 +407,11 @@ fun CalendarTasksScreen(
         }
 
         item {
-            Text("أجندة الاستحقاقات والعقود (${displayedAutoEvents.size})", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+            Text(
+                tr("أجندة الاستحقاقات والعقود (${displayedAutoEvents.size})", "Dues & Leases Agenda (${displayedAutoEvents.size})"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.textPrimary
+            )
         }
 
         if (displayedAutoEvents.isEmpty()) {
@@ -393,8 +426,11 @@ fun CalendarTasksScreen(
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            if (selectedDay == null) "لا توجد استحقاقات مالية معلقة أو عقود قريبة الانتهاء"
-                            else "لا توجد استحقاقات أو عقود منتهية في هذا اليوم",
+                            if (selectedDay == null) {
+                                tr("لا توجد استحقاقات مالية معلقة أو عقود قريبة الانتهاء", "No pending dues or expiring leases")
+                            } else {
+                                tr("لا توجد استحقاقات أو عقود منتهية في هذا اليوم", "No dues or expiring leases on this day")
+                            },
                             color = colors.successText
                         )
                     }
@@ -431,15 +467,19 @@ fun CalendarTasksScreen(
                                         startMillis = ev.dateMillis
                                     )
                                     if (!launched) {
-                                        Toast.makeText(context, "لا يوجد تطبيق تقويم متاح على الجهاز", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            lLang(lang, "لا يوجد تطبيق تقويم متاح على الجهاز", "No calendar app available on device"),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 },
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(
                                     Icons.Rounded.EventAvailable,
-                                    contentDescription = "إضافة إلى تقويم Google",
-                                    tint = colors.primary,
+                                    contentDescription = tr("إضافة إلى تقويم Google", "Add to Google Calendar"),
+                                    tint = colors.primaryAccent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -487,6 +527,8 @@ private fun MonthlyCalendarGrid(
     onSelectDay: (Triple<Int, Int, Int>) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
+    val months = Formatters.monthNames(lang == "en")
     val cal = remember(year, month) {
         Calendar.getInstance().apply {
             set(Calendar.YEAR, year)
@@ -495,11 +537,15 @@ private fun MonthlyCalendarGrid(
         }
     }
     val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-    // Align with Saturday-first Arabic week: Calendar.SATURDAY = 7 -> offset 0, SUNDAY=1 -> 1 ... FRIDAY=6 -> 6
+    // Align with Saturday-first week: Calendar.SATURDAY = 7 -> offset 0, SUNDAY=1 -> 1 ... FRIDAY=6 -> 6
     val firstDayOfWeekOffset = (cal.get(Calendar.DAY_OF_WEEK) % 7)
     val totalCells = ((firstDayOfWeekOffset + daysInMonth + 6) / 7) * 7
     val weeks = (0 until totalCells).chunked(7)
-    val weekHeaders = listOf("سبت", "أحد", "إثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة")
+    val weekHeaders = if (lang == "en") {
+        listOf("Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri")
+    } else {
+        listOf("سبت", "أحد", "إثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة")
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -517,21 +563,21 @@ private fun MonthlyCalendarGrid(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onPrevMonth, modifier = Modifier.size(36.dp).testTag("calendar_prev_month")) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "الشهر السابق", tint = colors.primary)
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = tr("الشهر السابق", "Previous Month"), tint = colors.primaryAccent)
                     }
                     Text(
-                        text = "${arabicMonths[month]} $year",
+                        text = "${months[month]} $year",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary,
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
                     IconButton(onClick = onNextMonth, modifier = Modifier.size(36.dp).testTag("calendar_next_month")) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "الشهر التالي", tint = colors.primary)
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = tr("الشهر التالي", "Next Month"), tint = colors.primaryAccent)
                     }
                 }
                 TextButton(onClick = onTodayClick) {
-                    Text("اليوم", color = colors.primary, fontWeight = FontWeight.Bold)
+                    Text(tr("اليوم", "Today"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -566,10 +612,10 @@ private fun MonthlyCalendarGrid(
                                 shape = RoundedCornerShape(10.dp),
                                 color = when {
                                     isSelected -> colors.primary
-                                    isToday -> colors.primary.copy(alpha = 0.12f)
+                                    isToday -> colors.primaryAccent.copy(alpha = 0.12f)
                                     else -> Color.Transparent
                                 },
-                                border = if (isToday && !isSelected) BorderStroke(1.dp, colors.primary) else null,
+                                border = if (isToday && !isSelected) BorderStroke(1.dp, colors.primaryAccent) else null,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp)
@@ -596,7 +642,7 @@ private fun MonthlyCalendarGrid(
                                                     modifier = Modifier
                                                         .size(5.dp)
                                                         .clip(CircleShape)
-                                                        .background(if (isSelected) colors.onPrimary else colors.primary)
+                                                        .background(if (isSelected) colors.onPrimary else colors.primaryAccent)
                                                 )
                                             }
                                             if (hasPayment) {
@@ -632,9 +678,9 @@ private fun MonthlyCalendarGrid(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CalendarLegendDot("مهام", colors.primary)
-                CalendarLegendDot("دفعات مستحقة", colors.error)
-                CalendarLegendDot("انتهاء عقود", colors.tertiary)
+                CalendarLegendDot(tr("مهام", "Tasks"), colors.primaryAccent)
+                CalendarLegendDot(tr("دفعات مستحقة", "Due Payments"), colors.error)
+                CalendarLegendDot(tr("انتهاء عقود", "Lease Expiries"), colors.tertiary)
             }
         }
     }
@@ -657,6 +703,7 @@ fun TaskFormSheet(
     onSave: (TaskEventEntity) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(TaskCategory.GENERAL) }
@@ -672,13 +719,13 @@ fun TaskFormSheet(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-            Text("إضافة مهمة / موعد جديد", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+            Text(tr("إضافة مهمة / موعد جديد", "Add Task / Appointment"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
 
             EmeraldTextField(
                 value = title,
                 onValueChange = { title = it },
-                label = "عنوان المهمة أو الموعد",
-                placeholder = "مثال: معاينة شقة 201 أو متابعة سداد",
+                label = tr("عنوان المهمة أو الموعد", "Task or Event Title"),
+                placeholder = tr("مثال: معاينة شقة 201 أو متابعة سداد", "e.g., Inspect Apt 201 or payment follow-up"),
                 required = true,
                 imeAction = ImeAction.Next,
                 focusRequester = titleFocus,
@@ -687,16 +734,16 @@ fun TaskFormSheet(
             )
 
             EmeraldDropdownSelector(
-                label = "التصنيف",
-                selectedText = category.arabicLabel,
+                label = tr("التصنيف", "Category"),
+                selectedText = category.localizedLabel(lang),
                 options = TaskCategory.entries,
-                optionLabel = { it.arabicLabel },
+                optionLabel = { it.localizedLabel(lang) },
                 onSelect = { category = it },
                 leadingIcon = Icons.Rounded.EventNote
             )
 
             DatePickerField(
-                label = "تاريخ الموعد",
+                label = tr("تاريخ الموعد", "Due Date"),
                 dateMillis = dueDateMillis,
                 onClick = { showDatePicker = true }
             )
@@ -704,8 +751,8 @@ fun TaskFormSheet(
             EmeraldTextField(
                 value = notes,
                 onValueChange = { notes = it },
-                label = "ملاحظات",
-                placeholder = "تفاصيل إضافية...",
+                label = tr("ملاحظات", "Notes"),
+                placeholder = tr("تفاصيل إضافية...", "Additional details..."),
                 imeAction = ImeAction.Done,
                 focusRequester = notesFocus,
                 singleLine = false,
@@ -731,12 +778,15 @@ fun TaskFormSheet(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            "تذكير محلي تلقائي على الجهاز",
+                            tr("تذكير محلي تلقائي على الجهاز", "Automatic Local Device Reminder"),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.successText
                         )
                         Text(
-                            "سيتم جدولة إشعار محلي للمهمة بتاريخ ${Formatters.formatDate(dueDateMillis)} ويعمل حتى عند إغلاق التطبيق",
+                            tr(
+                                "سيتم جدولة إشعار محلي للمهمة بتاريخ ${Formatters.formatDate(dueDateMillis)} ويعمل حتى عند إغلاق التطبيق",
+                                "A local notification is scheduled for ${Formatters.formatDate(dueDateMillis)} even when the app is closed"
+                            ),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textMuted
                         )
@@ -746,10 +796,10 @@ fun TaskFormSheet(
 
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = if (syncWithGoogleCalendar) colors.primary.copy(alpha = 0.08f) else colors.canvasBg,
+                color = if (syncWithGoogleCalendar) colors.primaryAccent.copy(alpha = 0.08f) else colors.canvasBg,
                 border = BorderStroke(
                     1.dp,
-                    if (syncWithGoogleCalendar) colors.primary.copy(alpha = 0.35f) else colors.border
+                    if (syncWithGoogleCalendar) colors.primaryAccent.copy(alpha = 0.35f) else colors.border
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -765,18 +815,21 @@ fun TaskFormSheet(
                         Icon(
                             Icons.Rounded.EventAvailable,
                             contentDescription = null,
-                            tint = colors.primary,
+                            tint = colors.primaryAccent,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                "مزامنة مع تقويم Google",
+                                tr("مزامنة مع تقويم Google", "Sync with Google Calendar"),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary
                             )
                             Text(
-                                "فتح تقويم Google تلقائياً لتفعيل إشعار وتذكير إضافي",
+                                tr(
+                                    "فتح تقويم Google تلقائياً لتفعيل إشعار وتذكير إضافي",
+                                    "Open Google Calendar automatically to add an extra reminder"
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textMuted
                             )
@@ -785,10 +838,7 @@ fun TaskFormSheet(
                     Switch(
                         checked = syncWithGoogleCalendar,
                         onCheckedChange = { syncWithGoogleCalendar = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary
-                        ),
+                        colors = emeraldSwitchColors(),
                         modifier = Modifier.testTag("task_sync_google_calendar_switch")
                     )
                 }
@@ -811,7 +861,7 @@ fun TaskFormSheet(
                                 context = context,
                                 title = trimmedTitle,
                                 description = buildString {
-                                    append(category.arabicLabel)
+                                    append(category.localizedLabel(lang))
                                     if (trimmedNotes.isNotBlank()) {
                                         append("\n")
                                         append(trimmedNotes)
@@ -820,7 +870,11 @@ fun TaskFormSheet(
                                 startMillis = dueDateMillis
                             )
                             if (!launched) {
-                                Toast.makeText(context, "تعذر فتح تطبيق تقويم Google", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    lLang(lang, "تعذر فتح تطبيق تقويم Google", "Unable to open Google Calendar"),
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
                     }
@@ -833,7 +887,8 @@ fun TaskFormSheet(
                     .testTag("save_task_button")
             ) {
                 Text(
-                    if (syncWithGoogleCalendar) "حفظ ومزامنة مع تقويم Google" else "حفظ في التقويم والمهام",
+                    if (syncWithGoogleCalendar) tr("حفظ ومزامنة مع تقويم Google", "Save & Sync with Google Calendar")
+                    else tr("حفظ في التقويم والمهام", "Save to Calendar & Tasks"),
                     color = colors.onPrimary
                 )
             }
@@ -841,7 +896,7 @@ fun TaskFormSheet(
 
     if (showDatePicker) {
         EmeraldDatePickerDialog(
-            title = "تاريخ الموعد / المهمة",
+            title = tr("تاريخ الموعد / المهمة", "Task / Appointment Date"),
             initialDateMillis = dueDateMillis,
             hourOfDay = 9,
             onDismiss = { showDatePicker = false },
@@ -857,9 +912,11 @@ fun TaskFormSheet(
 fun CommunicationTemplatesScreen(
     uiState: MainUiState,
     onSaveTemplate: (CommunicationTemplateEntity) -> Unit,
-    onDeleteTemplate: (CommunicationTemplateEntity) -> Unit
+    onDeleteTemplate: (CommunicationTemplateEntity) -> Unit,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val currency = uiState.settings.currencySymbol
@@ -867,19 +924,36 @@ fun CommunicationTemplatesScreen(
     var selectedTenant by remember(uiState.tenants) { mutableStateOf(uiState.tenants.firstOrNull()) }
     var editingTemplate by remember { mutableStateOf<CommunicationTemplateEntity?>(null) }
     var showTemplateSheet by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = effectiveRouteActive,
+        listState = listState
+    ) {
+        selectedTenant = uiState.tenants.firstOrNull()
+        editingTemplate = null
+        showTemplateSheet = false
+    }
 
     fun renderTemplate(body: String, tenant: TenantEntity?): String {
         if (tenant == null) return body
-        val propName = uiState.properties.find { it.id == tenant.propertyId }?.name ?: "العقار"
+        val propName = uiState.properties.find { it.id == tenant.propertyId }?.name ?: lLang(lang, "العقار", "Property")
         val unitNum = uiState.units.find { it.id == tenant.unitId }?.unitNumber ?: "-"
         return body
             .replace("{الاسم}", tenant.fullName)
+            .replace("{name}", tenant.fullName)
             .replace("{العقار}", propName)
+            .replace("{property}", propName)
             .replace("{الوحدة}", unitNum)
+            .replace("{unit}", unitNum)
             .replace("{المبلغ}", Formatters.formatAmount(tenant.rentAmount, currency))
+            .replace("{amount}", Formatters.formatAmount(tenant.rentAmount, currency))
     }
 
+    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -900,8 +974,15 @@ fun CommunicationTemplatesScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("قوالب التواصل السريع", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                            Text("اختر المستأجر لتعبئة القالب تلقائياً وإرساله عبر واتساب أو الإيميل", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("قوالب التواصل السريع", "Quick Communication Templates"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                            Text(
+                                tr(
+                                    "اختر المستأجر لتعبئة القالب تلقائياً وإرساله عبر واتساب أو الإيميل",
+                                    "Select a tenant to auto-fill variables and send via WhatsApp or Email"
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textMuted
+                            )
                         }
                         Button(
                             onClick = {
@@ -914,17 +995,17 @@ fun CommunicationTemplatesScreen(
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("قالب جديد", color = colors.onPrimary)
+                            Text(tr("قالب جديد", "New Template"), color = colors.onPrimary)
                         }
                     }
 
                     if (uiState.tenants.isNotEmpty()) {
                         EmeraldDropdownSelector(
-                            label = "معاينة وإرسال باسم المستأجر",
-                            selectedText = selectedTenant?.fullName ?: "عرض عام بدون مستأجر",
+                            label = tr("معاينة وإرسال باسم المستأجر", "Preview & Send for Tenant"),
+                            selectedText = selectedTenant?.fullName ?: tr("عرض عام بدون مستأجر", "Raw template without tenant"),
                             options = listOf<TenantEntity?>(null) + uiState.tenants,
                             optionLabel = { t ->
-                                if (t == null) "نص القالب الخام بدون استبدال"
+                                if (t == null) lLang(lang, "نص القالب الخام بدون استبدال", "Raw template without replacement")
                                 else "${t.fullName} (${t.primaryPhone})"
                             },
                             onSelect = { selectedTenant = it },
@@ -939,9 +1020,12 @@ fun CommunicationTemplatesScreen(
             item {
                 EmptyStateCard(
                     icon = Icons.Rounded.Forum,
-                    title = "لا توجد قوالب تواصل",
-                    subtitle = "أنشئ قوالب جاهزة لتذكير الإيجارات أو التجديد أو إشعارات الصيانة.",
-                    actionLabel = "إضافة قالب",
+                    title = tr("لا توجد قوالب تواصل", "No communication templates"),
+                    subtitle = tr(
+                        "أنشئ قوالب جاهزة لتذكير الإيجارات أو التجديد أو إشعارات الصيانة.",
+                        "Create ready templates for rent reminders, renewals, or maintenance notices."
+                    ),
+                    actionLabel = tr("إضافة قالب", "Add Template"),
                     onActionClick = {
                         editingTemplate = null
                         showTemplateSheet = true
@@ -965,9 +1049,9 @@ fun CommunicationTemplatesScreen(
                         ) {
                             Text(tpl.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary, modifier = Modifier.weight(1f))
                             StatusPill(
-                                text = tpl.categoryEnum.arabicLabel,
-                                containerColor = colors.primary.copy(alpha = 0.1f),
-                                contentColor = colors.primary
+                                text = tpl.categoryEnum.localizedLabel(lang),
+                                containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                                contentColor = colors.primaryAccent
                             )
                         }
 
@@ -1004,7 +1088,7 @@ fun CommunicationTemplatesScreen(
                             ) {
                                 WhatsAppIcon(contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("واتساب", color = colors.onPrimary)
+                                Text(tr("واتساب", "WhatsApp"), color = colors.onPrimary)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -1018,21 +1102,21 @@ fun CommunicationTemplatesScreen(
                                 border = BorderStroke(1.dp, colors.border),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("إيميل", color = colors.textPrimary)
+                                Text(tr("إيميل", "Email"), color = colors.textPrimary)
                             }
                             IconButton(onClick = { clipboard.setText(AnnotatedString(resolvedMessage)) }) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "نسخ", tint = colors.primary)
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = tr("نسخ", "Copy"), tint = colors.primaryAccent)
                             }
                             IconButton(onClick = {
                                 editingTemplate = tpl
                                 showTemplateSheet = true
                             }) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "تعديل", tint = colors.primary)
+                                Icon(Icons.Rounded.Edit, contentDescription = tr("تعديل", "Edit"), tint = colors.primaryAccent)
                             }
                             IconButton(onClick = { onDeleteTemplate(tpl) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = colors.error)
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error)
                             }
                         }
                     }
@@ -1041,6 +1125,7 @@ fun CommunicationTemplatesScreen(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
     }
 
     if (showTemplateSheet) {
@@ -1063,11 +1148,12 @@ private fun TemplateFormSheet(
     onSave: (CommunicationTemplateEntity) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val titleFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var category by remember { mutableStateOf(existing?.categoryEnum ?: TemplateCategory.CUSTOM) }
-    var body by remember { mutableStateOf(existing?.body ?: "السلام عليكم {الاسم}، ") }
+    var body by remember { mutableStateOf(existing?.body ?: lLang(lang, "السلام عليكم {الاسم}، ", "Hello {name}, ")) }
 
     EmeraldFormBottomSheet(
         onDismiss = onDismiss,
@@ -1075,7 +1161,7 @@ private fun TemplateFormSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
             Text(
-                text = if (existing == null) "إضافة قالب تواصل جديد" else "تعديل قالب التواصل",
+                text = if (existing == null) tr("إضافة قالب تواصل جديد", "Add Communication Template") else tr("تعديل قالب التواصل", "Edit Communication Template"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary
             )
@@ -1083,8 +1169,8 @@ private fun TemplateFormSheet(
             EmeraldTextField(
                 value = title,
                 onValueChange = { title = it },
-                label = "عنوان القالب",
-                placeholder = "مثال: إشعار سداد شهري",
+                label = tr("عنوان القالب", "Template Title"),
+                placeholder = tr("مثال: إشعار سداد شهري", "e.g., Monthly Rent Notice"),
                 required = true,
                 imeAction = ImeAction.Next,
                 focusRequester = titleFocus,
@@ -1092,25 +1178,28 @@ private fun TemplateFormSheet(
             )
 
             EmeraldDropdownSelector(
-                label = "الفئة",
-                selectedText = category.arabicLabel,
+                label = tr("الفئة", "Category"),
+                selectedText = category.localizedLabel(lang),
                 options = TemplateCategory.entries,
-                optionLabel = { it.arabicLabel },
+                optionLabel = { it.localizedLabel(lang) },
                 onSelect = { category = it },
                 leadingIcon = Icons.Rounded.ReceiptLong
             )
 
             Text(
-                text = "المتغيرات المتاحة: {الاسم} ، {العقار} ، {الوحدة} ، {المبلغ}",
+                text = tr(
+                    "المتغيرات المتاحة: {الاسم} ، {العقار} ، {الوحدة} ، {المبلغ}",
+                    "Available placeholders: {name}, {property}, {unit}, {amount}"
+                ),
                 style = MaterialTheme.typography.labelMedium,
-                color = colors.primary
+                color = colors.primaryAccent
             )
 
             EmeraldTextField(
                 value = body,
                 onValueChange = { body = it },
-                label = "نص الرسالة",
-                placeholder = "اكتب نص القالب...",
+                label = tr("نص الرسالة", "Message Body"),
+                placeholder = tr("اكتب نص القالب...", "Write template message..."),
                 required = true,
                 imeAction = ImeAction.Done,
                 focusRequester = bodyFocus,
@@ -1135,7 +1224,7 @@ private fun TemplateFormSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
-                Text("حفظ القالب", color = colors.onPrimary)
+                Text(tr("حفظ القالب", "Save Template"), color = colors.onPrimary)
             }
     }
 }

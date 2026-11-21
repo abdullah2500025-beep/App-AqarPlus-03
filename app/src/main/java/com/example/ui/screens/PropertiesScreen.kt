@@ -85,15 +85,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,6 +106,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
+import com.example.data.local.FormDraftEntity
 import com.example.data.local.PropertyCardColor
 import com.example.data.local.PropertyEntity
 import com.example.data.local.PropertyType
@@ -115,6 +115,10 @@ import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitNumberingHelper
 import com.example.data.local.UnitStatus
+import com.example.localization.formatFloorDisplay
+import com.example.localization.formatUnitDisplayNumber
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.WhatsAppIcon
@@ -130,10 +134,25 @@ import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PropertyAvatar
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
+import com.example.forms.AttachmentHelper
+import com.example.forms.DraftManager
+import com.example.forms.DraftUpsertRequest
+import com.example.forms.FormEngine
+import com.example.forms.FormRenderer
+import com.example.forms.FormSwitchTile
+import com.example.forms.FormType
+import com.example.forms.PropertyFormSchemaFactory
+import com.example.forms.rememberFormDraftAutoSave
+import com.example.ui.components.emeraldFilterChipBorder
+import com.example.ui.components.emeraldFilterChipColors
+import com.example.ui.components.emeraldSwitchColors
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.AppPalette
+import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.resolvePropertyCardColors
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
@@ -151,6 +170,8 @@ fun PropertiesScreen(
     onOpenUnitDetail: (UnitEntity) -> Unit,
     isRouteActive: Boolean = true
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
     var searchQuery by remember { mutableStateOf("") }
     var isGridView by remember { mutableStateOf(false) }
@@ -159,26 +180,27 @@ fun PropertiesScreen(
     var lastExpandedPropertyId by remember { mutableStateOf<Long?>(null) }
     var propertyToDelete by remember { mutableStateOf<PropertyEntity?>(null) }
     val listState = rememberLazyListState()
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val gridListState = rememberLazyListState()
+    val filterRowScrollState = rememberScrollState()
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
 
-    // Always collapse expanded card when leaving the properties section or stopping lifecycle
-    LaunchedEffect(isRouteActive) {
-        if (!isRouteActive) {
-            expandedPropertyId = null
-            lastExpandedPropertyId = null
-        }
+    // Reset all temporary search, filter, view mode, dialogs, expanded card, and scroll state on leaving the section
+    ResetOnRouteLeaveEffect(
+        isRouteActive = effectiveRouteActive,
+        listState = listState,
+        additionalLazyListStates = listOf(gridListState),
+        scrollStates = listOf(filterRowScrollState)
+    ) {
+        searchQuery = ""
+        isGridView = false
+        unitStatusFilter = null
+        expandedPropertyId = null
+        lastExpandedPropertyId = null
+        propertyToDelete = null
     }
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                expandedPropertyId = null
-                lastExpandedPropertyId = null
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
+    DisposableEffect(Unit) {
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
             expandedPropertyId = null
             lastExpandedPropertyId = null
         }
@@ -190,7 +212,7 @@ fun PropertiesScreen(
         }
     }
 
-    BackHandler(enabled = isRouteActive && expandedPropertyId != null) {
+    BackHandler(enabled = effectiveRouteActive && expandedPropertyId != null) {
         expandedPropertyId = null
     }
 
@@ -256,6 +278,7 @@ fun PropertiesScreen(
         }
     }
 
+    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -270,8 +293,8 @@ fun PropertiesScreen(
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
+                color = colors.fieldContainer,
+                border = BorderStroke(1.dp, colors.inputBorder),
                 modifier = Modifier.weight(1f)
             ) {
                 val searchFocusManager = LocalFocusManager.current
@@ -280,7 +303,7 @@ fun PropertiesScreen(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     placeholder = {
-                        Text("بحث بالعقار أو رقم الوحدة أو المستأجر...", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                        Text(tr("بحث بالعقار أو رقم الوحدة أو المستأجر...", "Search property, unit, or tenant..."), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     },
                     leadingIcon = {
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted)
@@ -296,10 +319,11 @@ fun PropertiesScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
-                        focusedContainerColor = colors.surface,
-                        unfocusedContainerColor = colors.surface,
+                        focusedContainerColor = colors.fieldContainer,
+                        unfocusedContainerColor = colors.fieldContainer,
                         focusedTextColor = colors.textPrimary,
-                        unfocusedTextColor = colors.textPrimary
+                        unfocusedTextColor = colors.textPrimary,
+                        cursorColor = colors.primaryAccent
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -312,9 +336,9 @@ fun PropertiesScreen(
                     .height(54.dp)
                     .testTag("add_property_button")
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White)
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.onPrimary)
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("عقار", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                Text(tr("عقار", "Property"), color = colors.onPrimary, style = MaterialTheme.typography.labelLarge)
             }
         }
 
@@ -322,7 +346,7 @@ fun PropertiesScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScroll(filterRowScrollState)
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -333,16 +357,12 @@ fun PropertiesScreen(
                     isGridView = false
                     expandedPropertyId = null
                 },
-                label = { Text("قائمة", style = MaterialTheme.typography.labelMedium) },
+                label = { Text(tr("قائمة", "List"), style = MaterialTheme.typography.labelMedium) },
                 leadingIcon = {
-                    Icon(Icons.Rounded.ViewAgenda, contentDescription = "عرض قائمة", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.ViewAgenda, contentDescription = tr("عرض قائمة", "List view"), modifier = Modifier.size(16.dp))
                 },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.primary,
-                    selectedLabelColor = colors.onPrimary,
-                    selectedLeadingIconColor = colors.onPrimary,
-                    labelColor = colors.textPrimary
-                ),
+                colors = emeraldFilterChipColors(),
+                border = emeraldFilterChipBorder(!isGridView),
                 modifier = Modifier.testTag("units_view_list")
             )
             FilterChip(
@@ -351,16 +371,12 @@ fun PropertiesScreen(
                     isGridView = true
                     expandedPropertyId = null
                 },
-                label = { Text("شبكة", style = MaterialTheme.typography.labelMedium) },
+                label = { Text(tr("شبكة", "Grid"), style = MaterialTheme.typography.labelMedium) },
                 leadingIcon = {
-                    Icon(Icons.Rounded.GridView, contentDescription = "عرض شبكة", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.GridView, contentDescription = tr("عرض شبكة", "Grid view"), modifier = Modifier.size(16.dp))
                 },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.primary,
-                    selectedLabelColor = colors.onPrimary,
-                    selectedLeadingIconColor = colors.onPrimary,
-                    labelColor = colors.textPrimary
-                ),
+                colors = emeraldFilterChipColors(),
+                border = emeraldFilterChipBorder(isGridView),
                 modifier = Modifier.testTag("units_view_grid")
             )
             FilterChip(
@@ -368,12 +384,13 @@ fun PropertiesScreen(
                 onClick = {
                     unitStatusFilter = if (unitStatusFilter == UnitStatus.VACANT) null else UnitStatus.VACANT
                 },
-                label = { Text("الشاغرة", style = MaterialTheme.typography.labelSmall) },
+                label = { Text(tr("الشاغرة", "Vacant"), style = MaterialTheme.typography.labelSmall) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = colors.amberBackground,
                     selectedLabelColor = colors.amberText,
                     labelColor = colors.textMuted
                 ),
+                border = emeraldFilterChipBorder(unitStatusFilter == UnitStatus.VACANT),
                 modifier = Modifier.testTag("filter_status_vacant")
             )
             FilterChip(
@@ -381,12 +398,13 @@ fun PropertiesScreen(
                 onClick = {
                     unitStatusFilter = if (unitStatusFilter == UnitStatus.OCCUPIED) null else UnitStatus.OCCUPIED
                 },
-                label = { Text("المؤجرة", style = MaterialTheme.typography.labelSmall) },
+                label = { Text(tr("المؤجرة", "Occupied"), style = MaterialTheme.typography.labelSmall) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = colors.successBg,
                     selectedLabelColor = colors.successText,
                     labelColor = colors.textMuted
                 ),
+                border = emeraldFilterChipBorder(unitStatusFilter == UnitStatus.OCCUPIED),
                 modifier = Modifier.testTag("filter_status_occupied")
             )
             FilterChip(
@@ -394,12 +412,13 @@ fun PropertiesScreen(
                 onClick = {
                     unitStatusFilter = if (unitStatusFilter == UnitStatus.MAINTENANCE) null else UnitStatus.MAINTENANCE
                 },
-                label = { Text("صيانة", style = MaterialTheme.typography.labelSmall) },
+                label = { Text(tr("صيانة", "Maintenance"), style = MaterialTheme.typography.labelSmall) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = colors.errorContainer,
                     selectedLabelColor = colors.error,
                     labelColor = colors.textMuted
                 ),
+                border = emeraldFilterChipBorder(unitStatusFilter == UnitStatus.MAINTENANCE),
                 modifier = Modifier.testTag("filter_status_maintenance")
             )
             FilterChip(
@@ -407,12 +426,13 @@ fun PropertiesScreen(
                 onClick = {
                     unitStatusFilter = if (unitStatusFilter == UnitStatus.NOT_ELIGIBLE) null else UnitStatus.NOT_ELIGIBLE
                 },
-                label = { Text("غير مؤهلة", style = MaterialTheme.typography.labelSmall) },
+                label = { Text(tr("غير مؤهلة", "Ineligible"), style = MaterialTheme.typography.labelSmall) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = colors.surfaceSubtle,
                     selectedLabelColor = colors.textPrimary,
                     labelColor = colors.textMuted
                 ),
+                border = emeraldFilterChipBorder(unitStatusFilter == UnitStatus.NOT_ELIGIBLE),
                 modifier = Modifier.testTag("filter_status_not_eligible")
             )
         }
@@ -432,14 +452,15 @@ fun PropertiesScreen(
             ) {
                 EmptyStateCard(
                     icon = Icons.Rounded.Apartment,
-                    title = "لا توجد عقارات مسجلة",
-                    subtitle = "أضف أول عقار أو مبنى ثم أضف الشقق والوحدات التابعة له لمتابعة الإشغال والإيجار.",
-                    actionLabel = "إضافة عقار جديد",
+                    title = tr("لا توجد عقارات مسجلة", "No Properties Yet"),
+                    subtitle = tr("أضف أول عقار أو مبنى ثم أضف الشقق والوحدات التابعة له لمتابعة الإشغال والإيجار.", "Add your first building or property, then add apartments and units to track occupancy and rent."),
+                    actionLabel = tr("إضافة عقار جديد", "Add New Property"),
                     onActionClick = onAddProperty
                 )
             }
         } else if (isGridView) {
             LazyColumn(
+                state = gridListState,
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
@@ -454,15 +475,15 @@ fun PropertiesScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "شبكة الوحدات (${filteredAllUnits.size})",
+                            text = if (isEn) "Units Grid (${Formatters.formatCount(filteredAllUnits.size)})" else "شبكة الوحدات (${filteredAllUnits.size})",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
                         if (filteredProperties.size == 1) {
                             TextButton(onClick = { onAddUnit(filteredProperties.first()) }) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("إضافة وحدة", color = colors.primary)
+                                Text(tr("إضافة وحدة", "Add Unit"), color = colors.primaryAccent)
                             }
                         }
                     }
@@ -472,9 +493,9 @@ fun PropertiesScreen(
                     item {
                         EmptyStateCard(
                             icon = Icons.Rounded.MeetingRoom,
-                            title = "لا توجد وحدات مطابقة",
-                            subtitle = "جرّب تغيير الفلتر أو إضافة وحدة جديدة داخل أحد العقارات.",
-                            actionLabel = if (filteredProperties.isNotEmpty()) "إضافة وحدة" else null,
+                            title = tr("لا توجد وحدات مطابقة", "No Matching Units"),
+                            subtitle = tr("جرّب تغيير الفلتر أو إضافة وحدة جديدة داخل أحد العقارات.", "Try changing the filter or adding a unit inside a property."),
+                            actionLabel = if (filteredProperties.isNotEmpty()) tr("إضافة وحدة", "Add Unit") else null,
                             onActionClick = filteredProperties.firstOrNull()?.let { p -> { onAddUnit(p) } }
                         )
                     }
@@ -578,15 +599,17 @@ fun PropertiesScreen(
             }
         }
     }
+    }
 
     propertyToDelete?.let { prop ->
         AlertDialog(
             onDismissRequest = { propertyToDelete = null },
             containerColor = colors.surface,
-            title = { Text("حذف العقار", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            title = { Text(tr("حذف العقار", "Delete Property"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
                 Text(
-                    "هل أنت متأكد من حذف \"${prop.name}\"؟ سيتم حذف جميع الوحدات المرتبطة به.",
+                    if (isEn) "Are you sure you want to delete \"${prop.name}\"? All associated units will be deleted."
+                    else "هل أنت متأكد من حذف \"${prop.name}\"؟ سيتم حذف جميع الوحدات المرتبطة به.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textMuted
                 )
@@ -598,12 +621,12 @@ fun PropertiesScreen(
                         propertyToDelete = null
                     }
                 ) {
-                    Text("حذف", color = colors.error, fontWeight = FontWeight.Bold)
+                    Text(tr("حذف", "Delete"), color = colors.error, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { propertyToDelete = null }) {
-                    Text("إلغاء", color = colors.textMuted)
+                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
                 }
             }
         )
@@ -651,6 +674,8 @@ private fun PropertyCard(
     onAssignTenantToUnit: (UnitEntity) -> Unit,
     onOpenUnitDetail: (UnitEntity) -> Unit
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
     val cardColors = resolvePropertyCardColors(property.cardColorEnum, colors)
     Surface(
@@ -709,7 +734,7 @@ private fun PropertyCard(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = property.location.ifBlank { "غير محدد" },
+                                    text = property.location.ifBlank { tr("غير محدد", "Unspecified") },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textMuted,
                                     maxLines = 1,
@@ -719,7 +744,7 @@ private fun PropertyCard(
                         }
                     }
                     StatusPill(
-                        text = property.typeEnum.arabicLabel,
+                        text = property.typeEnum.localizedLabel(lang),
                         containerColor = cardColors.accent.copy(alpha = 0.12f),
                         contentColor = cardColors.accent
                     )
@@ -732,45 +757,56 @@ private fun PropertyCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "الأدوار: ${property.floorsCount}  •  الوحدات: $totalUnitsCount  •  المؤهلة للتأجير: $leasableCount",
+                        text = if (isEn) {
+                            "Floors: ${Formatters.formatCount(property.floorsCount)}  •  Units: ${Formatters.formatCount(totalUnitsCount)}  •  Leasable: ${Formatters.formatCount(leasableCount)}"
+                        } else {
+                            "الأدوار: ${property.floorsCount}  •  الوحدات: $totalUnitsCount  •  المؤهلة للتأجير: $leasableCount"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textMuted
                     )
                     Text(
-                        text = "${(occupancyRate * 100).toInt()}%",
+                        text = Formatters.formatPercent((occupancyRate * 100).toDouble()),
                         style = MaterialTheme.typography.labelLarge,
                         color = cardColors.accent
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+                val cardPillScrollState = rememberScrollState()
+                val routeActive = LocalRouteActive.current
+                LaunchedEffect(routeActive) {
+                    if (!routeActive) {
+                        cardPillScrollState.scrollTo(0)
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .horizontalScroll(cardPillScrollState),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     StatusPill(
-                        text = "مؤجرة: $occupiedCount",
+                        text = if (isEn) "Occupied: ${Formatters.formatCount(occupiedCount)}" else "مؤجرة: $occupiedCount",
                         containerColor = colors.successBg,
                         contentColor = colors.successText,
                         borderColor = colors.successBorder
                     )
                     StatusPill(
-                        text = "شاغرة: $vacantCount",
+                        text = if (isEn) "Vacant: ${Formatters.formatCount(vacantCount)}" else "شاغرة: $vacantCount",
                         containerColor = colors.amberBackground,
                         contentColor = colors.amberText,
                         borderColor = colors.amberBorder
                     )
                     if (maintenanceCount > 0) {
                         StatusPill(
-                            text = "صيانة: $maintenanceCount",
+                            text = if (isEn) "Maint: ${Formatters.formatCount(maintenanceCount)}" else "صيانة: $maintenanceCount",
                             containerColor = colors.errorContainer,
                             contentColor = colors.error
                         )
                     }
                     if (notEligibleCount > 0) {
                         StatusPill(
-                            text = "غير مؤهلة: $notEligibleCount",
+                            text = if (isEn) "Ineligible: ${Formatters.formatCount(notEligibleCount)}" else "غير مؤهلة: $notEligibleCount",
                             containerColor = colors.surfaceSubtle,
                             contentColor = colors.textMuted,
                             borderColor = colors.border
@@ -797,15 +833,21 @@ private fun PropertyCard(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = onEditProperty, modifier = Modifier.minimumInteractiveComponentSize()) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "تعديل العقار", tint = colors.textMuted, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = tr("تعديل العقار", "Edit Property"), tint = colors.textMuted, modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = onDeleteProperty, modifier = Modifier.minimumInteractiveComponentSize()) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف العقار", tint = colors.error, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف العقار", "Delete Property"), tint = colors.error, modifier = Modifier.size(20.dp))
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = if (isExpanded) "إخفاء الوحدات" else "إدارة الوحدات ($totalUnitsCount)",
+                            text = if (isExpanded) {
+                                tr("إخفاء الوحدات", "Hide Units")
+                            } else if (isEn) {
+                                "Manage Units (${Formatters.formatCount(totalUnitsCount)})"
+                            } else {
+                                "إدارة الوحدات ($totalUnitsCount)"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = cardColors.accent
                         )
@@ -846,23 +888,27 @@ private fun PropertyCard(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "تفاصيل العقار",
+                                text = tr("تفاصيل العقار", "Property Details"),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = colors.primary
+                                color = colors.primaryAccent
                             )
                             Text(
-                                text = "${property.typeEnum.arabicLabel} • ${property.location.ifBlank { "الموقع غير محدد" }}",
+                                text = "${property.typeEnum.localizedLabel(lang)} • ${property.location.ifBlank { tr("الموقع غير محدد", "Location unspecified") }}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "عدد الأدوار: ${property.floorsCount} • الوحدات المسجلة: $totalUnitsCount من ${property.expectedUnitsCount} • الشاغرة المتاحة: $vacantCount",
+                                text = if (isEn) {
+                                    "Floors: ${Formatters.formatCount(property.floorsCount)} • Recorded units: ${Formatters.formatCount(totalUnitsCount)} of ${Formatters.formatCount(property.expectedUnitsCount)} • Vacant: ${Formatters.formatCount(vacantCount)}"
+                                } else {
+                                    "عدد الأدوار: ${property.floorsCount} • الوحدات المسجلة: $totalUnitsCount من ${property.expectedUnitsCount} • الشاغرة المتاحة: $vacantCount"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
                             )
                             if (property.notes.isNotBlank()) {
                                 Text(
-                                    text = "ملاحظات: ${property.notes}",
+                                    text = if (isEn) "Notes: ${property.notes}" else "ملاحظات: ${property.notes}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textMuted
                                 )
@@ -876,20 +922,20 @@ private fun PropertyCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "قائمة الشقق والوحدات (${units.size})",
+                            text = if (isEn) "Units & Apartments (${Formatters.formatCount(units.size)})" else "قائمة الشقق والوحدات (${units.size})",
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
                         OutlinedButton(
                             onClick = onAddUnit,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.primary),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("add_unit_btn_${property.id}")
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("إضافة وحدة", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                            Text(tr("إضافة وحدة", "Add Unit"), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
                         }
                     }
 
@@ -906,9 +952,9 @@ private fun PropertyCard(
                             ) {
                                 Text(
                                     text = if (hasActiveStatusFilter && totalUnitsCount > 0) {
-                                        "لا توجد وحدات مطابقة للتصفية الحالية داخل هذا العقار."
+                                        tr("لا توجد وحدات مطابقة للتصفية الحالية داخل هذا العقار.", "No units match the current filter in this property.")
                                     } else {
-                                        "لا توجد وحدات مضافة بعد لهذا العقار. اضغط على \"إضافة وحدة\" لبدء التسجيل."
+                                        tr("لا توجد وحدات مضافة بعد لهذا العقار. اضغط على \"إضافة وحدة\" لبدء التسجيل.", "No units added to this property yet. Tap \"Add Unit\" to get started.")
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textMuted
@@ -918,7 +964,7 @@ private fun PropertyCard(
                                         onClick = onClearStatusFilter,
                                         contentPadding = PaddingValues(0.dp)
                                     ) {
-                                        Text("إظهار جميع الوحدات", color = colors.primary)
+                                        Text(tr("إظهار جميع الوحدات", "Show All Units"), color = colors.primaryAccent)
                                     }
                                 }
                             }
@@ -960,6 +1006,8 @@ private fun UnitListItemCard(
     onDeleteUnit: () -> Unit,
     onAssignTenantToUnit: () -> Unit
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
     val context = LocalContext.current
     val openMaintenanceCount = unitExpenses.count { it.statusEnum == ExpenseStatus.PENDING }
@@ -985,16 +1033,25 @@ private fun UnitListItemCard(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(colors.primary.copy(alpha = 0.12f)),
+                            .background(colors.primaryAccent.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.MeetingRoom, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.MeetingRoom, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
-                        Text("وحدة ${unit.unitNumber}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         Text(
-                            text = "الدور: ${unit.floor} • ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel})",
+                            if (isEn) "Unit ${formatUnitDisplayNumber(unit.unitNumber, lang)}" else "وحدة ${unit.unitNumber}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = if (isEn) {
+                                "${formatFloorDisplay(unit.floor, lang)} • ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)})"
+                            } else {
+                                "الدور: ${unit.floor} • ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel})"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
@@ -1002,7 +1059,7 @@ private fun UnitListItemCard(
                 }
                 val statusStyle = unitStatusStyle(unit.statusEnum, colors)
                 StatusPill(
-                    text = unit.statusEnum.arabicLabel,
+                    text = unit.statusEnum.localizedLabel(lang),
                     containerColor = statusStyle.container,
                     contentColor = statusStyle.content,
                     borderColor = statusStyle.border
@@ -1016,14 +1073,18 @@ private fun UnitListItemCard(
             ) {
                 if (activeTenant != null) {
                     StatusPill(
-                        text = "المستأجر: ${activeTenant.fullName}",
-                        containerColor = colors.primary.copy(alpha = 0.1f),
-                        contentColor = colors.primary
+                        text = if (isEn) "Tenant: ${activeTenant.fullName}" else "المستأجر: ${activeTenant.fullName}",
+                        containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                        contentColor = colors.primaryAccent
                     )
                 }
                 if (unitExpenses.isNotEmpty()) {
                     StatusPill(
-                        text = if (openMaintenanceCount > 0) "صيانة مفتوحة ($openMaintenanceCount)" else "سجلات صيانة (${unitExpenses.size})",
+                        text = if (openMaintenanceCount > 0) {
+                            if (isEn) "Open Maint. (${Formatters.formatCount(openMaintenanceCount)})" else "صيانة مفتوحة ($openMaintenanceCount)"
+                        } else {
+                            if (isEn) "Maint. Logs (${Formatters.formatCount(unitExpenses.size)})" else "سجلات صيانة (${unitExpenses.size})"
+                        },
                         containerColor = if (openMaintenanceCount > 0) colors.errorContainer else colors.surfaceSubtle,
                         contentColor = if (openMaintenanceCount > 0) colors.error else colors.textMuted
                     )
@@ -1044,53 +1105,61 @@ private fun UnitListItemCard(
                                 context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${activeTenant.primaryPhone}")))
                             },
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.primary),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.height(34.dp).testTag("unit_call_${unit.id}")
                         ) {
-                            Icon(Icons.Rounded.Call, contentDescription = "اتصال", tint = colors.primary, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("اتصال", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                            Text(tr("اتصال", "Call"), style = MaterialTheme.typography.labelMedium, color = colors.primaryAccent)
                         }
                         OutlinedButton(
                             onClick = {
                                 ReportExporter.shareTextToWhatsApp(
                                     context = context,
-                                    message = "السلام عليكم ${activeTenant.fullName}، بخصوص وحدة ${unit.unitNumber} في $propertyName:",
+                                    message = if (isEn) {
+                                        "Hello ${activeTenant.fullName}, regarding unit ${unit.unitNumber} at $propertyName:"
+                                    } else {
+                                        "السلام عليكم ${activeTenant.fullName}، بخصوص وحدة ${unit.unitNumber} في $propertyName:"
+                                    },
                                     targetPhone = activeTenant.primaryPhone
                                 )
                             },
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.secondary),
+                            border = BorderStroke(1.dp, colors.secondaryAccent),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.height(34.dp).testTag("unit_whatsapp_${unit.id}")
                         ) {
-                            WhatsAppIcon(contentDescription = "واتساب", tint = colors.secondary, modifier = Modifier.size(15.dp))
+                            WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("واتساب", style = MaterialTheme.typography.labelMedium, color = colors.secondary)
+                            Text(tr("واتساب", "WhatsApp"), style = MaterialTheme.typography.labelMedium, color = colors.secondaryAccent)
                         }
                     } else if (unit.statusEnum == UnitStatus.VACANT) {
                         OutlinedButton(
                             onClick = onAssignTenantToUnit,
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.primary),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.height(34.dp).testTag("unit_assign_${unit.id}")
                         ) {
-                            Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("تسكين", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                            Text(tr("تسكين", "Assign"), style = MaterialTheme.typography.labelMedium, color = colors.primaryAccent)
                         }
                         IconButton(
                             onClick = {
                                 ReportExporter.shareTextToWhatsApp(
                                     context = context,
-                                    message = "وحدة رقم ${unit.unitNumber} ($propertyName - الدور ${unit.floor}) متاحة للإيجار بقيمة ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel}) — ${officeName.ifBlank { "Aqar Plus" }}"
+                                    message = if (isEn) {
+                                        "Unit ${unit.unitNumber} ($propertyName - ${formatFloorDisplay(unit.floor, lang)}) available for rent at ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)}) — ${officeName.ifBlank { "Aqar Plus" }}"
+                                    } else {
+                                        "وحدة رقم ${unit.unitNumber} ($propertyName - الدور ${unit.floor}) متاحة للإيجار بقيمة ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel}) — ${officeName.ifBlank { "Aqar Plus" }}"
+                                    }
                                 )
                             },
                             modifier = Modifier.size(34.dp)
                         ) {
-                            WhatsAppIcon(contentDescription = "مشاركة واتساب", tint = colors.secondary, modifier = Modifier.size(18.dp))
+                            WhatsAppIcon(contentDescription = tr("مشاركة واتساب", "Share on WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(18.dp))
                         }
                     } else {
                         Row(
@@ -1105,9 +1174,9 @@ private fun UnitListItemCard(
                             )
                             Text(
                                 text = when (unit.statusEnum) {
-                                    UnitStatus.MAINTENANCE -> "قيد الصيانة"
-                                    UnitStatus.NOT_ELIGIBLE -> "غير متاحة للتأجير"
-                                    UnitStatus.OCCUPIED -> "مؤجرة (بدون عقد نشط)"
+                                    UnitStatus.MAINTENANCE -> tr("قيد الصيانة", "Under Maintenance")
+                                    UnitStatus.NOT_ELIGIBLE -> tr("غير متاحة للتأجير", "Not Available for Lease")
+                                    UnitStatus.OCCUPIED -> tr("مؤجرة (بدون عقد نشط)", "Occupied (No Active Lease)")
                                     UnitStatus.VACANT -> ""
                                 },
                                 style = MaterialTheme.typography.labelMedium,
@@ -1119,10 +1188,10 @@ private fun UnitListItemCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onEditUnit, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "تعديل الوحدة", tint = colors.textMuted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Edit, contentDescription = tr("تعديل الوحدة", "Edit Unit"), tint = colors.textMuted, modifier = Modifier.size(18.dp))
                     }
                     IconButton(onClick = onDeleteUnit, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف الوحدة", tint = colors.error, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف الوحدة", "Delete Unit"), tint = colors.error, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1142,6 +1211,8 @@ private fun UnitGridCard(
     onAssignTenant: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
     val context = LocalContext.current
     val openMaintenanceCount = unitExpenses.count { it.statusEnum == ExpenseStatus.PENDING }
@@ -1162,7 +1233,7 @@ private fun UnitGridCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "وحدة ${unit.unitNumber}",
+                    text = if (isEn) "Unit ${formatUnitDisplayNumber(unit.unitNumber, lang)}" else "وحدة ${unit.unitNumber}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary,
@@ -1172,7 +1243,7 @@ private fun UnitGridCard(
                 )
                 val gridStatusStyle = unitStatusStyle(unit.statusEnum, colors)
                 StatusPill(
-                    text = unit.statusEnum.arabicLabel,
+                    text = unit.statusEnum.localizedLabel(lang),
                     containerColor = gridStatusStyle.container,
                     contentColor = gridStatusStyle.content,
                     borderColor = gridStatusStyle.border
@@ -1180,7 +1251,7 @@ private fun UnitGridCard(
             }
 
             Text(
-                text = propertyName.ifBlank { "عقار" },
+                text = propertyName.ifBlank { tr("عقار", "Property") },
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.textMuted,
                 maxLines = 1,
@@ -1190,14 +1261,14 @@ private fun UnitGridCard(
             Text(
                 text = Formatters.formatAmount(unit.rentAmount, currency),
                 style = MaterialTheme.typography.titleMedium,
-                color = colors.primary,
+                color = colors.primaryAccent,
                 fontWeight = FontWeight.ExtraBold
             )
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(14.dp))
                 Text(
-                    text = activeTenant?.fullName ?: "بدون مستأجر",
+                    text = activeTenant?.fullName ?: tr("بدون مستأجر", "No Tenant"),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (activeTenant != null) colors.textPrimary else colors.textMuted,
                     maxLines = 1,
@@ -1214,7 +1285,11 @@ private fun UnitGridCard(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = if (openMaintenanceCount > 0) "$openMaintenanceCount صيانة مفتوحة" else "${unitExpenses.size} صيانة",
+                        text = if (openMaintenanceCount > 0) {
+                            if (isEn) "${Formatters.formatCount(openMaintenanceCount)} open maint." else "$openMaintenanceCount صيانة مفتوحة"
+                        } else {
+                            if (isEn) "${Formatters.formatCount(unitExpenses.size)} maint." else "${unitExpenses.size} صيانة"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (openMaintenanceCount > 0) colors.error else colors.textMuted
                     )
@@ -1236,15 +1311,19 @@ private fun UnitGridCard(
                             .weight(1f)
                             .height(34.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(colors.primary.copy(alpha = 0.1f))
+                            .background(colors.primaryAccent.copy(alpha = 0.12f))
                     ) {
-                        Icon(Icons.Rounded.Call, contentDescription = "اتصال", tint = colors.primary, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(17.dp))
                     }
                     IconButton(
                         onClick = {
                             ReportExporter.shareTextToWhatsApp(
                                 context = context,
-                                message = "السلام عليكم ${activeTenant.fullName}، بخصوص وحدة ${unit.unitNumber}:",
+                                message = if (isEn) {
+                                    "Hello ${activeTenant.fullName}, regarding unit ${unit.unitNumber}:"
+                                } else {
+                                    "السلام عليكم ${activeTenant.fullName}، بخصوص وحدة ${unit.unitNumber}:"
+                                },
                                 targetPhone = activeTenant.primaryPhone
                             )
                         },
@@ -1252,9 +1331,9 @@ private fun UnitGridCard(
                             .weight(1f)
                             .height(34.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(colors.secondary.copy(alpha = 0.12f))
+                            .background(colors.secondaryAccent.copy(alpha = 0.14f))
                     ) {
-                        WhatsAppIcon(contentDescription = "واتساب", tint = colors.secondary, modifier = Modifier.size(17.dp))
+                        WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(17.dp))
                     }
                 }
             } else if (unit.statusEnum == UnitStatus.VACANT) {
@@ -1265,33 +1344,37 @@ private fun UnitGridCard(
                     OutlinedButton(
                         onClick = onAssignTenant,
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, colors.primary),
+                        border = BorderStroke(1.dp, colors.primaryAccent),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         modifier = Modifier.weight(1f).height(34.dp)
                     ) {
-                        Text("تسكين", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                        Text(tr("تسكين", "Assign"), style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent)
                     }
                     IconButton(
                         onClick = {
                             ReportExporter.shareTextToWhatsApp(
                                 context = context,
-                                message = "وحدة ${unit.unitNumber} ($propertyName) متاحة للإيجار بسعر ${Formatters.formatAmount(unit.rentAmount, currency)} — ${officeName.ifBlank { "Aqar Plus" }}"
+                                message = if (isEn) {
+                                    "Unit ${unit.unitNumber} ($propertyName) available for rent at ${Formatters.formatAmount(unit.rentAmount, currency)} — ${officeName.ifBlank { "Aqar Plus" }}"
+                                } else {
+                                    "وحدة ${unit.unitNumber} ($propertyName) متاحة للإيجار بسعر ${Formatters.formatAmount(unit.rentAmount, currency)} — ${officeName.ifBlank { "Aqar Plus" }}"
+                                }
                             )
                         },
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(colors.secondary.copy(alpha = 0.12f))
+                            .background(colors.secondaryAccent.copy(alpha = 0.14f))
                     ) {
-                        WhatsAppIcon(contentDescription = "مشاركة واتساب", tint = colors.secondary, modifier = Modifier.size(16.dp))
+                        WhatsAppIcon(contentDescription = tr("مشاركة واتساب", "Share WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(16.dp))
                     }
                 }
             } else {
                 Text(
                     text = when (unit.statusEnum) {
-                        UnitStatus.MAINTENANCE -> "قيد الصيانة حالياً"
-                        UnitStatus.NOT_ELIGIBLE -> "غير متاحة للتأجير"
-                        UnitStatus.OCCUPIED -> "وحدة مؤجرة"
+                        UnitStatus.MAINTENANCE -> tr("قيد الصيانة حالياً", "Under Maintenance")
+                        UnitStatus.NOT_ELIGIBLE -> tr("غير متاحة للتأجير", "Ineligible for Lease")
+                        UnitStatus.OCCUPIED -> tr("وحدة مؤجرة", "Occupied Unit")
                         UnitStatus.VACANT -> ""
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -1307,50 +1390,67 @@ private fun UnitGridCard(
 fun PropertyFormSheet(
     existing: PropertyEntity?,
     existingUnitsCount: Int = 0,
+    initialDraft: FormDraftEntity? = null,
+    onAutoSaveDraft: ((DraftUpsertRequest) -> Unit)? = null,
+    onApproveWithDraft: ((draftId: Long?, draftUuid: String, property: PropertyEntity, autoGenerateUnits: Boolean, defaultRentAmount: Double, defaultRentBasis: RentBasis) -> Unit)? = null,
     onCopyImageUri: (Uri, String, (String, String) -> Unit) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSave: (PropertyEntity) -> Unit = {},
     onSaveWithConfig: ((PropertyEntity, Boolean, Double, RentBasis) -> Unit)? = null
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
-    val nameFocus = remember { FocusRequester() }
-    val locationFocus = remember { FocusRequester() }
-    val unitsCountFocus = remember { FocusRequester() }
+    val context = LocalContext.current
 
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var location by remember { mutableStateOf(existing?.location ?: "") }
-    var selectedType by remember { mutableStateOf(existing?.typeEnum ?: PropertyType.APARTMENT_BUILDING) }
-    var floorsCountText by remember { mutableStateOf((existing?.floorsCount ?: 1).coerceAtLeast(1).toString()) }
-    var unitsCountText by remember { mutableStateOf((existing?.expectedUnitsCount ?: 4).coerceAtLeast(1).toString()) }
-    var autoGenerateUnits by remember { mutableStateOf(existing == null) }
-    var defaultRentText by remember { mutableStateOf("") }
-    var defaultRentBasis by remember { mutableStateOf(RentBasis.ANNUAL) }
-    var imagePath by remember { mutableStateOf(existing?.imagePath ?: "") }
-    var selectedColor by remember { mutableStateOf(existing?.cardColorEnum ?: PropertyCardColor.DEFAULT) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val effectiveIsEdit = existing != null || (initialDraft?.targetRecordId != null)
+
+    val schema = remember(existing?.id, existingUnitsCount, initialDraft?.targetRecordId) {
+        PropertyFormSchemaFactory.createSchema(
+            isEdit = effectiveIsEdit,
+            existingUnitsCount = existingUnitsCount
+        )
+    }
+
+    val restoredDraft = remember(initialDraft?.id, initialDraft?.draftUuid) {
+        initialDraft?.let { DraftManager.restoreDraft(it, context) }
+    }
+
+    val engine = remember(existing?.id, initialDraft?.id, initialDraft?.draftUuid) {
+        val initialSnap = restoredDraft?.snapshot ?: PropertyFormSchemaFactory.initialSnapshot(existing)
+        FormEngine(
+            schema = schema,
+            initialSnapshot = initialSnap,
+            isEditMode = effectiveIsEdit
+        )
+    }
+
+    val formState by engine.state.collectAsState()
+
+    val draftSession = rememberFormDraftAutoSave(
+        formType = FormType.PROPERTY,
+        engine = engine,
+        initialDraft = initialDraft,
+        targetRecordId = existing?.id ?: initialDraft?.targetRecordId,
+        formState = formState,
+        languageCode = lang,
+        onAutoSaveDraft = onAutoSaveDraft
+    )
 
     val buildingPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            onCopyImageUri(uri, "property_photo") { path, _ ->
-                imagePath = path
+            AttachmentHelper.takePersistableReadPermissionIfPossible(context, uri)
+            onCopyImageUri(uri, "property_photo") { path, displayName ->
+                engine.updateValue(PropertyFormSchemaFactory.KEY_IMAGE_PATH, path)
+                val attachment = AttachmentHelper.fromExistingPath(path, displayName)
+                engine.setAttachments(
+                    PropertyFormSchemaFactory.KEY_IMAGE_PATH,
+                    listOfNotNull(attachment)
+                )
             }
         }
-    }
-
-    val parsedFloors = (floorsCountText.toIntOrNull() ?: 1).coerceIn(1, 200)
-    val parsedUnits = (unitsCountText.toIntOrNull() ?: 1).coerceIn(1, 2000)
-    val canGenerateMissing = existing == null || parsedUnits > existingUnitsCount
-
-    val previewUnits = remember(selectedType, parsedFloors, parsedUnits, autoGenerateUnits) {
-        if (!autoGenerateUnits) emptyList()
-        else UnitNumberingHelper.generateOrganizedUnits(
-            propertyId = 0L,
-            propertyType = selectedType,
-            floorsCount = parsedFloors,
-            targetTotalUnits = parsedUnits
-        )
     }
 
     EmeraldFormBottomSheet(
@@ -1358,320 +1458,232 @@ fun PropertyFormSheet(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-            Text(
-                text = if (existing == null) "إضافة عقار جديد" else "تعديل بيانات العقار",
-                style = MaterialTheme.typography.headlineMedium,
-                color = colors.textPrimary
-            )
-
-            EmeraldTextField(
-                value = name,
-                onValueChange = { name = it; errorMsg = null },
-                label = "اسم العقار",
-                placeholder = "مثال: برج النخيل السكني",
-                required = true,
-                leadingIcon = Icons.Rounded.Apartment,
-                imeAction = ImeAction.Next,
-                focusRequester = nameFocus,
-                nextFocusRequester = locationFocus,
-                testTag = "property_name_input"
-            )
-
-            EmeraldTextField(
-                value = location,
-                onValueChange = { location = it },
-                label = "الموقع / العنوان",
-                placeholder = "المدينة - الحي",
-                leadingIcon = Icons.Rounded.LocationOn,
-                imeAction = ImeAction.Next,
-                focusRequester = locationFocus,
-                nextFocusRequester = unitsCountFocus,
-                testTag = "property_location_input"
-            )
-
-            EmeraldDropdownSelector(
-                label = "نوع العقار",
-                selectedText = selectedType.arabicLabel,
-                options = PropertyType.entries,
-                optionLabel = { it.arabicLabel },
-                onSelect = { selectedType = it },
-                leadingIcon = Icons.Rounded.HomeWork
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.Bottom
-            ) {
-                EmeraldTextField(
-                    value = floorsCountText,
-                    onValueChange = { input ->
-                        if (input.all { ch -> ch.isDigit() }) {
-                            floorsCountText = input
-                            errorMsg = null
+        FormRenderer(
+            engine = engine,
+            showStatusPill = initialDraft != null,
+            onCustomFieldContent = { field, formState ->
+                val snap = formState.snapshot
+                when (field.key) {
+                    PropertyFormSchemaFactory.KEY_AUTO_GENERATE -> {
+                        val parsedFloors = (snap.intOrNull(PropertyFormSchemaFactory.KEY_FLOORS_COUNT) ?: 1).coerceIn(1, 200)
+                        val parsedUnits = (snap.intOrNull(PropertyFormSchemaFactory.KEY_UNITS_COUNT) ?: 1).coerceIn(1, 2000)
+                        val autoGenChecked = snap.boolean(PropertyFormSchemaFactory.KEY_AUTO_GENERATE)
+                        val subtitle = if (existing == null) {
+                            if (isEn) "Organized numbering across ${Formatters.formatCount(parsedFloors)} floors"
+                            else "ترقيم منظم وتلقائي عبر $parsedFloors دور"
+                        } else {
+                            if (isEn) "Add ${Formatters.formatCount(parsedUnits - existingUnitsCount)} units without duplicates"
+                            else "إضافة ${parsedUnits - existingUnitsCount} وحدة بدون تكرار الأرقام الحالية"
                         }
-                    },
-                    label = "عدد الأدوار",
-                    placeholder = "1",
-                    keyboardType = KeyboardType.Number,
-                    leadingIcon = Icons.Rounded.Layers,
-                    imeAction = ImeAction.Done,
-                    modifier = Modifier.weight(1f),
-                    testTag = "property_floors_count_input"
-                )
-                EmeraldTextField(
-                    value = unitsCountText,
-                    onValueChange = { input ->
-                        if (input.all { ch -> ch.isDigit() }) {
-                            unitsCountText = input
-                            errorMsg = null
-                        }
-                    },
-                    label = "عدد الشقق / الوحدات",
-                    placeholder = "4",
-                    keyboardType = KeyboardType.Number,
-                    leadingIcon = Icons.Rounded.MeetingRoom,
-                    imeAction = ImeAction.Done,
-                    focusRequester = unitsCountFocus,
-                    modifier = Modifier.weight(1f),
-                    testTag = "property_units_count_input"
-                )
-            }
+                        FormSwitchTile(
+                            title = if (existing == null) tr("توليد الوحدات تلقائياً", "Auto-generate Units")
+                            else tr("توليد الوحدات الناقصة تلقائياً", "Auto-generate Missing Units"),
+                            subtitle = subtitle,
+                            checked = autoGenChecked,
+                            onCheckedChange = { engine.updateValue(PropertyFormSchemaFactory.KEY_AUTO_GENERATE, it) },
+                            leadingIcon = Icons.Rounded.AutoAwesome,
+                            testTag = "property_auto_generate_switch"
+                        )
+                    }
 
-            if (canGenerateMissing) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.primary.copy(alpha = 0.06f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text(
-                                        text = if (existing == null) "توليد الوحدات تلقائياً" else "توليد الوحدات الناقصة تلقائياً",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.textPrimary
-                                    )
-                                    Text(
-                                        text = if (existing == null) {
-                                            "ترقيم منظم وتلقائي عبر $parsedFloors دور"
-                                        } else {
-                                            "إضافة ${parsedUnits - existingUnitsCount} وحدة بدون تكرار الأرقام الحالية"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.textMuted
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = autoGenerateUnits,
-                                onCheckedChange = { autoGenerateUnits = it },
-                                modifier = Modifier.testTag("property_auto_generate_switch")
-                            )
-                        }
-
-                        if (autoGenerateUnits) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                EmeraldTextField(
-                                    value = defaultRentText,
-                                    onValueChange = { defaultRentText = it },
-                                    label = "إيجار افتراضي (اختياري)",
-                                    placeholder = "0",
-                                    keyboardType = KeyboardType.Decimal,
-                                    leadingIcon = Icons.Rounded.Payments,
-                                    imeAction = ImeAction.Done,
-                                    modifier = Modifier.weight(1f),
-                                    testTag = "property_default_rent_input"
-                                )
-                                EmeraldDropdownSelector(
-                                    label = "الدورة",
-                                    selectedText = defaultRentBasis.arabicLabel,
-                                    options = RentBasis.entries,
-                                    optionLabel = { it.arabicLabel },
-                                    onSelect = { defaultRentBasis = it },
-                                    modifier = Modifier.weight(1f)
+                    PropertyFormSchemaFactory.KEY_UNITS_PREVIEW -> {
+                        if (existing == null) {
+                            val selectedType = PropertyType.entries.find {
+                                it.name == snap.string(PropertyFormSchemaFactory.KEY_TYPE)
+                            } ?: PropertyType.APARTMENT_BUILDING
+                            val parsedFloors = (snap.intOrNull(PropertyFormSchemaFactory.KEY_FLOORS_COUNT) ?: 1).coerceIn(1, 200)
+                            val parsedUnits = (snap.intOrNull(PropertyFormSchemaFactory.KEY_UNITS_COUNT) ?: 1).coerceIn(1, 2000)
+                            val previewUnits = remember(selectedType, parsedFloors, parsedUnits) {
+                                UnitNumberingHelper.generateOrganizedUnits(
+                                    propertyId = 0L,
+                                    propertyType = selectedType,
+                                    floorsCount = parsedFloors,
+                                    targetTotalUnits = parsedUnits
                                 )
                             }
-
-                            if (existing == null && previewUnits.isNotEmpty()) {
-                                val previewSample = previewUnits.take(8).joinToString("، ") { it.unitNumber } +
-                                    if (previewUnits.size > 8) " ... (+${previewUnits.size - 8})" else ""
+                            if (previewUnits.isNotEmpty()) {
+                                val previewSample = previewUnits.take(8).joinToString(if (isEn) ", " else "، ") {
+                                    formatUnitDisplayNumber(it.unitNumber, lang)
+                                } + if (previewUnits.size > 8) " ... (+${previewUnits.size - 8})" else ""
                                 Text(
-                                    text = "معاينة الترقيم (${previewUnits.size} وحدة): $previewSample",
+                                    text = if (isEn) "Numbering preview (${Formatters.formatCount(previewUnits.size)} units): $previewSample"
+                                    else "معاينة الترقيم (${previewUnits.size} وحدة): $previewSample",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = colors.primary,
+                                    color = colors.primaryAccent,
                                     modifier = Modifier.testTag("property_units_preview_text")
                                 )
                             }
                         }
                     }
-                }
-            }
 
-            val previewThemeColors = resolvePropertyCardColors(selectedColor, colors)
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = previewThemeColors.container,
-                border = BorderStroke(1.dp, previewThemeColors.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = previewThemeColors.accent, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = "تخصيص مظهر العقار",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.textPrimary
-                            )
-                        }
-                        Text(
-                            text = selectedColor.arabicLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = previewThemeColors.accent,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.testTag("property_selected_color_label")
-                        )
-                    }
+                    PropertyFormSchemaFactory.KEY_APPEARANCE -> {
+                        val imagePath = snap.string(PropertyFormSchemaFactory.KEY_IMAGE_PATH)
+                        val selectedColor = PropertyCardColor.entries.find {
+                            it.name == snap.string(PropertyFormSchemaFactory.KEY_CARD_COLOR)
+                        } ?: PropertyCardColor.DEFAULT
+                        val previewThemeColors = resolvePropertyCardColors(selectedColor, colors)
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        PropertyAvatar(
-                            imagePath = imagePath,
-                            accentColor = previewThemeColors.accent,
-                            contentDescription = "صورة العمارة",
-                            size = 54.dp,
-                            cornerRadius = 14.dp,
-                            testTagPrefix = "property_form_avatar"
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "صورة العمارة (أيقونة العقار)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.textPrimary
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        buildingPhotoPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, previewThemeColors.accent.copy(alpha = 0.6f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("property_pick_image_button")
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.AddPhotoAlternate,
-                                        contentDescription = null,
-                                        tint = previewThemeColors.accent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (imagePath.isBlank()) "رفع صورة" else "تغيير الصورة",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = previewThemeColors.accent
-                                    )
-                                }
-                                if (imagePath.isNotBlank()) {
-                                    IconButton(
-                                        onClick = { imagePath = "" },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("property_remove_image_button")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "إزالة صورة العمارة",
-                                            tint = colors.error,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = previewThemeColors.border)
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "لون بطاقة العقار (ينعكس تلقائياً على المستأجرين والعقود)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textMuted
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = previewThemeColors.container,
+                            border = BorderStroke(1.dp, previewThemeColors.border),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            PropertyCardColor.entries.forEach { colorOption ->
-                                val isSelected = selectedColor == colorOption
-                                val swatchTheme = resolvePropertyCardColors(colorOption, colors)
-                                val swatchBg = if (colorOption == PropertyCardColor.DEFAULT) {
-                                    colors.surface
-                                } else {
-                                    Color(colorOption.hexColor).copy(alpha = 0.24f)
-                                }
-                                val ringColor = if (isSelected) swatchTheme.accent else colors.border
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable { selectedColor = colorOption }
-                                        .semantics { contentDescription = colorOption.arabicLabel }
-                                        .testTag("property_color_${colorOption.name.lowercase()}")
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(swatchBg)
-                                            .border(
-                                                width = if (isSelected) 2.2.dp else 1.2.dp,
-                                                color = ringColor,
-                                                shape = CircleShape
-                                            )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(Icons.Rounded.Palette, contentDescription = null, tint = previewThemeColors.accent, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = tr("تخصيص مظهر العقار", "Customize Property Appearance"),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary
+                                        )
+                                    }
+                                    Text(
+                                        text = selectedColor.localizedLabel(lang),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = previewThemeColors.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("property_selected_color_label")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    PropertyAvatar(
+                                        imagePath = imagePath,
+                                        accentColor = previewThemeColors.accent,
+                                        contentDescription = tr("صورة العمارة", "Property Photo"),
+                                        size = 54.dp,
+                                        cornerRadius = 14.dp,
+                                        testTagPrefix = "property_form_avatar"
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = tr("صورة العمارة (أيقونة العقار)", "Property Image (Avatar)"),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.textPrimary
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    buildingPhotoPicker.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, previewThemeColors.accent.copy(alpha = 0.6f)),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("property_pick_image_button")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.AddPhotoAlternate,
+                                                    contentDescription = null,
+                                                    tint = previewThemeColors.accent,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = if (imagePath.isBlank()) tr("رفع صورة", "Upload Photo") else tr("تغيير الصورة", "Change Photo"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = previewThemeColors.accent
+                                                )
+                                            }
+                                            if (imagePath.isNotBlank()) {
+                                                IconButton(
+                                                    onClick = {
+                                                        engine.updateValue(PropertyFormSchemaFactory.KEY_IMAGE_PATH, "")
+                                                        engine.setAttachments(PropertyFormSchemaFactory.KEY_IMAGE_PATH, emptyList())
+                                                    },
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("property_remove_image_button")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Close,
+                                                        contentDescription = tr("إزالة صورة العمارة", "Remove Property Photo"),
+                                                        tint = colors.error,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = previewThemeColors.border)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = tr("لون بطاقة العقار (ينعكس تلقائياً على المستأجرين والعقود)", "Property Card Color (applies to tenants & leases)"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textMuted
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = swatchTheme.accent,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        } else if (colorOption != PropertyCardColor.DEFAULT) {
+                                        PropertyCardColor.entries.forEach { colorOption ->
+                                            val isSelected = selectedColor == colorOption
+                                            val swatchTheme = resolvePropertyCardColors(colorOption, colors)
+                                            val swatchBg = if (colorOption == PropertyCardColor.DEFAULT) {
+                                                colors.surface
+                                            } else {
+                                                Color(colorOption.hexColor).copy(alpha = 0.24f)
+                                            }
+                                            val ringColor = if (isSelected) swatchTheme.accent else colors.border
+                                            val colorLabel = colorOption.localizedLabel(lang)
                                             Box(
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .size(14.dp)
+                                                    .size(48.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color(colorOption.hexColor).copy(alpha = 0.72f))
-                                            )
+                                                    .clickable {
+                                                        engine.updateValue(PropertyFormSchemaFactory.KEY_CARD_COLOR, colorOption.name)
+                                                    }
+                                                    .semantics { contentDescription = colorLabel }
+                                                    .testTag("property_color_${colorOption.name.lowercase()}")
+                                            ) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .clip(CircleShape)
+                                                        .background(swatchBg)
+                                                        .border(
+                                                            width = if (isSelected) 2.2.dp else 1.2.dp,
+                                                            color = ringColor,
+                                                            shape = CircleShape
+                                                        )
+                                                ) {
+                                                    if (isSelected) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Check,
+                                                            contentDescription = null,
+                                                            tint = swatchTheme.accent,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    } else if (colorOption != PropertyCardColor.DEFAULT) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(14.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color(colorOption.hexColor).copy(alpha = 0.72f))
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1679,51 +1691,41 @@ fun PropertyFormSheet(
                         }
                     }
                 }
+            },
+            onSubmitValid = { snapshot ->
+                draftSession.markSubmitted()
+                val resolvedExisting = existing ?: initialDraft?.targetRecordId?.let { targetId ->
+                    PropertyEntity(
+                        id = targetId,
+                        name = "",
+                        location = ""
+                    )
+                }
+                val submission = PropertyFormSchemaFactory.toSubmission(
+                    snapshot = snapshot,
+                    existing = resolvedExisting
+                )
+                if (onApproveWithDraft != null) {
+                    onApproveWithDraft(
+                        draftSession.initialDraftId,
+                        draftSession.draftUuid,
+                        submission.entity,
+                        submission.autoGenerateUnits,
+                        submission.defaultRentAmount,
+                        submission.defaultRentBasis
+                    )
+                } else if (onSaveWithConfig != null) {
+                    onSaveWithConfig(
+                        submission.entity,
+                        submission.autoGenerateUnits,
+                        submission.defaultRentAmount,
+                        submission.defaultRentBasis
+                    )
+                } else {
+                    onSave(submission.entity)
+                }
             }
-
-            if (errorMsg != null) {
-                Text(errorMsg!!, color = colors.error, style = MaterialTheme.typography.labelMedium)
-            }
-
-            Button(
-                onClick = {
-                    val floorsVal = floorsCountText.toIntOrNull()
-                    val unitsVal = unitsCountText.toIntOrNull()
-                    when {
-                        name.isBlank() -> errorMsg = "يرجى إدخال اسم العقار"
-                        floorsVal == null || floorsVal < 1 -> errorMsg = "يرجى إدخال عدد أدوار صحيح (1 على الأقل)"
-                        unitsVal == null || unitsVal < 1 -> errorMsg = "يرجى إدخال عدد وحدات صحيح (1 على الأقل)"
-                        else -> {
-                            val entity = PropertyEntity(
-                                id = existing?.id ?: 0,
-                                name = name.trim(),
-                                location = location.trim(),
-                                propertyType = selectedType.name,
-                                floorsCount = floorsVal.coerceIn(1, 200),
-                                expectedUnitsCount = unitsVal.coerceIn(1, 2000),
-                                notes = existing?.notes ?: "",
-                                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-                                imagePath = imagePath,
-                                cardColorKey = selectedColor.name
-                            )
-                            val parsedDefaultRent = defaultRentText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                            if (onSaveWithConfig != null) {
-                                onSaveWithConfig(entity, autoGenerateUnits, parsedDefaultRent, defaultRentBasis)
-                            } else {
-                                onSave(entity)
-                            }
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("save_property_button")
-            ) {
-                Text("حفظ العقار", color = Color.White, style = MaterialTheme.typography.titleMedium)
-            }
+        )
     }
 }
 
@@ -1736,6 +1738,7 @@ fun UnitFormSheet(
     onDismiss: () -> Unit,
     onSave: (UnitEntity) -> Unit
 ) {
+    val lang = LocalAppLanguage.current
     val colors = AppColors.current
     val unitNumberFocus = remember { FocusRequester() }
     val floorFocus = remember { FocusRequester() }
@@ -1743,7 +1746,7 @@ fun UnitFormSheet(
     val notesFocus = remember { FocusRequester() }
 
     var unitNumber by remember { mutableStateOf(existing?.unitNumber ?: "") }
-    var floor by remember { mutableStateOf(existing?.floor ?: "الأول") }
+    var floor by remember { mutableStateOf(existing?.floor ?: if (lang == "en") "1st" else "الأول") }
     var status by remember { mutableStateOf(existing?.statusEnum ?: UnitStatus.VACANT) }
     var rentAmountText by remember {
         mutableStateOf(
@@ -1768,7 +1771,7 @@ fun UnitFormSheet(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
             Text(
-                text = if (existing == null) "إضافة وحدة / شقة جديدة" else "تعديل تفاصيل الوحدة",
+                text = if (existing == null) tr("إضافة وحدة / شقة جديدة", "Add New Unit / Apt") else tr("تعديل تفاصيل الوحدة", "Edit Unit Details"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary
             )
@@ -1776,8 +1779,8 @@ fun UnitFormSheet(
             EmeraldTextField(
                 value = unitNumber,
                 onValueChange = { unitNumber = it; errorMsg = null },
-                label = "رقم الشقة / الوحدة",
-                placeholder = "مثال: 101 أو فيلا 3",
+                label = tr("رقم الشقة / الوحدة", "Unit / Apt Number"),
+                placeholder = tr("مثال: 101 أو فيلا 3", "e.g., 101 or Villa 3"),
                 required = true,
                 leadingIcon = Icons.Rounded.MeetingRoom,
                 imeAction = ImeAction.Next,
@@ -1788,7 +1791,11 @@ fun UnitFormSheet(
 
             if (isDuplicateNumber) {
                 Text(
-                    text = "تنبيه: رقم الوحدة \"${unitNumber.trim()}\" مسجل مسبقاً في هذا العقار",
+                    text = if (lang == "en") {
+                        "Warning: Unit \"${unitNumber.trim()}\" already exists in this property"
+                    } else {
+                        "تنبيه: رقم الوحدة \"${unitNumber.trim()}\" مسجل مسبقاً في هذا العقار"
+                    },
                     color = colors.error,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.testTag("unit_duplicate_error")
@@ -1798,8 +1805,8 @@ fun UnitFormSheet(
             EmeraldTextField(
                 value = floor,
                 onValueChange = { floor = it },
-                label = "الدور",
-                placeholder = "الأرضي / الأول / الثاني",
+                label = tr("الدور", "Floor"),
+                placeholder = tr("الأرضي / الأول / الثاني", "Ground / 1st / 2nd"),
                 leadingIcon = Icons.Rounded.Layers,
                 imeAction = ImeAction.Next,
                 focusRequester = floorFocus,
@@ -1809,18 +1816,18 @@ fun UnitFormSheet(
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 EmeraldDropdownSelector(
-                    label = "الحالة",
-                    selectedText = status.arabicLabel,
+                    label = tr("الحالة", "Status"),
+                    selectedText = status.localizedLabel(lang),
                     options = UnitStatus.entries,
-                    optionLabel = { it.arabicLabel },
+                    optionLabel = { it.localizedLabel(lang) },
                     onSelect = { status = it },
                     modifier = Modifier.weight(1f)
                 )
                 EmeraldDropdownSelector(
-                    label = "دورة التسعير",
-                    selectedText = rentBasis.arabicLabel,
+                    label = tr("دورة التسعير", "Billing Basis"),
+                    selectedText = rentBasis.localizedLabel(lang),
                     options = RentBasis.entries,
-                    optionLabel = { it.arabicLabel },
+                    optionLabel = { it.localizedLabel(lang) },
                     onSelect = { rentBasis = it },
                     modifier = Modifier.weight(1f)
                 )
@@ -1835,9 +1842,9 @@ fun UnitFormSheet(
                 ) {
                     Text(
                         text = if (status == UnitStatus.NOT_ELIGIBLE) {
-                            "الوحدة غير المؤهلة للتأجير لا تظهر كوحدة متاحة للتسكين ولا تدخل ضمن حساب الوحدات المتاحة للإيجار."
+                            tr("الوحدة غير المؤهلة للتأجير لا تظهر كوحدة متاحة للتسكين ولا تدخل ضمن حساب الوحدات المتاحة للإيجار.", "Ineligible units are excluded from available units and occupancy calculations.")
                         } else {
-                            "الوحدة تحت الصيانة ولا تُحتسب ضمن الوحدات الشاغرة الجاهزة للتأجير حتى تعود لحالة شاغرة."
+                            tr("الوحدة تحت الصيانة ولا تُحتسب ضمن الوحدات الشاغرة الجاهزة للتأجير حتى تعود لحالة شاغرة.", "Units under maintenance cannot be leased until marked vacant.")
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (status == UnitStatus.MAINTENANCE) colors.error else colors.textMuted,
@@ -1849,7 +1856,7 @@ fun UnitFormSheet(
             EmeraldTextField(
                 value = rentAmountText,
                 onValueChange = { rentAmountText = it; errorMsg = null },
-                label = "القيمة الإيجارية",
+                label = tr("القيمة الإيجارية", "Rent Amount"),
                 placeholder = "35000",
                 required = status.isLeasable,
                 keyboardType = KeyboardType.Decimal,
@@ -1862,8 +1869,8 @@ fun UnitFormSheet(
             EmeraldTextField(
                 value = notes,
                 onValueChange = { notes = it },
-                label = "ملاحظات الوحدة (اختياري)",
-                placeholder = "تفاصيل المساحة، التكييف، أو سبب الحالة...",
+                label = tr("ملاحظات الوحدة (اختياري)", "Unit Notes (Optional)"),
+                placeholder = tr("تفاصيل المساحة، التكييف، أو سبب الحالة...", "Area details, AC, or status notes..."),
                 leadingIcon = Icons.Rounded.Notes,
                 imeAction = ImeAction.Done,
                 focusRequester = notesFocus,
@@ -1875,6 +1882,15 @@ fun UnitFormSheet(
                 Text(errorMsg!!, color = colors.error, style = MaterialTheme.typography.labelMedium)
             }
 
+            val errNoNum = tr("يرجى إدخال رقم الشقة أو الوحدة", "Please enter a unit or apartment number")
+            val errDupNum = if (lang == "en") {
+                "Unit \"${unitNumber.trim()}\" already exists in this property"
+            } else {
+                "رقم الوحدة \"${unitNumber.trim()}\" مسجل مسبقاً في هذا العقار، يرجى اختيار رقم آخر"
+            }
+            val errBadRent = tr("يرجى إدخال قيمة إيجارية صحيحة", "Please enter a valid rent amount")
+            val errZeroRent = tr("يرجى إدخال قيمة إيجارية أكبر من صفر", "Please enter a rent amount greater than zero")
+
             Button(
                 onClick = {
                     val trimmedNum = unitNumber.trim()
@@ -1884,25 +1900,17 @@ fun UnitFormSheet(
                         rentAmountText.toDoubleOrNull()
                     }
                     when {
-                        trimmedNum.isBlank() -> {
-                            errorMsg = "يرجى إدخال رقم الشقة أو الوحدة"
-                        }
-                        isDuplicateNumber -> {
-                            errorMsg = "رقم الوحدة \"$trimmedNum\" مسجل مسبقاً في هذا العقار، يرجى اختيار رقم آخر"
-                        }
-                        parsedRent == null || parsedRent < 0.0 -> {
-                            errorMsg = "يرجى إدخال قيمة إيجارية صحيحة"
-                        }
-                        existing == null && status == UnitStatus.VACANT && parsedRent <= 0.0 -> {
-                            errorMsg = "يرجى إدخال قيمة إيجارية أكبر من صفر"
-                        }
+                        trimmedNum.isBlank() -> errorMsg = errNoNum
+                        isDuplicateNumber -> errorMsg = errDupNum
+                        parsedRent == null || parsedRent < 0.0 -> errorMsg = errBadRent
+                        existing == null && status == UnitStatus.VACANT && parsedRent <= 0.0 -> errorMsg = errZeroRent
                         else -> {
                             onSave(
                                 UnitEntity(
                                     id = existing?.id ?: 0,
                                     propertyId = existing?.propertyId ?: propertyId,
                                     unitNumber = trimmedNum,
-                                    floor = floor.trim().ifBlank { "الأول" },
+                                    floor = floor.trim().ifBlank { if (lang == "en") "1st" else "الأول" },
                                     status = status.name,
                                     rentAmount = parsedRent,
                                     rentBasis = rentBasis.name,
@@ -1919,7 +1927,7 @@ fun UnitFormSheet(
                     .height(52.dp)
                     .testTag("save_unit_button")
             ) {
-                Text("حفظ الوحدة", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text(tr("حفظ الوحدة", "Save Unit"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
             }
     }
 }

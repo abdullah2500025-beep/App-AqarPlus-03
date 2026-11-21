@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.EventNote
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -59,16 +61,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.DashboardQuickShortcut
 import com.example.data.local.PaymentStatus
 import com.example.data.local.UnitStatus
-import com.example.domain.payments.PaymentScheduleEngine
-import com.example.domain.payments.SaudiCalendar
+import com.example.localization.localizedLabel
+import com.example.localization.localizedSubtitle
+import com.example.localization.localizedTitle
+import com.example.localization.tr
 import com.example.ui.MainUiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalBottomBarClearance
+import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
 import com.example.ui.components.PropertyAvatar
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.resolvePropertyCardColors
 import com.example.utils.Formatters
 
@@ -79,11 +87,16 @@ fun DashboardScreen(
     onAddPaymentClick: () -> Unit,
     onAddMaintenanceClick: () -> Unit = {},
     onAddTaskClick: () -> Unit = {},
+    onAddPropertyClick: () -> Unit = {},
+    onAddLeadClick: () -> Unit = {},
     onOpenFinancials: () -> Unit,
     onOpenProperties: () -> Unit,
     onExportPdf: () -> Unit,
-    onExportExcel: () -> Unit
+    onExportExcel: () -> Unit,
+    isRouteActive: Boolean = true
 ) {
+    val lang = LocalAppLanguage.current
+    val isEn = lang == "en"
     val colors = AppColors.current
     val metrics = uiState.metrics
     val currency = uiState.settings.currencySymbol
@@ -92,14 +105,24 @@ fun DashboardScreen(
         animationSpec = tween(durationMillis = 500),
         label = "occupancy_progress"
     )
-    val now = System.currentTimeMillis()
     val attentionPayments = uiState.payments
-        .filter { !it.isCancelled && !it.isPaidInFull && it.effectiveRemainingAmount > 0.0 }
+        .filter { it.statusEnum != PaymentStatus.PAID }
         .take(4)
+
+    val listState = rememberLazyListState()
+    val propertiesRowState = rememberLazyListState()
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = effectiveRouteActive,
+        listState = listState,
+        additionalLazyListStates = listOf(propertiesRowState)
+    )
 
     val bottomClearance = LocalBottomBarClearance.current
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
@@ -117,15 +140,15 @@ fun DashboardScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .shadow(
-                        elevation = 12.dp,
+                        elevation = if (colors.isDark) 4.dp else 10.dp,
                         shape = RoundedCornerShape(20.dp),
-                        ambientColor = colors.primary.copy(alpha = 0.25f),
-                        spotColor = colors.primary.copy(alpha = 0.25f)
+                        ambientColor = colors.heroGradientStart.copy(alpha = 0.28f),
+                        spotColor = colors.heroGradientEnd.copy(alpha = 0.28f)
                     )
                     .clip(RoundedCornerShape(20.dp))
                     .background(
                         Brush.linearGradient(
-                            colors = listOf(colors.primary, colors.primaryDeep)
+                            colors = listOf(colors.heroGradientStart, colors.heroGradientEnd)
                         )
                     )
             ) {
@@ -137,19 +160,22 @@ fun DashboardScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "إجمالي الدخل المحصل",
+                                text = tr("إجمالي الدخل المحصل", "Total Collected Income"),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = Color.White.copy(alpha = 0.88f)
+                                color = colors.onHero.copy(alpha = 0.88f)
                             )
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color.White.copy(alpha = 0.16f)
+                                color = colors.onHero.copy(alpha = 0.16f)
                             ) {
                                 Text(
-                                    text = uiState.settings.currencyCode,
+                                    text = currency,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.onHero,
+                                    modifier = Modifier
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .testTag("hero_currency_badge")
                                 )
                             }
                         }
@@ -158,11 +184,11 @@ fun DashboardScreen(
                         Text(
                             text = Formatters.formatAmount(metrics.totalCollected, currency),
                             style = MaterialTheme.typography.displayLarge,
-                            color = Color.White
+                            color = colors.onHero
                         )
 
                         Spacer(modifier = Modifier.height(16.dp))
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+                        HorizontalDivider(color = colors.onHero.copy(alpha = 0.16f))
                         Spacer(modifier = Modifier.height(14.dp))
 
                         Row(
@@ -170,27 +196,33 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             HeroSubMetric(
-                                label = "تحصيل هذا الشهر",
+                                label = tr("تحصيل هذا الشهر", "This Month"),
                                 value = Formatters.formatAmount(metrics.monthlyCollected, currency),
                                 icon = Icons.Rounded.ArrowDownward,
                                 iconTint = Color(0xFF86EFAC),
+                                labelColor = colors.onHero.copy(alpha = 0.82f),
+                                valueColor = colors.onHero,
+                                badgeBg = colors.onHero.copy(alpha = 0.14f),
                                 modifier = Modifier.weight(1f)
                             )
                             Box(
                                 modifier = Modifier
                                     .width(1.dp)
                                     .height(38.dp)
-                                    .background(Color.White.copy(alpha = 0.15f))
+                                    .background(colors.onHero.copy(alpha = 0.16f))
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             HeroSubMetric(
-                                label = "مستحق / متأخر",
+                                label = tr("مستحق / متأخر", "Due / Overdue"),
                                 value = Formatters.formatAmount(
                                     metrics.totalPending + metrics.totalOverdue,
                                     currency
                                 ),
                                 icon = Icons.Rounded.ArrowUpward,
                                 iconTint = Color(0xFFFDE68A),
+                                labelColor = colors.onHero.copy(alpha = 0.82f),
+                                valueColor = colors.onHero,
+                                badgeBg = colors.onHero.copy(alpha = 0.14f),
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -199,7 +231,7 @@ fun DashboardScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.14f))
+                            .background(Color.Black.copy(alpha = 0.16f))
                             .clickable(onClick = onOpenFinancials)
                             .padding(horizontal = 20.dp, vertical = 12.dp)
                             .testTag("hero_view_financials"),
@@ -207,14 +239,14 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "عرض السندات والتقرير المالي المفصل",
+                            text = tr("عرض السندات والتقرير المالي المفصل", "View Receipts & Financial Report"),
                             style = MaterialTheme.typography.labelLarge,
-                            color = Color.White
+                            color = colors.onHero
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = "عرض السندات",
-                            tint = Color.White,
+                            contentDescription = tr("عرض السندات", "View Receipts"),
+                            tint = colors.onHero,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -222,59 +254,40 @@ fun DashboardScreen(
             }
         }
 
-        // 2. Quick Access Buttons
+        // 2. Quick Access Buttons (Customizable 4 shortcuts from MoreScreen)
         item {
+            val activeShortcuts = DashboardQuickShortcut.normalize(uiState.settings.dashboardQuickShortcuts)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "الوصول السريع",
+                    text = tr("الوصول السريع", "Quick Access"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = colors.textPrimary
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    QuickActionCard(
-                        icon = Icons.Rounded.PersonAdd,
-                        title = "إضافة مستأجر جديد",
-                        subtitle = "تسجيل عقد وجدولة",
-                        accentColor = colors.primary,
-                        testTag = "dash_add_tenant",
-                        onClick = onAddTenantClick,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickActionCard(
-                        icon = Icons.Rounded.ReceiptLong,
-                        title = "إصدار سند قبض",
-                        subtitle = "تحصيل إيجار أو رسوم",
-                        accentColor = colors.primary,
-                        testTag = "dash_add_receipt",
-                        onClick = onAddPaymentClick,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    QuickActionCard(
-                        icon = Icons.Rounded.Build,
-                        title = "بلاغ صيانة",
-                        subtitle = "تسجيل عطل أو مصروف",
-                        accentColor = colors.tertiary,
-                        testTag = "dash_add_maintenance",
-                        onClick = onAddMaintenanceClick,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickActionCard(
-                        icon = Icons.Rounded.EventNote,
-                        title = "إنشاء مهمة",
-                        subtitle = "موعد أو تذكير بالتقويم",
-                        accentColor = colors.secondary,
-                        testTag = "dash_add_task",
-                        onClick = onAddTaskClick,
-                        modifier = Modifier.weight(1f)
-                    )
+                activeShortcuts.chunked(2).forEach { rowShortcuts ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowShortcuts.forEach { shortcut ->
+                            val (icon, accentColor, onClickAction) = when (shortcut) {
+                                DashboardQuickShortcut.ADD_TENANT -> Triple(Icons.Rounded.PersonAdd, colors.primaryAccent, onAddTenantClick)
+                                DashboardQuickShortcut.ADD_PROPERTY -> Triple(Icons.Rounded.Apartment, colors.primaryAccent, onAddPropertyClick)
+                                DashboardQuickShortcut.ADD_PAYMENT -> Triple(Icons.Rounded.ReceiptLong, colors.primaryAccent, onAddPaymentClick)
+                                DashboardQuickShortcut.ADD_MAINTENANCE -> Triple(Icons.Rounded.Build, colors.tertiary, onAddMaintenanceClick)
+                                DashboardQuickShortcut.ADD_TASK -> Triple(Icons.Rounded.EventNote, colors.secondaryAccent, onAddTaskClick)
+                                DashboardQuickShortcut.ADD_LEAD -> Triple(Icons.Rounded.GroupAdd, colors.secondaryAccent, onAddLeadClick)
+                            }
+                            QuickActionCard(
+                                icon = icon,
+                                title = shortcut.localizedTitle(lang),
+                                subtitle = shortcut.localizedSubtitle(lang),
+                                accentColor = accentColor,
+                                testTag = shortcut.testTag,
+                                onClick = onClickAction,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -285,6 +298,7 @@ fun DashboardScreen(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
@@ -302,26 +316,26 @@ fun DashboardScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.primary.copy(alpha = 0.12f)),
+                                    .background(colors.primaryAccent.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Apartment,
                                     contentDescription = null,
-                                    tint = colors.primary,
+                                    tint = colors.primaryAccent,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "إحصائيات العقارات والوحدات",
+                                    text = tr("إحصائيات العقارات والوحدات", "Portfolio Statistics"),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = colors.textPrimary
                                 )
                                 Text(
-                                    text = "نسبة الإشغال الحالية للمحفظة",
+                                    text = tr("نسبة الإشغال الحالية للمحفظة", "Current portfolio occupancy"),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.textMuted
                                 )
@@ -329,13 +343,13 @@ fun DashboardScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = colors.primary.copy(alpha = 0.12f)
+                            color = colors.primaryAccent.copy(alpha = 0.14f)
                         ) {
                             Text(
-                                text = "${(metrics.occupancyRate * 100).toInt()}%",
+                                text = Formatters.formatPercent((metrics.occupancyRate * 100).toDouble()),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = colors.primary,
+                                color = colors.primaryAccent,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                             )
                         }
@@ -348,7 +362,7 @@ fun DashboardScreen(
                             .fillMaxWidth()
                             .height(10.dp)
                             .clip(RoundedCornerShape(999.dp)),
-                        color = colors.primary,
+                        color = colors.primaryAccent,
                         trackColor = colors.progressTrack,
                         strokeCap = StrokeCap.Round
                     )
@@ -361,16 +375,16 @@ fun DashboardScreen(
                     ) {
                         PortfolioStatTile(
                             icon = Icons.Rounded.Apartment,
-                            label = "إجمالي العقارات",
-                            count = metrics.totalProperties.toString(),
-                            iconTint = colors.primary,
+                            label = tr("إجمالي العقارات", "Total Properties"),
+                            count = Formatters.formatCount(metrics.totalProperties),
+                            iconTint = colors.primaryAccent,
                             containerBg = colors.surfaceSubtle,
                             modifier = Modifier.weight(1f)
                         )
                         PortfolioStatTile(
                             icon = Icons.Rounded.DoorFront,
-                            label = "إجمالي الوحدات",
-                            count = metrics.totalUnits.toString(),
+                            label = tr("إجمالي الوحدات", "Total Units"),
+                            count = Formatters.formatCount(metrics.totalUnits),
                             iconTint = colors.textPrimary,
                             containerBg = colors.surfaceSubtle,
                             modifier = Modifier.weight(1f)
@@ -383,16 +397,16 @@ fun DashboardScreen(
                     ) {
                         PortfolioStatTile(
                             icon = Icons.Rounded.CheckCircle,
-                            label = "الوحدات المشغولة",
-                            count = metrics.occupiedUnits.toString(),
+                            label = tr("الوحدات المشغولة", "Occupied Units"),
+                            count = Formatters.formatCount(metrics.occupiedUnits),
                             iconTint = colors.successText,
                             containerBg = colors.successBg,
                             modifier = Modifier.weight(1f)
                         )
                         PortfolioStatTile(
                             icon = Icons.Rounded.MeetingRoom,
-                            label = "الشاغرة المتاحة",
-                            count = metrics.vacantUnits.toString(),
+                            label = tr("الشاغرة المتاحة", "Available Vacant"),
+                            count = Formatters.formatCount(metrics.vacantUnits),
                             iconTint = colors.tertiary,
                             containerBg = colors.amberBackground,
                             modifier = Modifier.weight(1f)
@@ -401,10 +415,10 @@ fun DashboardScreen(
                     if (metrics.maintenanceUnits > 0 || metrics.notEligibleUnits > 0) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = buildString {
-                                append("قيد الصيانة: ${metrics.maintenanceUnits}")
-                                append(" • غير مؤهلة للتأجير: ${metrics.notEligibleUnits}")
-                                append(" • المؤهلة للإشغال: ${metrics.leasableUnits}")
+                            text = if (isEn) {
+                                "Maintenance: ${Formatters.formatCount(metrics.maintenanceUnits)} • Ineligible: ${Formatters.formatCount(metrics.notEligibleUnits)} • Leasable: ${Formatters.formatCount(metrics.leasableUnits)}"
+                            } else {
+                                "قيد الصيانة: ${metrics.maintenanceUnits} • غير مؤهلة للتأجير: ${metrics.notEligibleUnits} • المؤهلة للإشغال: ${metrics.leasableUnits}"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textMuted
@@ -424,14 +438,14 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "ملخص العقارات",
+                            text = tr("ملخص العقارات", "Properties Summary"),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "إدارة الكل",
+                            text = tr("إدارة الكل", "Manage All"),
                             style = MaterialTheme.typography.labelLarge,
-                            color = colors.primary,
+                            color = colors.primaryAccent,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(onClick = onOpenProperties)
@@ -439,7 +453,10 @@ fun DashboardScreen(
                         )
                     }
 
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(
+                        state = propertiesRowState,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         items(uiState.properties, key = { it.id }) { prop ->
                             val propUnits = uiState.units.filter { it.propertyId == prop.id }
                             val occupied = propUnits.count { it.statusEnum == UnitStatus.OCCUPIED }
@@ -478,7 +495,7 @@ fun DashboardScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = prop.location.ifBlank { prop.typeEnum.arabicLabel },
+                                                text = prop.location.ifBlank { prop.typeEnum.localizedLabel(lang) },
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = colors.textMuted,
                                                 maxLines = 1,
@@ -492,12 +509,12 @@ fun DashboardScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = "مشغول: $occupied",
+                                            text = if (isEn) "Occupied: ${Formatters.formatCount(occupied)}" else "مشغول: $occupied",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = propCardColors.accent
                                         )
                                         Text(
-                                            text = "شاغر: $vacant",
+                                            text = if (isEn) "Vacant: ${Formatters.formatCount(vacant)}" else "شاغر: $vacant",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = if (vacant > 0) colors.tertiary else colors.textMuted
                                         )
@@ -506,8 +523,12 @@ fun DashboardScreen(
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
                                             text = listOfNotNull(
-                                                maintenance.takeIf { it > 0 }?.let { "صيانة: $it" },
-                                                notEligible.takeIf { it > 0 }?.let { "غير مؤهلة: $it" }
+                                                maintenance.takeIf { it > 0 }?.let {
+                                                    if (isEn) "Maint: ${Formatters.formatCount(it)}" else "صيانة: $it"
+                                                },
+                                                notEligible.takeIf { it > 0 }?.let {
+                                                    if (isEn) "Ineligible: ${Formatters.formatCount(it)}" else "غير مؤهلة: $it"
+                                                }
                                             ).joinToString(" • "),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.textMuted,
@@ -559,18 +580,21 @@ fun DashboardScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (hasOverdue) {
-                                    "متأخرات مستحقة بقيمة ${Formatters.formatAmount(metrics.totalOverdue, currency)}"
+                                    if (isEn) "Overdue payments of ${Formatters.formatAmount(metrics.totalOverdue, currency)}"
+                                    else "متأخرات مستحقة بقيمة ${Formatters.formatAmount(metrics.totalOverdue, currency)}"
                                 } else {
-                                    "توجد ${metrics.vacantUnits} وحدات شاغرة جاهزة للتأجير"
+                                    if (isEn) "${Formatters.formatCount(metrics.vacantUnits)} vacant units ready to lease"
+                                    else "توجد ${metrics.vacantUnits} وحدات شاغرة جاهزة للتأجير"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.amberText
                             )
                             Text(
                                 text = if (metrics.vacantUnits > 0 && hasOverdue) {
-                                    "كما توجد ${metrics.vacantUnits} وحدات فارغة متاحة للتسكين"
+                                    if (isEn) "Also ${Formatters.formatCount(metrics.vacantUnits)} vacant units available"
+                                    else "كما توجد ${metrics.vacantUnits} وحدات فارغة متاحة للتسكين"
                                 } else {
-                                    "اضغط للمراجعة واتخاذ إجراء سريع"
+                                    tr("اضغط للمراجعة واتخاذ إجراء سريع", "Tap to review and take quick action")
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.amberText.copy(alpha = 0.85f)
@@ -578,7 +602,7 @@ fun DashboardScreen(
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = "انتقال",
+                            contentDescription = tr("انتقال", "Go"),
                             tint = colors.amberText
                         )
                     }
@@ -592,6 +616,7 @@ fun DashboardScreen(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -602,7 +627,7 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "تصدير التقارير:",
+                        text = tr("تصدير التقارير:", "Export Reports:"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.textPrimary
                     )
@@ -632,14 +657,14 @@ fun DashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "الدفعات المستحقة والمتأخرة",
+                    text = tr("الدفعات المستحقة والمتأخرة", "Due & Overdue Payments"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "عرض الكل",
+                    text = tr("عرض الكل", "View All"),
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.primary,
+                    color = colors.primaryAccent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenFinancials)
@@ -652,21 +677,19 @@ fun DashboardScreen(
             item {
                 EmptyStateCard(
                     icon = Icons.Rounded.Description,
-                    title = "لا توجد دفعات معلقة أو متأخرة",
-                    subtitle = "جميع السندات الحالية مسددة أو لم يتم تسجيل مطالبات بعد.",
-                    actionLabel = "إصدار سند قبض",
+                    title = tr("لا توجد دفعات معلقة أو متأخرة", "No Pending or Overdue Payments"),
+                    subtitle = tr("جميع السندات الحالية مسددة أو لم يتم تسجيل مطالبات بعد.", "All current receipts are settled or none recorded yet."),
+                    actionLabel = tr("إصدار سند قبض", "Issue Payment Receipt"),
                     onActionClick = onAddPaymentClick
                 )
             }
         } else {
             items(attentionPayments, key = { it.id }) { payment ->
-                val isOverdue = PaymentScheduleEngine.isPaymentOverdue(payment, now)
-                val daysLate = if (isOverdue) SaudiCalendar.daysOverdue(payment.dueDateMillis, now) else 0
-                val remaining = payment.effectiveRemainingAmount
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.surface,
-                    border = BorderStroke(1.dp, if (isOverdue) colors.error.copy(alpha = 0.35f) else colors.border),
+                    border = BorderStroke(1.dp, colors.border),
+                    shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
@@ -686,29 +709,25 @@ fun DashboardScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(2.dp))
-                            val lateSuffix = if (daysLate > 0) " • متأخر $daysLate يوم" else ""
                             Text(
-                                text = "${payment.categoryEnum.arabicLabel} • استحقاق ${Formatters.formatDate(payment.dueDateMillis)}$lateSuffix",
+                                text = if (isEn) {
+                                    "${payment.categoryEnum.localizedLabel(lang)} • Due ${Formatters.formatDate(payment.dueDateMillis)}"
+                                } else {
+                                    "${payment.categoryEnum.arabicLabel} • استحقاق ${Formatters.formatDate(payment.dueDateMillis)}"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (daysLate > 0) colors.error else colors.textMuted
+                                color = colors.textMuted
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = Formatters.formatAmount(remaining, currency),
+                                text = Formatters.formatAmount(payment.amount, currency),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.textPrimary
                             )
-                            if (payment.statusEnum == PaymentStatus.PARTIALLY_PAID) {
-                                Text(
-                                    text = "متبقي من ${Formatters.formatAmount(payment.amount, currency)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.primary
-                                )
-                            }
                             Spacer(modifier = Modifier.height(4.dp))
-                            PaymentStatusPill(payment.status, payment.statusEnum.arabicLabel)
+                            PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
                         }
                     }
                 }
@@ -725,6 +744,9 @@ private fun HeroSubMetric(
     value: String,
     icon: ImageVector,
     iconTint: Color,
+    labelColor: Color,
+    valueColor: Color,
+    badgeBg: Color,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -735,7 +757,7 @@ private fun HeroSubMetric(
             modifier = Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.14f)),
+                .background(badgeBg),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -750,13 +772,13 @@ private fun HeroSubMetric(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.8f)
+                color = labelColor
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = valueColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -778,7 +800,8 @@ private fun QuickActionCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = colors.surface,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.3f)),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.36f)),
+        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
         modifier = modifier
             .heightIn(min = 74.dp)
             .clip(RoundedCornerShape(16.dp))
@@ -793,7 +816,7 @@ private fun QuickActionCard(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(accentColor.copy(alpha = 0.12f)),
+                    .background(accentColor.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -883,8 +906,8 @@ private fun ExportChip(
     val colors = AppColors.current
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = colors.primary.copy(alpha = 0.1f),
-        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.28f)),
+        color = colors.primaryAccent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.34f)),
         modifier = modifier
             .height(44.dp)
             .clip(RoundedCornerShape(10.dp))
@@ -898,14 +921,14 @@ private fun ExportChip(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = colors.primary,
+                tint = colors.primaryAccent,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = colors.primary
+                color = colors.primaryAccent
             )
         }
     }

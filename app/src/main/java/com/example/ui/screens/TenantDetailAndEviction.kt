@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,18 +41,15 @@ import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Handshake
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Payments
@@ -72,7 +70,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -106,40 +103,43 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import com.example.data.local.PaymentCategory
-import com.example.data.local.PaymentCollectionEntity
 import com.example.data.local.PaymentCycle
 import com.example.data.local.PaymentEntity
-import com.example.data.local.PaymentMethod
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyCardColor
 import com.example.data.local.TenantEntity
-import com.example.domain.payments.MoneyMath
-import com.example.domain.payments.PaymentScheduleEngine
-import com.example.domain.payments.RentInputMode
-import com.example.domain.payments.SaudiCalendar
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDatePickerDialog
-import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
 import com.example.ui.components.PropertyAvatar
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
+import com.example.ui.components.emeraldFilterChipBorder
+import com.example.ui.components.emeraldFilterChipColors
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.resolvePropertyCardColors
+import com.example.localization.formatUnitDisplayNumber
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
+import com.example.localization.tr
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import java.io.File
 import java.util.Calendar
 
-private enum class TenantDetailSection(val label: String, val icon: ImageVector) {
-    OVERVIEW("البيانات والعقد", Icons.Rounded.Person),
-    UTILITIES_NOTES("المرافق والملاحظات", Icons.Rounded.Bolt),
-    DOCUMENTS("المستندات", Icons.Rounded.Description),
-    PAYMENTS("السندات", Icons.Rounded.Payments),
-    ACTIONS("إجراءات العقد", Icons.Rounded.Tune)
+private enum class TenantDetailSection(val arabicLabel: String, val englishLabel: String, val icon: ImageVector) {
+    OVERVIEW("البيانات والعقد", "Profile & Lease", Icons.Rounded.Person),
+    UTILITIES_NOTES("المرافق والملاحظات", "Utilities & Notes", Icons.Rounded.Bolt),
+    DOCUMENTS("المستندات", "Documents", Icons.Rounded.Description),
+    PAYMENTS("السندات", "Receipts", Icons.Rounded.Payments),
+    ACTIONS("إجراءات العقد", "Lease Actions", Icons.Rounded.Tune);
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -157,19 +157,35 @@ fun TenantDetailScreen(
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit,
     onAddPaymentForTenant: (TenantEntity) -> Unit,
     onBack: () -> Unit,
-    onRecordCollection: (Long, Double, PaymentMethod, Long, String) -> Unit = { _, _, _, _, _ -> },
-    onEditInstallment: (Long, Long, Double, String) -> Unit = { _, _, _, _ -> },
-    onCancelInstallment: (Long, String) -> Unit = { _, _ -> },
-    onAddFutureInstallment: (TenantEntity, Long, Double, PaymentCategory, String) -> Unit = { _, _, _, _, _ -> },
-    onRenewContractExtended: ((TenantEntity, Long, Double, Long?, PaymentCycle?, RentInputMode) -> Unit)? = null,
-    onExportCollectionReceiptPdf: (PaymentEntity, PaymentCollectionEntity, Boolean) -> Unit = { payment, _, viaWa ->
-        onExportSingleReceiptPdf(payment, viaWa)
-    }
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val currency = uiState.settings.currencySymbol
+
+    var selectedSection by remember { mutableStateOf(TenantDetailSection.OVERVIEW) }
+    var showIdFullImage by remember { mutableStateOf(false) }
+    var showRenewDialog by remember { mutableStateOf(false) }
+    var showVacateDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var showNotesDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val sectionStripScrollState = rememberScrollState()
+
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState,
+        scrollStates = listOf(sectionStripScrollState)
+    ) {
+        selectedSection = TenantDetailSection.OVERVIEW
+        showIdFullImage = false
+        showRenewDialog = false
+        showVacateDialog = false
+        showDeleteDialog = false
+        showNotesDialog = false
+    }
 
     val tenant = uiState.tenants.find { it.id == tenantId }
     if (tenant == null) {
@@ -182,9 +198,9 @@ fun TenantDetailScreen(
         ) {
             EmptyStateCard(
                 icon = Icons.Rounded.WarningAmber,
-                title = "سجل المستأجر غير متاح",
-                subtitle = "ربما تم حذف هذا السجل.",
-                actionLabel = "العودة",
+                title = tr("سجل المستأجر غير متاح", "Tenant Record Unavailable"),
+                subtitle = tr("ربما تم حذف هذا السجل.", "This record may have been deleted."),
+                actionLabel = tr("العودة", "Go Back"),
                 onActionClick = onBack
             )
         }
@@ -197,29 +213,19 @@ fun TenantDetailScreen(
         uiState.customSchedules.filter { it.tenantId == tenant.id }
     }
     val tenantPayments = remember(uiState.payments, tenant.id) {
-        uiState.payments.filter { it.tenantId == tenant.id }.sortedBy { it.dueDateMillis }
+        uiState.payments.filter { it.tenantId == tenant.id }
     }
-    val tenantCollections = remember(uiState.paymentCollections, tenant.id) {
-        uiState.paymentCollections.filter { it.tenantId == tenant.id }
+    val tenantRoles = remember(uiState.personUnitRoles, tenant.id) {
+        uiState.personUnitRoles.filter { it.tenantId == tenant.id }
     }
-    val tenantAuditLogs = remember(uiState.contractAuditLogs, tenant.id) {
-        uiState.contractAuditLogs.filter { it.tenantId == tenant.id }
+    val tenantImportedAttachments = remember(uiState.importedAttachments, tenant.id) {
+        uiState.importedAttachments.filter { it.tenantId == tenant.id }
     }
 
     val now = System.currentTimeMillis()
-    val thirtyDays = 30L * SaudiCalendar.DAY_MILLIS
+    val thirtyDays = 30L * 86_400_000L
     val isExpired = !tenant.isActive || tenant.leaseEndMillis < now
     val isExpiringSoon = tenant.isActive && tenant.leaseEndMillis >= now && (tenant.leaseEndMillis - now) <= thirtyDays
-
-    var selectedSection by remember { mutableStateOf(TenantDetailSection.OVERVIEW) }
-    var showIdFullImage by remember { mutableStateOf(false) }
-    var showRenewDialog by remember { mutableStateOf(false) }
-    var showVacateDialog by remember { mutableStateOf(false) }
-    var showDeleteDialog by remember { mutableStateOf(false) }
-    var showNotesDialog by remember { mutableStateOf(false) }
-    var collectingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
-    var editingPayment by remember { mutableStateOf<PaymentEntity?>(null) }
-    var showAddInstallmentDialog by remember { mutableStateOf(false) }
 
     val extraDocPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -244,11 +250,12 @@ fun TenantDetailScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Compact Profile Hero Card
         item {
@@ -267,7 +274,7 @@ fun TenantDetailScreen(
                 border = BorderStroke(1.dp, propCardColors.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -313,8 +320,11 @@ fun TenantDetailScreen(
                                     Text(
                                         text = listOfNotNull(
                                             property?.name,
-                                            unit?.let { "وحدة ${it.unitNumber}" }
-                                        ).joinToString(" • ").ifBlank { "غير مرتبط بوحدة حالياً" },
+                                            unit?.let {
+                                                val unitNum = formatUnitDisplayNumber(it.unitNumber, lang)
+                                                if (lang == "en") "Unit $unitNum" else "وحدة $unitNum"
+                                            }
+                                        ).joinToString(" • ").ifBlank { lLang(lang, "غير مرتبط بوحدة حالياً", "Not currently linked to a unit") },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textMuted,
                                         maxLines = 1,
@@ -326,13 +336,13 @@ fun TenantDetailScreen(
 
                         when {
                             tenant.evictedAtMillis != null && !tenant.isActive ->
-                                StatusPill("تم الإخلاء", colors.errorContainer, colors.error)
+                                StatusPill(tr("تم الإخلاء", "Vacated"), colors.errorContainer, colors.error)
                             isExpired ->
-                                StatusPill("منتهي", colors.errorContainer, colors.error)
+                                StatusPill(tr("منتهي", "Expired"), colors.errorContainer, colors.error)
                             isExpiringSoon ->
-                                StatusPill("قريب الانتهاء", colors.amberBackground, colors.amberText, colors.amberBorder)
+                                StatusPill(tr("قريب الانتهاء", "Expiring Soon"), colors.amberBackground, colors.amberText, colors.amberBorder)
                             else ->
-                                StatusPill("عقد نشط", colors.successBg, colors.successText, colors.successBorder)
+                                StatusPill(tr("عقد نشط", "Active Lease"), colors.successBg, colors.successText, colors.successBorder)
                         }
                     }
 
@@ -351,22 +361,24 @@ fun TenantDetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text("قيمة الإيجار", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                Text(tr("قيمة الإيجار", "Rent Amount"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                                 Text(
                                     Formatters.formatAmount(tenant.rentAmount, currency),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = colors.primary
+                                    color = colors.primaryAccent
                                 )
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("الدورة", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                                Text(tenant.cycleEnum.arabicLabel, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                                Text(tr("الدورة", "Cycle"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                Text(tenant.cycleEnum.localizedLabel(lang), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("صلاحية العقد", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                Text(tr("صلاحية العقد", "Lease Validity"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                                 Text(
-                                    text = if (heroDaysRemaining >= 0) "$heroDaysRemaining يوم" else "منتهي",
+                                    text = if (heroDaysRemaining >= 0) {
+                                        if (lang == "en") "$heroDaysRemaining days" else "$heroDaysRemaining يوم"
+                                    } else tr("منتهي", "Expired"),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = if (heroDaysRemaining > 30) colors.successText else if (heroDaysRemaining >= 0) colors.amberText else colors.error
@@ -391,23 +403,23 @@ fun TenantDetailScreen(
                         ) {
                             Icon(Icons.Rounded.Call, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("اتصال", color = colors.onPrimary)
+                            Text(tr("اتصال", "Call"), color = colors.onPrimary)
                         }
                         OutlinedButton(
                             onClick = {
                                 ReportExporter.shareTextToWhatsApp(
                                     context = context,
-                                    message = "مرحباً ${tenant.fullName}، ",
+                                    message = if (lang == "en") "Hello ${tenant.fullName}, " else "مرحباً ${tenant.fullName}، ",
                                     targetPhone = tenant.primaryPhone
                                 )
                             },
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.primary),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
                             modifier = Modifier.weight(1f).height(46.dp)
                         ) {
-                            WhatsAppIcon(contentDescription = null, tint = colors.primary, modifier = Modifier.size(17.dp))
+                            WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("واتساب", color = colors.primary)
+                            Text(tr("واتساب", "WhatsApp"), color = colors.primaryAccent)
                         }
                         OutlinedButton(
                             onClick = { onEditTenant(tenant) },
@@ -415,7 +427,7 @@ fun TenantDetailScreen(
                             border = BorderStroke(1.dp, colors.border),
                             modifier = Modifier.height(46.dp)
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "تعديل", tint = colors.textPrimary, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = tr("تعديل", "Edit"), tint = colors.textPrimary, modifier = Modifier.size(17.dp))
                         }
                     }
 
@@ -424,7 +436,7 @@ fun TenantDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(sectionStripScrollState),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TenantDetailSection.entries.forEach { sec ->
@@ -437,16 +449,12 @@ fun TenantDetailScreen(
                             FilterChip(
                                 selected = isSelected,
                                 onClick = { selectedSection = sec },
-                                label = { Text("${sec.label}$badgeSuffix", maxLines = 1) },
+                                label = { Text("${sec.localizedLabel(lang)}$badgeSuffix", maxLines = 1) },
                                 leadingIcon = {
                                     Icon(sec.icon, contentDescription = null, modifier = Modifier.size(16.dp))
                                 },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.primary,
-                                    selectedLabelColor = colors.onPrimary,
-                                    selectedLeadingIconColor = colors.onPrimary,
-                                    labelColor = colors.textPrimary
-                                ),
+                                colors = emeraldFilterChipColors(),
+                                border = emeraldFilterChipBorder(isSelected),
                                 modifier = Modifier.testTag("tenant_section_${sec.name}")
                             )
                         }
@@ -470,12 +478,20 @@ fun TenantDetailScreen(
                         Icon(Icons.Rounded.ExitToApp, contentDescription = null, tint = colors.error, modifier = Modifier.size(22.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("سجل إخلاء الوحدة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.error)
+                            Text(tr("سجل إخلاء الوحدة", "Unit Vacation Record"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.error)
                             tenant.evictedAtMillis?.let {
-                                Text("تاريخ الإخلاء: ${Formatters.formatDate(it)}", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                                Text(
+                                    if (lang == "en") "Vacated Date: ${Formatters.formatDate(it)}" else "تاريخ الإخلاء: ${Formatters.formatDate(it)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textPrimary
+                                )
                             }
                             Text(
-                                text = "سبب الإخلاء: ${tenant.evictionReason.ifBlank { "لم يُسجل سبب محدد" }}",
+                                text = if (lang == "en") {
+                                    "Reason: ${tenant.evictionReason.ifBlank { "No reason recorded" }}"
+                                } else {
+                                    "سبب الإخلاء: ${tenant.evictionReason.ifBlank { "لم يُسجل سبب محدد" }}"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary
                             )
@@ -501,34 +517,34 @@ fun TenantDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("البيانات الشخصية والتواصل", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(tr("البيانات الشخصية والتواصل", "Personal & Contact Information"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         TextButton(onClick = { onEditTenant(tenant) }) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("تعديل", color = colors.primary)
+                            Text(tr("تعديل", "Edit"), color = colors.primaryAccent)
                         }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         TenantMetricTile(
                             icon = Icons.Rounded.Phone,
-                            label = "الجوال الأساسي",
+                            label = tr("الجوال الأساسي", "Primary Phone"),
                             value = tenant.primaryPhone,
                             modifier = Modifier.weight(1f),
                             onCopy = {
                                 clipboard.setText(AnnotatedString(tenant.primaryPhone))
-                                Toast.makeText(context, "تم نسخ رقم الجوال", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, lLang(lang, "تم نسخ رقم الجوال", "Phone number copied"), Toast.LENGTH_SHORT).show()
                             }
                         )
                         TenantMetricTile(
                             icon = Icons.Rounded.PhoneInTalk,
-                            label = "جوال إضافي / طوارئ",
-                            value = tenant.secondaryPhone.ifBlank { "غير مسجل" },
+                            label = tr("جوال إضافي / طوارئ", "Secondary / Emergency"),
+                            value = tenant.secondaryPhone.ifBlank { lLang(lang, "غير مسجل", "Not recorded") },
                             modifier = Modifier.weight(1f),
                             onCopy = if (tenant.secondaryPhone.isNotBlank()) {
                                 {
                                     clipboard.setText(AnnotatedString(tenant.secondaryPhone))
-                                    Toast.makeText(context, "تم نسخ الرقم الإضافي", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, lLang(lang, "تم نسخ الرقم الإضافي", "Secondary phone copied"), Toast.LENGTH_SHORT).show()
                                 }
                             } else null
                         )
@@ -537,20 +553,20 @@ fun TenantDetailScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         TenantMetricTile(
                             icon = Icons.Rounded.Badge,
-                            label = "رقم الهوية / الإقامة",
-                            value = tenant.nationalIdNumber.ifBlank { "غير مسجل" },
+                            label = tr("رقم الهوية / الإقامة", "National ID / Iqama"),
+                            value = tenant.nationalIdNumber.ifBlank { lLang(lang, "غير مسجل", "Not recorded") },
                             modifier = Modifier.weight(1f),
                             onCopy = if (tenant.nationalIdNumber.isNotBlank()) {
                                 {
                                     clipboard.setText(AnnotatedString(tenant.nationalIdNumber))
-                                    Toast.makeText(context, "تم نسخ رقم الهوية", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, lLang(lang, "تم نسخ رقم الهوية", "ID number copied"), Toast.LENGTH_SHORT).show()
                                 }
                             } else null
                         )
                         TenantMetricTile(
                             icon = Icons.Rounded.Cake,
-                            label = "تاريخ الميلاد",
-                            value = tenant.birthDateMillis?.let { Formatters.formatDate(it) } ?: "غير مسجل",
+                            label = tr("تاريخ الميلاد", "Date of Birth"),
+                            value = tenant.birthDateMillis?.let { Formatters.formatDate(it) } ?: lLang(lang, "غير مسجل", "Not recorded"),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -577,10 +593,14 @@ fun TenantDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("تفاصيل العقد والمالية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(tr("تفاصيل العقد والمالية", "Lease & Financial Details"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         if (tenant.isActive) {
                             StatusPill(
-                                text = if (remainingDays >= 0) "متبقي $remainingDays يوم" else "منتهي منذ ${-remainingDays} يوم",
+                                text = if (remainingDays >= 0) {
+                                    if (lang == "en") "$remainingDays days left" else "متبقي $remainingDays يوم"
+                                } else {
+                                    if (lang == "en") "Expired ${-remainingDays}d ago" else "منتهي منذ ${-remainingDays} يوم"
+                                },
                                 containerColor = if (remainingDays > 30) colors.successBg else if (remainingDays >= 0) colors.amberBackground else colors.errorContainer,
                                 contentColor = if (remainingDays > 30) colors.successText else if (remainingDays >= 0) colors.amberText else colors.error
                             )
@@ -590,8 +610,8 @@ fun TenantDetailScreen(
                     // Ejar Contract Number Highlight Banner
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = colors.primary.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+                        color = colors.primaryAccent.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.25f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -600,15 +620,15 @@ fun TenantDetailScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
-                                    Text("رقم عقد منصة إيجار", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                    Text(tr("رقم عقد منصة إيجار", "Ejar Contract Number"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                                     Text(
-                                        text = tenant.ejarContractNumber.ifBlank { "لم يُضف رقم عقد إيجار بعد" },
+                                        text = tenant.ejarContractNumber.ifBlank { lLang(lang, "لم يُضف رقم عقد إيجار بعد", "No Ejar contract number added yet") },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (tenant.ejarContractNumber.isNotBlank()) colors.primary else colors.textMuted
+                                        color = if (tenant.ejarContractNumber.isNotBlank()) colors.primaryAccent else colors.textMuted
                                     )
                                 }
                             }
@@ -616,15 +636,15 @@ fun TenantDetailScreen(
                                 IconButton(
                                     onClick = {
                                         clipboard.setText(AnnotatedString(tenant.ejarContractNumber))
-                                        Toast.makeText(context, "تم نسخ رقم عقد إيجار", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, lLang(lang, "تم نسخ رقم عقد إيجار", "Ejar number copied"), Toast.LENGTH_SHORT).show()
                                     },
                                     modifier = Modifier.size(34.dp)
                                 ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "نسخ رقم عقد إيجار", tint = colors.primary, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = tr("نسخ رقم عقد إيجار", "Copy Ejar number"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                 }
                             } else {
                                 TextButton(onClick = { onEditTenant(tenant) }) {
-                                    Text("إضافة", color = colors.primary)
+                                    Text(tr("إضافة", "Add"), color = colors.primaryAccent)
                                 }
                             }
                         }
@@ -634,18 +654,18 @@ fun TenantDetailScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column {
-                                Text("بداية العقد", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                Text(tr("بداية العقد", "Lease Start"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                                 Text(Formatters.formatDate(tenant.leaseStartMillis), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("نهاية العقد", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                Text(tr("نهاية العقد", "Lease End"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
                                 Text(Formatters.formatDate(tenant.leaseEndMillis), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                             }
                         }
                         LinearProgressIndicator(
                             progress = { progressFraction },
-                            color = if (isExpired) colors.error else if (isExpiringSoon) Color(0xFFD97706) else colors.primary,
-                            trackColor = colors.border,
+                            color = if (isExpired) colors.error else if (isExpiringSoon) colors.tertiary else colors.primaryAccent,
+                            trackColor = colors.progressTrack,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp)
@@ -657,14 +677,14 @@ fun TenantDetailScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         TenantMetricTile(
                             icon = Icons.Rounded.Payments,
-                            label = "الإيجار (${tenant.cycleEnum.arabicLabel})",
+                            label = if (lang == "en") "Rent (${tenant.cycleEnum.localizedLabel(lang)})" else "الإيجار (${tenant.cycleEnum.arabicLabel})",
                             value = Formatters.formatAmount(tenant.rentAmount, currency),
-                            accentColor = colors.primary,
+                            accentColor = colors.primaryAccent,
                             modifier = Modifier.weight(1f)
                         )
                         TenantMetricTile(
                             icon = Icons.Rounded.Security,
-                            label = "التأمين المسترد",
+                            label = tr("التأمين المسترد", "Security Deposit"),
                             value = Formatters.formatAmount(tenant.securityDeposit, currency),
                             modifier = Modifier.weight(1f)
                         )
@@ -672,16 +692,71 @@ fun TenantDetailScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         TenantMetricTile(
                             icon = Icons.Rounded.Handshake,
-                            label = "عمولة السعي / الوساطة",
+                            label = tr("عمولة السعي / الوساطة", "Brokerage Fee"),
                             value = Formatters.formatAmount(tenant.brokerageFee, currency),
                             modifier = Modifier.weight(1f)
                         )
                         TenantMetricTile(
                             icon = Icons.Rounded.Gavel,
-                            label = "شرط الإلغاء المبكر",
+                            label = tr("شرط الإلغاء المبكر", "Early Cancellation Fee"),
                             value = Formatters.formatAmount(tenant.earlyCancellationFee, currency),
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+        }
+
+        if (tenantRoles.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tenant_linked_units_roles_card")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = tr("الوحدات والأدوار المرتبطة", "Linked Units & Roles"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        tenantRoles.forEach { roleEntry ->
+                            val linkedUnit = roleEntry.unitId?.let { uid -> uiState.units.find { it.id == uid } }
+                            val linkedProp = linkedUnit?.let { u -> uiState.properties.find { it.id == u.propertyId } }
+                            val unitTitle = if (linkedUnit != null) {
+                                listOfNotNull(linkedProp?.name, formatUnitDisplayNumber(linkedUnit.unitNumber, lang)).joinToString(" • ")
+                            } else {
+                                tr("ملف مستورد", "Imported Record")
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.canvasBg,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(unitTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                        if (roleEntry.whatsappLink.isNotBlank()) {
+                                            Text(roleEntry.whatsappLink, style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    StatusPill(
+                                        text = roleEntry.roleEnum.localizedLabel(lang),
+                                        containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                                        contentColor = colors.primaryAccent
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -703,17 +778,17 @@ fun TenantDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("مميزات الوحدة والمرافق والعدادات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(tr("مميزات الوحدة والمرافق والعدادات", "Amenities & Utility Meters"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         TextButton(onClick = { onEditTenant(tenant) }) {
-                            Text("تعديل", color = colors.primary)
+                            Text(tr("تعديل", "Edit"), color = colors.primaryAccent)
                         }
                     }
 
                     // AC Row
                     UtilityDetailRow(
                         icon = Icons.Rounded.AcUnit,
-                        title = "التكييف",
-                        statusText = if (tenant.hasAc) "الوحدة مكيفة" else "بدون تكييف",
+                        title = tr("التكييف", "Air Conditioning"),
+                        statusText = if (tenant.hasAc) tr("الوحدة مكيفة", "AC Included") else tr("بدون تكييف", "No AC"),
                         isIncluded = tenant.hasAc,
                         meterNumber = "",
                         onCopyMeter = null
@@ -722,14 +797,14 @@ fun TenantDetailScreen(
                     // Electricity Row
                     UtilityDetailRow(
                         icon = Icons.Rounded.Bolt,
-                        title = "الكهرباء",
-                        statusText = if (tenant.includesElectricity) "شاملة الإيجار" else "غير شاملة (على المستأجر)",
+                        title = tr("الكهرباء", "Electricity"),
+                        statusText = if (tenant.includesElectricity) tr("شاملة الإيجار", "Included in Rent") else tr("غير شاملة (على المستأجر)", "Excluded (Tenant Pays)"),
                         isIncluded = tenant.includesElectricity,
                         meterNumber = tenant.electricityMeterNumber,
                         onCopyMeter = if (!tenant.includesElectricity && tenant.electricityMeterNumber.isNotBlank()) {
                             {
                                 clipboard.setText(AnnotatedString(tenant.electricityMeterNumber))
-                                Toast.makeText(context, "تم نسخ رقم عداد الكهرباء", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, lLang(lang, "تم نسخ رقم عداد الكهرباء", "Electricity meter copied"), Toast.LENGTH_SHORT).show()
                             }
                         } else null
                     )
@@ -737,14 +812,14 @@ fun TenantDetailScreen(
                     // Water Row
                     UtilityDetailRow(
                         icon = Icons.Rounded.WaterDrop,
-                        title = "المياه",
-                        statusText = if (tenant.includesWater) "شاملة الإيجار" else "غير شاملة (على المستأجر)",
+                        title = tr("المياه", "Water"),
+                        statusText = if (tenant.includesWater) tr("شاملة الإيجار", "Included in Rent") else tr("غير شاملة (على المستأجر)", "Excluded (Tenant Pays)"),
                         isIncluded = tenant.includesWater,
                         meterNumber = tenant.waterMeterNumber,
                         onCopyMeter = if (!tenant.includesWater && tenant.waterMeterNumber.isNotBlank()) {
                             {
                                 clipboard.setText(AnnotatedString(tenant.waterMeterNumber))
-                                Toast.makeText(context, "تم نسخ رقم عداد المياه", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, lLang(lang, "تم نسخ رقم عداد المياه", "Water meter copied"), Toast.LENGTH_SHORT).show()
                             }
                         } else null
                     )
@@ -769,17 +844,17 @@ fun TenantDetailScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Notes, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Notes, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("ملاحظات المستأجر والعقد", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                            Text(tr("ملاحظات المستأجر والعقد", "Tenant & Lease Notes"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         }
                         TextButton(
                             onClick = { showNotesDialog = true },
                             modifier = Modifier.testTag("edit_tenant_notes_button")
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (tenant.notes.isBlank()) "إضافة ملاحظة" else "تعديل", color = colors.primary)
+                            Text(if (tenant.notes.isBlank()) tr("إضافة ملاحظة", "Add Note") else tr("تعديل", "Edit"), color = colors.primaryAccent)
                         }
                     }
 
@@ -793,7 +868,7 @@ fun TenantDetailScreen(
                             .clickable { showNotesDialog = true }
                     ) {
                         Text(
-                            text = tenant.notes.ifBlank { "لا توجد ملاحظات مسجلة حالياً. اضغط هنا لإضافة ملاحظات أو شروط خاصة..." },
+                            text = tenant.notes.ifBlank { lLang(lang, "لا توجد ملاحظات مسجلة حالياً. اضغط هنا لإضافة ملاحظات أو شروط خاصة...", "No notes recorded yet. Tap here to add notes or special terms...") },
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (tenant.notes.isBlank()) colors.textMuted else colors.textPrimary,
                             modifier = Modifier.padding(12.dp)
@@ -815,12 +890,17 @@ fun TenantDetailScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("الجدول المالي المخصص (${customSchedules.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(
+                            if (lang == "en") "Custom Payment Schedule (${customSchedules.size})" else "الجدول المالي المخصص (${customSchedules.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
                         HorizontalDivider(color = colors.border)
                         customSchedules.forEach { item ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("${item.label} • ${Formatters.formatDate(item.dueDateMillis)}", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
-                                Text(Formatters.formatAmount(item.amount, currency), style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                                Text(Formatters.formatAmount(item.amount, currency), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
                             }
                         }
                     }
@@ -844,11 +924,11 @@ fun TenantDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("الهوية والعقد والمستندات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(tr("الهوية والعقد والمستندات", "ID, Lease & Documents"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         TextButton(onClick = { extraDocPicker.launch(arrayOf("application/pdf", "image/*")) }) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("إرفاق مستند", color = colors.primary)
+                            Text(tr("إرفاق مستند", "Attach Document"), color = colors.primaryAccent)
                         }
                     }
 
@@ -870,15 +950,15 @@ fun TenantDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.Badge, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.Badge, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("صورة الهوية الوطنية / الإقامة", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                                        Text(tr("صورة الهوية الوطنية / الإقامة", "National ID / Iqama Photo"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                                     }
-                                    Text("اضغط للتكبير", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                                    Text(tr("اضغط للتكبير", "Tap to zoom"), style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent)
                                 }
                                 AsyncImage(
                                     model = File(tenant.idDocumentPath),
-                                    contentDescription = "صورة هوية المستأجر",
+                                    contentDescription = tr("صورة هوية المستأجر", "Tenant ID photo"),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -899,9 +979,9 @@ fun TenantDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("لم يتم إرفاق صورة الهوية بعد", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                                Text(tr("لم يتم إرفاق صورة الهوية بعد", "No ID photo attached yet"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                                 TextButton(onClick = { onEditTenant(tenant) }) {
-                                    Text("إرفاق", color = colors.primary)
+                                    Text(tr("إرفاق", "Attach"), color = colors.primaryAccent)
                                 }
                             }
                         }
@@ -911,8 +991,8 @@ fun TenantDetailScreen(
                     if (tenant.contractDocumentPath.isNotBlank() && File(tenant.contractDocumentPath).exists()) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = colors.primary.copy(alpha = 0.08f),
-                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
+                            color = colors.primaryAccent.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.3f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
@@ -924,8 +1004,8 @@ fun TenantDetailScreen(
                                         mime
                                     )
                                     if (!opened) {
-                                        Toast.makeText(context, "تعذر فتح الملف مباشرة، جاري فتح خيارات المشاركة", Toast.LENGTH_SHORT).show()
-                                        ReportExporter.shareFile(context, File(tenant.contractDocumentPath), mime, "عقد الإيجار - ${tenant.fullName}")
+                                        Toast.makeText(context, lLang(lang, "تعذر فتح الملف مباشرة، جاري فتح خيارات المشاركة", "Unable to open directly, opening share sheet"), Toast.LENGTH_SHORT).show()
+                                        ReportExporter.shareFile(context, File(tenant.contractDocumentPath), mime, "${lLang(lang, "عقد الإيجار", "Lease Contract")} - ${tenant.fullName}")
                                     }
                                 }
                         ) {
@@ -946,11 +1026,11 @@ fun TenantDetailScreen(
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column {
-                                        Text("نسخة عقد الإيجار الموثق", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                        Text("اضغط لفتح ومعاينة العقد", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                                        Text(tr("نسخة عقد الإيجار الموثق", "Signed Lease Contract Copy"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                        Text(tr("اضغط لفتح ومعاينة العقد", "Tap to open and preview"), style = MaterialTheme.typography.labelMedium, color = colors.primaryAccent)
                                     }
                                 }
-                                Icon(Icons.Rounded.OpenInNew, contentDescription = "فتح العقد", tint = colors.primary)
+                                Icon(Icons.Rounded.OpenInNew, contentDescription = tr("فتح العقد", "Open contract"), tint = colors.primaryAccent)
                             }
                         }
                     } else {
@@ -960,15 +1040,19 @@ fun TenantDetailScreen(
                             border = BorderStroke(1.dp, colors.border),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("إرفاق نسخة عقد الإيجار", color = colors.textPrimary)
+                            Text(tr("إرفاق نسخة عقد الإيجار", "Attach Lease Contract Copy"), color = colors.textPrimary)
                         }
                     }
 
                     // Extra Documents
                     if (tenant.extraDocuments.isNotEmpty()) {
-                        Text("مستندات إضافية (${tenant.extraDocuments.size})", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        Text(
+                            if (lang == "en") "Additional Documents (${tenant.extraDocuments.size})" else "مستندات إضافية (${tenant.extraDocuments.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textPrimary
+                        )
                         tenant.extraDocuments.forEachIndexed { idx, (path, mime) ->
                             val fileName = File(path).name
                             Surface(
@@ -982,7 +1066,7 @@ fun TenantDetailScreen(
                                         val resolvedMime = mime.ifBlank { "*/*" }
                                         val opened = ReportExporter.openDocumentFile(context, path, resolvedMime)
                                         if (!opened) {
-                                            Toast.makeText(context, "تعذر فتح المستند مباشرة، جاري فتح خيارات المشاركة", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, lLang(lang, "تعذر فتح المستند مباشرة، جاري فتح خيارات المشاركة", "Unable to open document directly, opening share sheet"), Toast.LENGTH_SHORT).show()
                                             ReportExporter.shareFile(context, File(path), resolvedMime, fileName)
                                         }
                                     }
@@ -993,10 +1077,10 @@ fun TenantDetailScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                        Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "مستند #${idx + 1}: $fileName",
+                                            text = if (lang == "en") "Document #${idx + 1}: $fileName" else "مستند #${idx + 1}: $fileName",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.textPrimary,
                                             maxLines = 1,
@@ -1012,7 +1096,67 @@ fun TenantDetailScreen(
                                         },
                                         modifier = Modifier.size(32.dp)
                                     ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = colors.error, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (tenantImportedAttachments.isNotEmpty()) {
+                        Text(
+                            text = if (lang == "en") "Imported Microsoft To Do Attachments (${tenantImportedAttachments.size})" else "المرفقات المستوردة من Microsoft To Do (${tenantImportedAttachments.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textPrimary
+                        )
+                        tenantImportedAttachments.forEach { att ->
+                            val isVerified = att.validationStatus == "VERIFIED" && att.localPath.isNotBlank() && File(att.localPath).exists()
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isVerified) colors.canvasBg else colors.errorContainer,
+                                border = BorderStroke(1.dp, if (isVerified) colors.border else colors.error.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = isVerified || att.externalUrl.isNotBlank()) {
+                                        if (isVerified) {
+                                            val mime = att.mimeType.ifBlank { "*/*" }
+                                            val opened = ReportExporter.openDocumentFile(context, att.localPath, mime)
+                                            if (!opened) {
+                                                Toast.makeText(context, lLang(lang, "تعذر فتح المستند مباشرة، جاري فتح خيارات المشاركة", "Unable to open document directly, opening share sheet"), Toast.LENGTH_SHORT).show()
+                                                ReportExporter.shareFile(context, File(att.localPath), mime, att.fileName)
+                                            }
+                                        } else if (att.externalUrl.isNotBlank()) {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(att.externalUrl)))
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(
+                                            imageVector = if (isVerified) Icons.Rounded.AttachFile else Icons.Rounded.WarningAmber,
+                                            contentDescription = null,
+                                            tint = if (isVerified) colors.primaryAccent else colors.error,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column {
+                                            Text(att.fileName, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = if (isVerified) att.category else att.failureReason.ifBlank { tr("تعذر تنزيل المرفق", "Failed to download attachment") },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isVerified) colors.textMuted else colors.error
+                                            )
+                                        }
+                                    }
+                                    if (isVerified || att.externalUrl.isNotBlank()) {
+                                        Icon(Icons.Rounded.OpenInNew, contentDescription = tr("فتح", "Open"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -1024,45 +1168,6 @@ fun TenantDetailScreen(
         }
 
         if (selectedSection == TenantDetailSection.PAYMENTS) {
-        // Tenant Financial Summary Card
-        val activeTenantPayments = tenantPayments.filter { !it.isCancelled }
-        val totalBilled = activeTenantPayments.sumOf { it.amount }
-        val totalPaidByTenant = activeTenantPayments.sumOf { it.effectivePaidAmount }
-        val totalRemainingByTenant = activeTenantPayments.filter { !it.isPaidInFull }.sumOf { it.effectiveRemainingAmount }
-        val tenantPayFraction = if (totalBilled > 0.0) (totalPaidByTenant / totalBilled).toFloat().coerceIn(0f, 1f) else 0f
-
-        item {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("المجدول: ${Formatters.formatAmount(totalBilled, currency)}", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                        Text("المحصل: ${Formatters.formatAmount(totalPaidByTenant, currency)}", style = MaterialTheme.typography.labelSmall, color = colors.successText)
-                        Text(
-                            "المتبقي: ${Formatters.formatAmount(totalRemainingByTenant, currency)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.primary
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { tenantPayFraction },
-                        color = colors.primary,
-                        trackColor = colors.primary.copy(alpha = 0.15f),
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp))
-                    )
-                }
-            }
-        }
-
         // 4. Tenant Payment Receipts Section
         item {
             Row(
@@ -1071,29 +1176,14 @@ fun TenantDetailScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "جدول الدفعات (${tenantPayments.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    if (lang == "en") "Payment Receipts (${tenantPayments.size})" else "إيصالات وسندات الدفع (${tenantPayments.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(
-                        onClick = { showAddInstallmentDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text("دفعة مستقبلية", color = colors.primary, fontWeight = FontWeight.Bold)
-                    }
-                    TextButton(
-                        onClick = { onAddPaymentForTenant(tenant) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("سند يدوي", color = colors.textMuted)
-                    }
+                TextButton(onClick = { onAddPaymentForTenant(tenant) }) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(tr("إصدار سند", "Issue Receipt"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1102,93 +1192,42 @@ fun TenantDetailScreen(
             item {
                 EmptyStateCard(
                     icon = Icons.Rounded.Payments,
-                    title = "لا توجد إيصالات مسجلة لهذا المستأجر",
-                    subtitle = "يمكنك تسجيل سند قبض أو دفعة مالية مباشرة من هنا.",
-                    actionLabel = "إصدار سند قبض",
+                    title = tr("لا توجد إيصالات مسجلة لهذا المستأجر", "No Receipts Recorded for This Tenant"),
+                    subtitle = tr("يمكنك تسجيل سند قبض أو دفعة مالية مباشرة من هنا.", "You can record a receipt or payment directly from here."),
+                    actionLabel = tr("إصدار سند قبض", "Issue Receipt"),
                     onActionClick = { onAddPaymentForTenant(tenant) }
                 )
             }
         } else {
             items(tenantPayments, key = { it.id }) { pay ->
-                val daysLate = if (PaymentScheduleEngine.isPaymentOverdue(pay, now)) SaudiCalendar.daysOverdue(pay.dueDateMillis, now) else 0
-                val itemCollections = tenantCollections.filter { it.paymentId == pay.id }
-                val payFrac = if (pay.amount > 0.0) (pay.effectivePaidAmount / pay.amount).toFloat().coerceIn(0f, 1f) else 0f
-
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = colors.surface,
-                    border = BorderStroke(1.dp, if (daysLate > 0) colors.error.copy(alpha = 0.35f) else colors.border),
+                    border = BorderStroke(1.dp, colors.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                val badge = if (pay.installmentsTotal > 0 && pay.installmentNumber > 0) " • دفعة ${pay.installmentNumber}/${pay.installmentsTotal}" else ""
-                                Text("${pay.receiptNumber}$badge • ${pay.categoryEnum.arabicLabel}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                Text("${pay.receiptNumber} • ${pay.categoryEnum.localizedLabel(lang)}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                                 Text(
-                                    "استحقاق: ${Formatters.formatDate(pay.dueDateMillis)} • ${pay.methodEnum.arabicLabel}",
+                                    if (lang == "en") {
+                                        "Due: ${Formatters.formatDate(pay.dueDateMillis)} • ${pay.methodEnum.localizedLabel(lang)}"
+                                    } else {
+                                        "استحقاق: ${Formatters.formatDate(pay.dueDateMillis)} • ${pay.methodEnum.arabicLabel}"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.textMuted
                                 )
-                                if (daysLate > 0) {
-                                    Text("متأخر $daysLate يوم", style = MaterialTheme.typography.labelSmall, color = colors.error, fontWeight = FontWeight.Bold)
-                                }
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                val displayedAmt = if (!pay.isPaidInFull && !pay.isCancelled && pay.effectivePaidAmount > 0.0) {
-                                    pay.effectiveRemainingAmount
-                                } else {
-                                    pay.amount
-                                }
-                                Text(Formatters.formatAmount(displayedAmt, currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = if (pay.isCancelled) colors.textMuted else colors.primary)
+                                Text(Formatters.formatAmount(pay.amount, currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.primaryAccent)
                                 Spacer(modifier = Modifier.height(2.dp))
-                                PaymentStatusPill(pay.status, pay.statusEnum.arabicLabel)
-                            }
-                        }
-
-                        if (pay.statusEnum == PaymentStatus.PARTIALLY_PAID) {
-                            LinearProgressIndicator(
-                                progress = { payFrac },
-                                color = colors.primary,
-                                trackColor = colors.primary.copy(alpha = 0.15f),
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp))
-                            )
-                            Text(
-                                "محصل ${Formatters.formatAmount(pay.effectivePaidAmount, currency)} من أصل ${Formatters.formatAmount(pay.amount, currency)} • المتبقي ${Formatters.formatAmount(pay.effectiveRemainingAmount, currency)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.successText
-                            )
-                        }
-
-                        if (itemCollections.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("الإيصالات الصادرة (${itemCollections.size}):", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                                itemCollections.forEach { col ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            "${col.receiptNumber} • ${Formatters.formatAmount(col.amount, currency)} (${Formatters.formatDate(col.collectedAtMillis)})",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.textPrimary,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Row {
-                                            IconButton(onClick = { onExportCollectionReceiptPdf(pay, col, false) }, modifier = Modifier.size(28.dp)) {
-                                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = "PDF", tint = colors.primary, modifier = Modifier.size(16.dp))
-                                            }
-                                            IconButton(onClick = { onExportCollectionReceiptPdf(pay, col, true) }, modifier = Modifier.size(28.dp)) {
-                                                WhatsAppIcon(contentDescription = "واتساب", tint = colors.secondary, modifier = Modifier.size(16.dp))
-                                            }
-                                        }
-                                    }
-                                }
+                                PaymentStatusPill(pay.status, pay.statusEnum.localizedLabel(lang))
                             }
                         }
 
@@ -1196,60 +1235,39 @@ fun TenantDetailScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (!pay.isCancelled) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { onExportSingleReceiptPdf(pay, false) }) {
-                                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("الإيصال PDF", color = colors.primary)
-                                    }
-                                    IconButton(onClick = { onExportSingleReceiptPdf(pay, true) }) {
-                                        WhatsAppIcon(contentDescription = "واتساب", tint = colors.secondary, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            } else {
-                                Spacer(modifier = Modifier.width(1.dp))
-                            }
-                            if (!pay.hasCollections && !pay.isCancelled) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { editingPayment = pay }) {
-                                        Icon(Icons.Rounded.Edit, contentDescription = "تعديل الدفعة", tint = colors.primary)
-                                    }
-                                    IconButton(onClick = { onCancelInstallment(pay.id, "إلغاء من ملف المستأجر") }) {
-                                        Icon(Icons.Rounded.Cancel, contentDescription = "إلغاء الدفعة", tint = colors.error)
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!pay.isPaidInFull && !pay.isCancelled) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            if (pay.statusEnum != PaymentStatus.PAID) {
                                 Button(
-                                    onClick = { collectingPayment = pay },
+                                    onClick = { onMarkPaymentPaid(pay) },
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Rounded.Payments, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("تحصيل", color = colors.onPrimary)
+                                    Text(tr("تأكيد السداد", "Mark Paid"), color = colors.onPrimary)
                                 }
-                                OutlinedButton(
-                                    onClick = { onMarkPaymentPaid(pay) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, colors.successText),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("تأكيد السداد", color = colors.successText)
-                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onExportSingleReceiptPdf(pay, false) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.primaryAccent),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(tr("الإيصال PDF", "Receipt PDF"), color = colors.primaryAccent)
+                            }
+                            OutlinedButton(
+                                onClick = { onExportSingleReceiptPdf(pay, true) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(tr("واتساب", "WhatsApp"), color = colors.textPrimary)
                             }
                         }
                     }
@@ -1268,7 +1286,7 @@ fun TenantDetailScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("إجراءات العقد والوحدة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    Text(tr("إجراءات العقد والوحدة", "Lease & Unit Actions"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
 
                     Button(
                         onClick = { showRenewDialog = true },
@@ -1282,7 +1300,7 @@ fun TenantDetailScreen(
                         Icon(Icons.Rounded.Autorenew, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isExpired || isExpiringSoon) "تجديد العقد وإعادة التفعيل" else "تمديد / تجديد العقد",
+                            text = if (isExpired || isExpiringSoon) tr("تجديد العقد وإعادة التفعيل", "Renew & Reactivate Lease") else tr("تمديد / تجديد العقد", "Extend / Renew Lease"),
                             color = colors.onPrimary,
                             style = MaterialTheme.typography.titleMedium
                         )
@@ -1292,12 +1310,12 @@ fun TenantDetailScreen(
                         OutlinedButton(
                             onClick = { onEditTenant(tenant) },
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.primary),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("تعديل البيانات", color = colors.primary)
+                            Text(tr("تعديل البيانات", "Edit Details"), color = colors.primaryAccent)
                         }
                         if (tenant.isActive) {
                             OutlinedButton(
@@ -1311,7 +1329,7 @@ fun TenantDetailScreen(
                             ) {
                                 Icon(Icons.Rounded.ExitToApp, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("إخلاء الوحدة", color = colors.error)
+                                Text(tr("إخلاء الوحدة", "Vacate Unit"), color = colors.error)
                             }
                         }
                     }
@@ -1322,41 +1340,7 @@ fun TenantDetailScreen(
                     ) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("حذف سجل المستأجر نهائياً", color = colors.error)
-                    }
-                }
-            }
-        }
-
-        if (tenantAuditLogs.isNotEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.History, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("سجل أحداث العقد (${tenantAuditLogs.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                        }
-                        HorizontalDivider(color = colors.border)
-                        tenantAuditLogs.forEach { log ->
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    "v${log.contractVersion} • ${log.summary}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textPrimary
-                                )
-                                Text(
-                                    Formatters.formatDate(log.createdAt),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textMuted
-                                )
-                            }
-                        }
+                        Text(tr("حذف سجل المستأجر نهائياً", "Permanently Delete Tenant"), color = colors.error)
                     }
                 }
             }
@@ -1376,14 +1360,18 @@ fun TenantDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("صورة الهوية - ${tenant.fullName}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        Text(
+                            if (lang == "en") "ID Photo - ${tenant.fullName}" else "صورة الهوية - ${tenant.fullName}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
                         IconButton(onClick = { showIdFullImage = false }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = colors.textPrimary)
+                            Icon(Icons.Rounded.Close, contentDescription = tr("إغلاق", "Close"), tint = colors.textPrimary)
                         }
                     }
                     AsyncImage(
                         model = File(tenant.idDocumentPath),
-                        contentDescription = "صورة الهوية الكاملة",
+                        contentDescription = tr("صورة الهوية الكاملة", "Full ID Photo"),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1394,13 +1382,13 @@ fun TenantDetailScreen(
                         onClick = {
                             val opened = ReportExporter.openDocumentFile(context, tenant.idDocumentPath, "image/*")
                             if (!opened) {
-                                Toast.makeText(context, "لا يوجد عارض صور متاح، جاري فتح المشاركة", Toast.LENGTH_SHORT).show()
-                                ReportExporter.shareFile(context, File(tenant.idDocumentPath), "image/*", "صورة الهوية - ${tenant.fullName}")
+                                Toast.makeText(context, lLang(lang, "لا يوجد عارض صور متاح، جاري فتح المشاركة", "No image viewer available, opening share sheet"), Toast.LENGTH_SHORT).show()
+                                ReportExporter.shareFile(context, File(tenant.idDocumentPath), "image/*", "${lLang(lang, "صورة الهوية", "ID Photo")} - ${tenant.fullName}")
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("فتح في عارض الصور الخارجي", color = colors.primary)
+                        Text(tr("فتح في عارض الصور الخارجي", "Open in External Viewer"), color = colors.primaryAccent)
                     }
                 }
             }
@@ -1409,15 +1397,16 @@ fun TenantDetailScreen(
 
     // Renew Contract Dialog
     if (showRenewDialog) {
-        val baseStart = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
         var newEndMillis by remember {
-            mutableLongStateOf(SaudiCalendar.addMonthsPreservingAnchor(baseStart, 12))
+            mutableLongStateOf(
+                Calendar.getInstance().apply {
+                    timeInMillis = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
+                    add(Calendar.YEAR, 1)
+                }.timeInMillis
+            )
         }
-        var renewFirstDueMillis by remember { mutableLongStateOf(baseStart) }
-        var renewCycle by remember { mutableStateOf(tenant.cycleEnum) }
-        var renewMode by remember { mutableStateOf(RentInputMode.PER_INSTALLMENT) }
         var newRentText by remember { mutableStateOf(tenant.rentAmount.toInt().toString()) }
-        var renewPickerTarget by remember { mutableStateOf<String?>(null) }
+        var showDatePicker by remember { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { showRenewDialog = false },
@@ -1427,7 +1416,7 @@ fun TenantDetailScreen(
                 .widthIn(min = 280.dp, max = 560.dp)
                 .imePadding(),
             containerColor = colors.surface,
-            title = { Text("تجديد عقد الإيجار", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            title = { Text(tr("تجديد عقد الإيجار", "Renew Lease Contract"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1435,53 +1424,36 @@ fun TenantDetailScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("حدد تاريخ انتهاء العقد الجديد ودورية السداد وقيمة الإيجار المعتمدة.", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                    Text(tr("حدد تاريخ انتهاء العقد الجديد وقيمة الإيجار المعتمدة.", "Select the new lease end date and approved rent amount."), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = { newEndMillis = SaudiCalendar.addMonthsPreservingAnchor(baseStart, 6) },
+                            onClick = {
+                                newEndMillis = Calendar.getInstance().apply {
+                                    timeInMillis = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
+                                    add(Calendar.MONTH, 6)
+                                }.timeInMillis
+                            },
                             modifier = Modifier.weight(1f)
-                        ) { Text("+ 6 أشهر", color = colors.primary) }
+                        ) { Text(tr("+ 6 أشهر", "+6 Months"), color = colors.primaryAccent) }
                         OutlinedButton(
-                            onClick = { newEndMillis = SaudiCalendar.addMonthsPreservingAnchor(baseStart, 12) },
+                            onClick = {
+                                newEndMillis = Calendar.getInstance().apply {
+                                    timeInMillis = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
+                                    add(Calendar.YEAR, 1)
+                                }.timeInMillis
+                            },
                             modifier = Modifier.weight(1f)
-                        ) { Text("+ سنة", color = colors.primary) }
+                        ) { Text(tr("+ سنة", "+1 Year"), color = colors.primaryAccent) }
                     }
                     DatePickerField(
-                        label = "تاريخ الانتهاء الجديد",
+                        label = tr("تاريخ الانتهاء الجديد", "New End Date"),
                         dateMillis = newEndMillis,
-                        onClick = { renewPickerTarget = "END" }
+                        onClick = { showDatePicker = true }
                     )
-                    DatePickerField(
-                        label = "تاريخ أول استحقاق للفترة الجديدة",
-                        dateMillis = renewFirstDueMillis,
-                        onClick = { renewPickerTarget = "FIRST_DUE" }
-                    )
-                    EmeraldDropdownSelector(
-                        label = "دورة السداد",
-                        selectedText = renewCycle.arabicLabel,
-                        options = PaymentCycle.entries.filter { it != PaymentCycle.CUSTOM },
-                        optionLabel = { it.arabicLabel },
-                        onSelect = { renewCycle = it },
-                        leadingIcon = Icons.Rounded.EventRepeat
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = renewMode == RentInputMode.PER_INSTALLMENT,
-                            onClick = { renewMode = RentInputMode.PER_INSTALLMENT },
-                            label = { Text("لكل دفعة") },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = renewMode == RentInputMode.TOTAL_CONTRACT,
-                            onClick = { renewMode = RentInputMode.TOTAL_CONTRACT },
-                            label = { Text("إجمالي العقد") },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
                     EmeraldTextField(
                         value = newRentText,
                         onValueChange = { newRentText = it },
-                        label = if (renewMode == RentInputMode.TOTAL_CONTRACT) "إجمالي الإيجار الجديد ($currency)" else "قيمة الدفعة الجديدة ($currency)",
+                        label = if (lang == "en") "New Rent Amount ($currency)" else "قيمة الإيجار الجديدة ($currency)",
                         keyboardType = KeyboardType.Decimal,
                         imeAction = ImeAction.Done,
                         testTag = "renew_rent_input"
@@ -1493,37 +1465,25 @@ fun TenantDetailScreen(
                     onClick = {
                         val rentVal = newRentText.toDoubleOrNull() ?: tenant.rentAmount
                         showRenewDialog = false
-                        if (onRenewContractExtended != null) {
-                            onRenewContractExtended(
-                                tenant,
-                                newEndMillis,
-                                rentVal,
-                                renewFirstDueMillis,
-                                renewCycle,
-                                renewMode
-                            )
-                        } else {
-                            onRenewContract(tenant, newEndMillis, rentVal)
-                        }
+                        onRenewContract(tenant, newEndMillis, rentVal)
                     }
                 ) {
-                    Text("تأكيد التجديد", color = colors.primary, fontWeight = FontWeight.Bold)
+                    Text(tr("تأكيد التجديد", "Confirm Renewal"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRenewDialog = false }) { Text("إلغاء", color = colors.textMuted) }
+                TextButton(onClick = { showRenewDialog = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
 
-        renewPickerTarget?.let { target ->
+        if (showDatePicker) {
             EmeraldDatePickerDialog(
-                title = if (target == "END") "تاريخ انتهاء العقد الجديد" else "تاريخ أول استحقاق",
-                initialDateMillis = if (target == "END") newEndMillis else renewFirstDueMillis,
-                onDismiss = { renewPickerTarget = null },
+                title = tr("تاريخ انتهاء العقد الجديد", "New Lease End Date"),
+                initialDateMillis = newEndMillis,
+                onDismiss = { showDatePicker = false },
                 onConfirm = { pickedMillis ->
-                    if (target == "END") newEndMillis = pickedMillis
-                    else renewFirstDueMillis = pickedMillis.coerceIn(baseStart, newEndMillis)
-                    renewPickerTarget = null
+                    newEndMillis = pickedMillis
+                    showDatePicker = false
                 }
             )
         }
@@ -1531,13 +1491,22 @@ fun TenantDetailScreen(
 
     // Vacate Unit & Reason Dialog
     if (showVacateDialog) {
-        val reasonPresets = listOf(
-            "انتهاء مدة العقد",
-            "طلب المستأجر الإخلاء المبكر",
-            "عدم سداد الإيجار",
-            "صيانة أو إعادة تأهيل العقار"
-        )
-        var reasonText by remember { mutableStateOf(reasonPresets.first()) }
+        val reasonPresets = if (lang == "en") {
+            listOf(
+                "End of lease term",
+                "Tenant requested early vacate",
+                "Non-payment of rent",
+                "Property maintenance or renovation"
+            )
+        } else {
+            listOf(
+                "انتهاء مدة العقد",
+                "طلب المستأجر الإخلاء المبكر",
+                "عدم سداد الإيجار",
+                "صيانة أو إعادة تأهيل العقار"
+            )
+        }
+        var reasonText by remember(lang) { mutableStateOf(reasonPresets.first()) }
         var applyPenalty by remember { mutableStateOf(tenant.earlyCancellationFee > 0.0) }
 
         AlertDialog(
@@ -1548,7 +1517,7 @@ fun TenantDetailScreen(
                 .widthIn(min = 280.dp, max = 560.dp)
                 .imePadding(),
             containerColor = colors.surface,
-            title = { Text("إخلاء الوحدة السكنية", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            title = { Text(tr("إخلاء الوحدة السكنية", "Vacate Unit"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1557,7 +1526,10 @@ fun TenantDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "سيتم إنهاء عقد المستأجر وتحرير الوحدة لتصبح شاغرة في النظام مع حفظ سبب الإخلاء في الأرشيف.",
+                        tr(
+                            "سيتم إنهاء عقد المستأجر وتحرير الوحدة لتصبح شاغرة في النظام مع حفظ سبب الإخلاء في الأرشيف.",
+                            "The lease will be ended and the unit marked vacant, while archiving the vacation reason."
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textMuted
                     )
@@ -1570,19 +1542,16 @@ fun TenantDetailScreen(
                                 selected = reasonText == preset,
                                 onClick = { reasonText = preset },
                                 label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.primary,
-                                    selectedLabelColor = colors.onPrimary,
-                                    labelColor = colors.textPrimary
-                                )
+                                colors = emeraldFilterChipColors(),
+                                border = emeraldFilterChipBorder(reasonText == preset)
                             )
                         }
                     }
                     EmeraldTextField(
                         value = reasonText,
                         onValueChange = { reasonText = it },
-                        label = "سبب الإخلاء",
-                        placeholder = "اكتب سبب الإخلاء بالتفصيل...",
+                        label = tr("سبب الإخلاء", "Vacation Reason"),
+                        placeholder = tr("اكتب سبب الإخلاء بالتفصيل...", "Enter reason in detail..."),
                         required = true,
                         singleLine = false,
                         imeAction = ImeAction.Done,
@@ -1593,10 +1562,14 @@ fun TenantDetailScreen(
                             Checkbox(
                                 checked = applyPenalty,
                                 onCheckedChange = { applyPenalty = it },
-                                colors = CheckboxDefaults.colors(checkedColor = colors.primary)
+                                colors = CheckboxDefaults.colors(checkedColor = colors.primary, checkmarkColor = colors.onPrimary)
                             )
                             Text(
-                                text = "إصدار مطالبة بالشرط الجزائي (${Formatters.formatAmount(tenant.earlyCancellationFee, currency)})",
+                                text = if (lang == "en") {
+                                    "Issue early cancellation fee claim (${Formatters.formatAmount(tenant.earlyCancellationFee, currency)})"
+                                } else {
+                                    "إصدار مطالبة بالشرط الجزائي (${Formatters.formatAmount(tenant.earlyCancellationFee, currency)})"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary
                             )
@@ -1608,14 +1581,14 @@ fun TenantDetailScreen(
                 TextButton(
                     onClick = {
                         showVacateDialog = false
-                        onVacateUnitWithReason(tenant, reasonText.ifBlank { "إخلاء الوحدة" }, applyPenalty)
+                        onVacateUnitWithReason(tenant, reasonText.ifBlank { lLang(lang, "إخلاء الوحدة", "Unit vacated") }, applyPenalty)
                     }
                 ) {
-                    Text("تأكيد الإخلاء", color = colors.error, fontWeight = FontWeight.Bold)
+                    Text(tr("تأكيد الإخلاء", "Confirm Vacate"), color = colors.error, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showVacateDialog = false }) { Text("تراجع", color = colors.textMuted) }
+                TextButton(onClick = { showVacateDialog = false }) { Text(tr("تراجع", "Cancel"), color = colors.textMuted) }
             }
         )
     }
@@ -1624,17 +1597,27 @@ fun TenantDetailScreen(
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             containerColor = colors.surface,
-            title = { Text("حذف سجل المستأجر", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
-            text = { Text("هل أنت متأكد من حذف بيانات ${tenant.fullName}؟ سيتم تحرير الوحدة المرتبطة.", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted) },
+            title = { Text(tr("حذف سجل المستأجر", "Delete Tenant Record"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            text = {
+                Text(
+                    if (lang == "en") {
+                        "Are you sure you want to delete ${tenant.fullName}? The linked unit will be released."
+                    } else {
+                        "هل أنت متأكد من حذف بيانات ${tenant.fullName}؟ سيتم تحرير الوحدة المرتبطة."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textMuted
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteDialog = false
                     onDeleteTenant(tenant)
                     onBack()
-                }) { Text("حذف", color = colors.error, fontWeight = FontWeight.Bold) }
+                }) { Text(tr("حذف", "Delete"), color = colors.error, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) { Text("إلغاء", color = colors.textMuted) }
+                TextButton(onClick = { showDeleteDialog = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
     }
@@ -1649,7 +1632,7 @@ fun TenantDetailScreen(
                 .widthIn(min = 280.dp, max = 560.dp)
                 .imePadding(),
             containerColor = colors.surface,
-            title = { Text("ملاحظات المستأجر والعقد", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            title = { Text(tr("ملاحظات المستأجر والعقد", "Tenant & Lease Notes"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1659,8 +1642,8 @@ fun TenantDetailScreen(
                     EmeraldTextField(
                         value = draftNotes,
                         onValueChange = { draftNotes = it },
-                        label = "نص الملاحظات",
-                        placeholder = "اكتب الملاحظات، التنبيهات، أو الشروط الإضافية...",
+                        label = tr("نص الملاحظات", "Notes"),
+                        placeholder = tr("اكتب الملاحظات، التنبيهات، أو الشروط الإضافية...", "Enter notes, reminders, or special terms..."),
                         singleLine = false,
                         imeAction = ImeAction.Done,
                         testTag = "tenant_notes_dialog_input"
@@ -1671,207 +1654,12 @@ fun TenantDetailScreen(
                 TextButton(onClick = {
                     showNotesDialog = false
                     onUpdateTenant(tenant.copy(notes = draftNotes.trim()))
-                }) { Text("حفظ الملاحظات", color = colors.primary, fontWeight = FontWeight.Bold) }
+                }) { Text(tr("حفظ الملاحظات", "Save Notes"), color = colors.primaryAccent, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showNotesDialog = false }) { Text("إلغاء", color = colors.textMuted) }
+                TextButton(onClick = { showNotesDialog = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
-    }
-
-    collectingPayment?.let { target ->
-        var amountTxt by remember(target.id) {
-            mutableStateOf(target.effectiveRemainingAmount.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() })
-        }
-        var method by remember(target.id) { mutableStateOf(target.methodEnum) }
-        var notesTxt by remember(target.id) { mutableStateOf("") }
-        var err by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { collectingPayment = null },
-            containerColor = colors.surface,
-            title = { Text("تحصيل دفعة - ${target.receiptNumber}", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("المتبقي للتحصيل: ${Formatters.formatAmount(target.effectiveRemainingAmount, currency)}", color = colors.primary)
-                    EmeraldTextField(
-                        value = amountTxt,
-                        onValueChange = { amountTxt = it; err = null },
-                        label = "المبلغ المحصل",
-                        keyboardType = KeyboardType.Decimal
-                    )
-                    EmeraldDropdownSelector(
-                        label = "طريقة الدفع",
-                        selectedText = method.arabicLabel,
-                        options = PaymentMethod.entries,
-                        optionLabel = { it.arabicLabel },
-                        onSelect = { method = it }
-                    )
-                    EmeraldTextField(
-                        value = notesTxt,
-                        onValueChange = { notesTxt = it },
-                        label = "ملاحظة (اختياري)",
-                        imeAction = ImeAction.Done
-                    )
-                    if (err != null) Text(err!!, color = colors.error, style = MaterialTheme.typography.labelSmall)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val amt = amountTxt.toDoubleOrNull()
-                    if (amt == null || amt <= 0.0) {
-                        err = "أدخل مبلغاً صحيحاً"
-                    } else if (MoneyMath.toHalalas(amt) > MoneyMath.toHalalas(target.effectiveRemainingAmount)) {
-                        err = "يتجاوز الرصيد المتبقي"
-                    } else {
-                        onRecordCollection(target.id, amt, method, System.currentTimeMillis(), notesTxt.trim())
-                        collectingPayment = null
-                    }
-                }) {
-                    Text("تسجيل التحصيل", color = colors.primary, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { collectingPayment = null }) { Text("إلغاء", color = colors.textMuted) }
-            }
-        )
-    }
-
-    editingPayment?.let { target ->
-        var dueMillis by remember(target.id) { mutableLongStateOf(target.dueDateMillis) }
-        var amountTxt by remember(target.id) {
-            mutableStateOf(target.amount.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() })
-        }
-        var notesTxt by remember(target.id) { mutableStateOf(target.notes) }
-        var showDuePicker by remember { mutableStateOf(false) }
-        var err by remember { mutableStateOf<String?>(null) }
-
-        AlertDialog(
-            onDismissRequest = { editingPayment = null },
-            containerColor = colors.surface,
-            title = { Text("تعديل الدفعة - ${target.receiptNumber}", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DatePickerField(
-                        label = "تاريخ الاستحقاق",
-                        dateMillis = dueMillis,
-                        onClick = { showDuePicker = true }
-                    )
-                    EmeraldTextField(
-                        value = amountTxt,
-                        onValueChange = { amountTxt = it; err = null },
-                        label = "قيمة الدفعة",
-                        keyboardType = KeyboardType.Decimal
-                    )
-                    EmeraldTextField(
-                        value = notesTxt,
-                        onValueChange = { notesTxt = it },
-                        label = "ملاحظات",
-                        imeAction = ImeAction.Done
-                    )
-                    if (err != null) Text(err!!, color = colors.error, style = MaterialTheme.typography.labelSmall)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val amt = amountTxt.toDoubleOrNull()
-                    if (amt == null || amt <= 0.0) {
-                        err = "أدخل مبلغاً صحيحاً"
-                    } else {
-                        onEditInstallment(target.id, dueMillis, amt, notesTxt.trim())
-                        editingPayment = null
-                    }
-                }) {
-                    Text("حفظ التعديل", color = colors.primary, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingPayment = null }) { Text("إلغاء", color = colors.textMuted) }
-            }
-        )
-
-        if (showDuePicker) {
-            EmeraldDatePickerDialog(
-                title = "تاريخ الاستحقاق",
-                initialDateMillis = dueMillis,
-                onDismiss = { showDuePicker = false },
-                onConfirm = { picked ->
-                    dueMillis = picked
-                    showDuePicker = false
-                }
-            )
-        }
-    }
-
-    if (showAddInstallmentDialog) {
-        var dueMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-        var amountTxt by remember { mutableStateOf(tenant.rentAmount.takeIf { it > 0 }?.toInt()?.toString() ?: "") }
-        var category by remember { mutableStateOf(PaymentCategory.RENT) }
-        var notesTxt by remember { mutableStateOf("") }
-        var showDuePicker by remember { mutableStateOf(false) }
-        var err by remember { mutableStateOf<String?>(null) }
-
-        AlertDialog(
-            onDismissRequest = { showAddInstallmentDialog = false },
-            containerColor = colors.surface,
-            title = { Text("إضافة دفعة مستقبلية للعقد", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EmeraldDropdownSelector(
-                        label = "نوع الدفعة",
-                        selectedText = category.arabicLabel,
-                        options = PaymentCategory.entries,
-                        optionLabel = { it.arabicLabel },
-                        onSelect = { category = it }
-                    )
-                    DatePickerField(
-                        label = "تاريخ الاستحقاق",
-                        dateMillis = dueMillis,
-                        onClick = { showDuePicker = true }
-                    )
-                    EmeraldTextField(
-                        value = amountTxt,
-                        onValueChange = { amountTxt = it; err = null },
-                        label = "المبلغ ($currency)",
-                        keyboardType = KeyboardType.Decimal
-                    )
-                    EmeraldTextField(
-                        value = notesTxt,
-                        onValueChange = { notesTxt = it },
-                        label = "ملاحظات",
-                        imeAction = ImeAction.Done
-                    )
-                    if (err != null) Text(err!!, color = colors.error, style = MaterialTheme.typography.labelSmall)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val amt = amountTxt.toDoubleOrNull()
-                    if (amt == null || amt <= 0.0) {
-                        err = "أدخل مبلغاً صحيحاً"
-                    } else {
-                        onAddFutureInstallment(tenant, dueMillis, amt, category, notesTxt.trim())
-                        showAddInstallmentDialog = false
-                    }
-                }) {
-                    Text("إضافة الدفعة", color = colors.primary, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddInstallmentDialog = false }) { Text("إلغاء", color = colors.textMuted) }
-            }
-        )
-
-        if (showDuePicker) {
-            EmeraldDatePickerDialog(
-                title = "تاريخ الاستحقاق",
-                initialDateMillis = dueMillis,
-                onDismiss = { showDuePicker = false },
-                onConfirm = { picked ->
-                    dueMillis = picked
-                    showDuePicker = false
-                }
-            )
-        }
     }
 }
 
@@ -1898,7 +1686,7 @@ private fun TenantMetricTile(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(icon, contentDescription = null, tint = accentColor ?: colors.primary, modifier = Modifier.size(16.dp))
+                    Icon(icon, contentDescription = null, tint = accentColor ?: colors.primaryAccent, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = label,
@@ -1911,8 +1699,8 @@ private fun TenantMetricTile(
                 if (onCopy != null) {
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "نسخ",
-                        tint = colors.primary,
+                        contentDescription = tr("نسخ", "Copy"),
+                        tint = colors.primaryAccent,
                         modifier = Modifier
                             .size(15.dp)
                             .clickable(onClick = onCopy)
@@ -1941,6 +1729,7 @@ private fun UtilityDetailRow(
     onCopyMeter: (() -> Unit)?
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = colors.canvasBg,
@@ -1957,7 +1746,7 @@ private fun UtilityDetailRow(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = if (isIncluded) colors.successText else colors.primary,
+                        tint = if (isIncluded) colors.successText else colors.primaryAccent,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1979,16 +1768,18 @@ private fun UtilityDetailRow(
                         Icon(Icons.Rounded.Speed, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (meterNumber.isNotBlank()) "رقم العداد: $meterNumber" else "لم يُسجل رقم العداد",
+                            text = if (meterNumber.isNotBlank()) {
+                                if (lang == "en") "Meter No.: $meterNumber" else "رقم العداد: $meterNumber"
+                            } else tr("لم يُسجل رقم العداد", "Meter number not recorded"),
                             style = MaterialTheme.typography.labelMedium,
                             color = if (meterNumber.isNotBlank()) colors.textPrimary else colors.textMuted
                         )
                     }
                     if (onCopyMeter != null) {
                         TextButton(onClick = onCopyMeter) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("نسخ", color = colors.primary)
+                            Text(tr("نسخ", "Copy"), color = colors.primaryAccent)
                         }
                     }
                 }

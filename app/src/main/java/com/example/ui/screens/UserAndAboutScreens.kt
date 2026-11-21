@@ -93,9 +93,15 @@ import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
+import com.example.localization.tr
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import kotlin.random.Random
@@ -109,15 +115,24 @@ fun UserAccountScreen(
     uiState: MainUiState,
     onSaveUserAccount: (UserAccountEntity, Boolean) -> Unit,
     onSwitchActiveUser: (UserAccountEntity) -> Unit,
-    onDeleteUserAccount: (UserAccountEntity) -> Unit
+    onDeleteUserAccount: (UserAccountEntity) -> Unit,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     var showFormSheet by remember { mutableStateOf(false) }
     var editingUser by remember { mutableStateOf<UserAccountEntity?>(null) }
 
     val currentUser = uiState.userAccounts.find { it.isCurrent } ?: uiState.userAccounts.firstOrNull()
 
     val listState = rememberLazyListState()
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState
+    ) {
+        showFormSheet = false
+        editingUser = null
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -129,8 +144,8 @@ fun UserAccountScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = colors.primary.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
+                color = colors.primaryAccent.copy(alpha = 0.09f),
+                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.3f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -140,13 +155,13 @@ fun UserAccountScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (currentUser != null) "المستخدم النشط: ${currentUser.fullName}" else "حسابات المستخدمين",
+                            text = if (currentUser != null) tr("المستخدم النشط: ${currentUser.fullName}", "Active User: ${currentUser.fullName}") else tr("حسابات المستخدمين", "User Accounts"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
                         )
                         Text(
-                            text = currentUser?.roleEnum?.arabicLabel ?: "سجل حساب مالك أو مدير أملاك لإدارة الصلاحيات والتبديل السريع",
+                            text = currentUser?.roleEnum?.localizedLabel(lang) ?: tr("سجل حساب مالك أو مدير أملاك لإدارة الصلاحيات والتبديل السريع", "Register an owner or manager account to manage roles & switch quickly"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
@@ -162,7 +177,7 @@ fun UserAccountScreen(
                     ) {
                         Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("مستخدم جديد", color = colors.onPrimary)
+                        Text(tr("مستخدم جديد", "New User"), color = colors.onPrimary)
                     }
                 }
             }
@@ -172,9 +187,9 @@ fun UserAccountScreen(
             item {
                 EmptyStateCard(
                     icon = Icons.Rounded.ManageAccounts,
-                    title = "لا يوجد مستخدمون مسجلون بعد",
-                    subtitle = "أضف حساب المالك أو فريق الإدارة (محاسب / مسوّق) للتبديل السريع وحفظ بيانات التوقيع.",
-                    actionLabel = "تسجيل مستخدم الآن",
+                    title = tr("لا يوجد مستخدمون مسجلون بعد", "No registered users yet"),
+                    subtitle = tr("أضف حساب المالك أو فريق الإدارة (محاسب / مسوّق) للتبديل السريع وحفظ بيانات التوقيع.", "Add an owner or team account (Accountant / Marketer) for quick switching."),
+                    actionLabel = tr("تسجيل مستخدم الآن", "Register User Now"),
                     onActionClick = {
                         editingUser = null
                         showFormSheet = true
@@ -186,7 +201,7 @@ fun UserAccountScreen(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.surface,
-                    border = BorderStroke(if (user.isCurrent) 1.5.dp else 1.dp, if (user.isCurrent) colors.primary else colors.border),
+                    border = BorderStroke(if (user.isCurrent) 1.5.dp else 1.dp, if (user.isCurrent) colors.primaryAccent else colors.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -200,13 +215,13 @@ fun UserAccountScreen(
                                     modifier = Modifier
                                         .size(46.dp)
                                         .clip(CircleShape)
-                                        .background(if (user.isCurrent) colors.primary else colors.primary.copy(alpha = 0.12f)),
+                                        .background(if (user.isCurrent) colors.primary else colors.primaryAccent.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         Icons.Rounded.Person,
                                         contentDescription = null,
-                                        tint = if (user.isCurrent) colors.onPrimary else colors.primary
+                                        tint = if (user.isCurrent) colors.onPrimary else colors.primaryAccent
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -214,7 +229,7 @@ fun UserAccountScreen(
                                     Text(user.fullName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                                     Text(
                                         listOfNotNull(
-                                            user.roleEnum.arabicLabel,
+                                            user.roleEnum.localizedLabel(lang),
                                             user.phone.takeIf { it.isNotBlank() }
                                         ).joinToString(" • "),
                                         style = MaterialTheme.typography.bodyMedium,
@@ -226,7 +241,7 @@ fun UserAccountScreen(
                                 }
                             }
                             if (user.isCurrent) {
-                                StatusPill("نشط حالياً", colors.successBg, colors.successText, colors.successBorder)
+                                StatusPill(tr("نشط حالياً", "Active"), colors.successBg, colors.successText, colors.successBorder)
                             }
                         }
 
@@ -240,7 +255,7 @@ fun UserAccountScreen(
                                 ) {
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("تفعيل الحساب", color = colors.onPrimary)
+                                    Text(tr("تفعيل الحساب", "Activate"), color = colors.onPrimary)
                                 }
                             }
                             OutlinedButton(
@@ -249,15 +264,15 @@ fun UserAccountScreen(
                                     showFormSheet = true
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.primary),
+                                border = BorderStroke(1.dp, colors.primaryAccent),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("تعديل", color = colors.primary)
+                                Text(tr("تعديل", "Edit"), color = colors.primaryAccent)
                             }
                             IconButton(onClick = { onDeleteUserAccount(user) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = colors.error)
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error)
                             }
                         }
                     }
@@ -287,6 +302,7 @@ private fun UserAccountFormSheet(
     onSave: (UserAccountEntity, Boolean) -> Unit
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     var fullName by remember { mutableStateOf(existing?.fullName ?: "") }
     var phone by remember { mutableStateOf(existing?.phone ?: "") }
     var email by remember { mutableStateOf(existing?.email ?: "") }
@@ -305,7 +321,7 @@ private fun UserAccountFormSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
             Text(
-                text = if (existing == null) "تسجيل مستخدم جديد" else "تعديل بيانات المستخدم",
+                text = if (existing == null) tr("تسجيل مستخدم جديد", "Register New User") else tr("تعديل بيانات المستخدم", "Edit User Details"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary
             )
@@ -313,8 +329,8 @@ private fun UserAccountFormSheet(
             EmeraldTextField(
                 value = fullName,
                 onValueChange = { fullName = it; errorMsg = null },
-                label = "الاسم الكامل",
-                placeholder = "مثال: عبدالله عبدالحميد",
+                label = tr("الاسم الكامل", "Full Name"),
+                placeholder = tr("مثال: عبدالله عبدالحميد", "e.g., Abdullah Abdulhamid"),
                 required = true,
                 leadingIcon = Icons.Rounded.Person,
                 imeAction = ImeAction.Next,
@@ -326,7 +342,7 @@ private fun UserAccountFormSheet(
             EmeraldTextField(
                 value = phone,
                 onValueChange = { phone = it; errorMsg = null },
-                label = "رقم الجوال",
+                label = tr("رقم الجوال", "Mobile Number"),
                 placeholder = "+9665XXXXXXXX",
                 required = true,
                 keyboardType = KeyboardType.Phone,
@@ -340,7 +356,7 @@ private fun UserAccountFormSheet(
             EmeraldTextField(
                 value = email,
                 onValueChange = { email = it },
-                label = "البريد الإلكتروني (اختياري)",
+                label = tr("البريد الإلكتروني (اختياري)", "Email (Optional)"),
                 placeholder = "name@domain.com",
                 keyboardType = KeyboardType.Email,
                 leadingIcon = Icons.Rounded.Email,
@@ -351,10 +367,10 @@ private fun UserAccountFormSheet(
             )
 
             EmeraldDropdownSelector(
-                label = "الدور الوظيفي",
-                selectedText = role.arabicLabel,
+                label = tr("الدور الوظيفي", "Role"),
+                selectedText = role.localizedLabel(lang),
                 options = UserRole.entries,
-                optionLabel = { it.arabicLabel },
+                optionLabel = { it.localizedLabel(lang) },
                 onSelect = { role = it },
                 leadingIcon = Icons.Rounded.Badge
             )
@@ -362,7 +378,7 @@ private fun UserAccountFormSheet(
             EmeraldTextField(
                 value = pinCode,
                 onValueChange = { if (it.length <= 4 && it.all { ch -> ch.isDigit() }) pinCode = it },
-                label = "رمز مرور خاص (4 أرقام - اختياري)",
+                label = tr("رمز مرور خاص (4 أرقام - اختياري)", "Personal PIN (4 digits - Optional)"),
                 placeholder = "••••",
                 keyboardType = KeyboardType.NumberPassword,
                 leadingIcon = Icons.Rounded.Lock,
@@ -378,7 +394,7 @@ private fun UserAccountFormSheet(
             Button(
                 onClick = {
                     if (fullName.isBlank() || phone.isBlank()) {
-                        errorMsg = "يرجى إدخال الاسم الكامل ورقم الجوال"
+                        errorMsg = lLang(lang, "يرجى إدخال الاسم الكامل ورقم الجوال", "Please enter full name and mobile number")
                     } else {
                         onSave(
                             UserAccountEntity(
@@ -402,7 +418,7 @@ private fun UserAccountFormSheet(
                     .height(50.dp)
                     .testTag("save_user_account_button")
             ) {
-                Text("حفظ وتفعيل الحساب", color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
+                Text(tr("حفظ وتفعيل الحساب", "Save & Activate Account"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
             }
     }
 }
@@ -412,9 +428,11 @@ fun AboutSupportScreen(
     uiState: MainUiState,
     onOpenUserAccounts: () -> Unit,
     onDeleteAllConfirmed: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    isRouteActive: Boolean = true
 ) {
     val colors = AppColors.current
+    val lang = LocalAppLanguage.current
     val context = LocalContext.current
 
     var showRatingDialog by remember { mutableStateOf(false) }
@@ -430,6 +448,19 @@ fun AboutSupportScreen(
     var wipeCodeError by remember { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
+    ResetOnRouteLeaveEffect(
+        isRouteActive = LocalRouteActive.current && isRouteActive,
+        listState = listState
+    ) {
+        showRatingDialog = false
+        showSuggestionDialog = false
+        showSupportFaq = false
+        infoModalType = null
+        showWipeStep1 = false
+        showWipeCodeDialog = false
+        enteredVerifyCode = ""
+        wipeCodeError = null
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -440,10 +471,15 @@ fun AboutSupportScreen(
     ) {
         // Developer & App Identity Card
         item {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = colors.primary,
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            colors = listOf(colors.heroGradientStart, colors.heroGradientEnd)
+                        )
+                    )
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -454,7 +490,7 @@ fun AboutSupportScreen(
                         ) {
                             Image(
                                 painter = painterResource(id = R.drawable.logo_aqar_plus),
-                                contentDescription = "شعار Aqar Plus",
+                                contentDescription = tr("شعار Aqar Plus", "Aqar Plus Logo"),
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -462,18 +498,20 @@ fun AboutSupportScreen(
                             )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
+                        val devDisplay = if (lang == "en") "Abdullah Abdulhamid" else DEVELOPER_NAME
                         Column {
-                            Text("Aqar Plus | عقار بلس", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                            Text("الإصدار 1.4.0  •  تطوير: $DEVELOPER_NAME", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.85f))
+                            Text("Aqar Plus | عقار بلس", style = MaterialTheme.typography.titleLarge, color = colors.onHero)
+                            Text(tr("الإصدار 1.4.0  •  تطوير: $DEVELOPER_NAME", "Version 1.4.0  •  By: $devDisplay"), style = MaterialTheme.typography.bodyMedium, color = colors.onHero.copy(alpha = 0.85f))
                         }
                     }
 
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.2f))
+                    HorizontalDivider(color = colors.onHero.copy(alpha = 0.2f))
 
-                    Text("بيانات التواصل المباشر مع المطور والدعم:", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.85f))
-                    Text("• الاسم: $DEVELOPER_NAME", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                    Text("• الجوال / واتساب: $DEVELOPER_PHONE", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                    Text("• البريد الإلكتروني: $DEVELOPER_EMAIL", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    val devDisplay = if (lang == "en") "Abdullah Abdulhamid" else DEVELOPER_NAME
+                    Text(tr("بيانات التواصل المباشر مع المطور والدعم:", "Direct Developer & Support Contact:"), style = MaterialTheme.typography.labelMedium, color = colors.onHero.copy(alpha = 0.85f))
+                    Text(tr("• الاسم: $DEVELOPER_NAME", "• Name: $devDisplay"), style = MaterialTheme.typography.bodyMedium, color = colors.onHero)
+                    Text(tr("• الجوال / واتساب: $DEVELOPER_PHONE", "• Phone / WhatsApp: $DEVELOPER_PHONE"), style = MaterialTheme.typography.bodyMedium, color = colors.onHero)
+                    Text(tr("• البريد الإلكتروني: $DEVELOPER_EMAIL", "• Email: $DEVELOPER_EMAIL"), style = MaterialTheme.typography.bodyMedium, color = colors.onHero)
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
@@ -481,45 +519,45 @@ fun AboutSupportScreen(
                                 context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$DEVELOPER_PHONE")))
                             },
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.surface, contentColor = colors.primaryAccent),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.Call, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Call, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("اتصال", color = colors.primary)
+                            Text(tr("اتصال", "Call"), color = colors.primaryAccent)
                         }
                         Button(
                             onClick = {
                                 ReportExporter.shareTextToWhatsApp(
                                     context = context,
-                                    message = "السلام عليكم أستاذ عبدالله، أتواصل معكم بخصوص تطبيق Aqar Plus:",
+                                    message = lLang(lang, "السلام عليكم أستاذ عبدالله، أتواصل معكم بخصوص تطبيق Aqar Plus:", "Hello, I am reaching out regarding Aqar Plus:"),
                                     targetPhone = DEVELOPER_PHONE
                                 )
                             },
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.surface, contentColor = colors.primaryAccent),
                             modifier = Modifier.weight(1f)
                         ) {
-                            WhatsAppIcon(contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("واتساب", color = colors.primary)
+                            Text(tr("واتساب", "WhatsApp"), color = colors.primaryAccent)
                         }
                         Button(
                             onClick = {
                                 ReportExporter.shareViaEmail(
                                     context = context,
-                                    subject = "تواصل بخصوص تطبيق Aqar Plus",
-                                    body = "مرحباً فريق الدعم،\n",
+                                    subject = lLang(lang, "تواصل بخصوص تطبيق Aqar Plus", "Inquiry regarding Aqar Plus"),
+                                    body = lLang(lang, "مرحباً فريق الدعم،\n", "Hello Support Team,\n"),
                                     recipientEmail = DEVELOPER_EMAIL
                                 )
                             },
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.surface, contentColor = colors.primaryAccent),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("إيميل", color = colors.primary)
+                            Text(tr("إيميل", "Email"), color = colors.primaryAccent)
                         }
                     }
                 }
@@ -530,8 +568,8 @@ fun AboutSupportScreen(
         item {
             AboutActionCard(
                 icon = Icons.Rounded.RateReview,
-                title = "تقييم التطبيق",
-                subtitle = "شاركنا تقييمك ومستوى رضاك عن تجربة الاستخدام",
+                title = tr("تقييم التطبيق", "Rate the App"),
+                subtitle = tr("شاركنا تقييمك ومستوى رضاك عن تجربة الاستخدام", "Share your rating and experience feedback"),
                 accent = colors.tertiary,
                 testTag = "about_rate_app"
             ) { showRatingDialog = true }
@@ -541,9 +579,9 @@ fun AboutSupportScreen(
             AboutActionCard(
                 icon = Icons.Rounded.RateReview,
                 isWhatsApp = true,
-                title = "إرسال مقترح عبر الواتساب",
-                subtitle = "تواصل مباشرة على واتساب ($DEVELOPER_PHONE) لإرسال أفكار ومقترحات التطوير",
-                accent = colors.primary,
+                title = tr("إرسال مقترح عبر الواتساب", "Send Suggestion via WhatsApp"),
+                subtitle = tr("تواصل مباشرة على واتساب ($DEVELOPER_PHONE) لإرسال أفكار ومقترحات التطوير", "Message directly on WhatsApp ($DEVELOPER_PHONE) with ideas and suggestions"),
+                accent = colors.primaryAccent,
                 testTag = "about_send_suggestion"
             ) { showSuggestionDialog = true }
         }
@@ -551,9 +589,9 @@ fun AboutSupportScreen(
         item {
             AboutActionCard(
                 icon = Icons.Rounded.SupportAgent,
-                title = "الدعم والمساعدة",
-                subtitle = "الأسئلة الشائعة، إرشادات الاستخدام، والتواصل المباشر مع الدعم الفني",
-                accent = colors.primary,
+                title = tr("الدعم والمساعدة", "Support & Help"),
+                subtitle = tr("الأسئلة الشائعة، إرشادات الاستخدام، والتواصل المباشر مع الدعم الفني", "FAQs, user guides, and direct technical support"),
+                accent = colors.primaryAccent,
                 testTag = "about_support_help"
             ) { showSupportFaq = !showSupportFaq }
         }
@@ -567,23 +605,25 @@ fun AboutSupportScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("الأسئلة الشائعة للدعم الفني:", style = MaterialTheme.typography.titleMedium, color = colors.primary)
-                        Text("• كيف أنشئ نسخة احتياطية؟ من المزيد ← النسخ الاحتياطي للحفظ على الجهاز أو جوجل درايف.", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                        Text("• كيف أخصص تصميم الإيصال؟ من المزيد ← معلومات الشركة كاملة ← تخصيص الإيصال والتقارير.", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                        Text("• هل بياناتي محفوظة بأمان؟ جميع البيانات تُحفظ محلياً على جهازك مع تشفير اختياري برمز PIN.", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                        Text(tr("الأسئلة الشائعة للدعم الفني:", "Technical Support FAQs:"), style = MaterialTheme.typography.titleMedium, color = colors.primaryAccent)
+                        Text(tr("• كيف أنشئ نسخة احتياطية؟ من المزيد ← النسخ الاحتياطي للحفظ على الجهاز أو جوجل درايف.", "• How do I create a backup? Go to More > Backup to save on device or Google Drive."), style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                        Text(tr("• كيف أخصص تصميم الإيصال؟ من المزيد ← معلومات الشركة كاملة ← تخصيص الإيصال والتقارير.", "• How do I customize receipt style? Go to More > Company Profile > Receipt & Report Customization."), style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                        Text(tr("• هل بياناتي محفوظة بأمان؟ جميع البيانات تُحفظ محلياً على جهازك مع تشفير اختياري برمز PIN.", "• Is my data safe? All records stay stored locally on your device with optional PIN lock protection."), style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = {
-                                    ReportExporter.shareTextToWhatsApp(context, "مرحباً، أحتاج مساعدة في تطبيق Aqar Plus:", DEVELOPER_PHONE)
+                                    ReportExporter.shareTextToWhatsApp(context, lLang(lang, "مرحباً، أحتاج مساعدة في تطبيق Aqar Plus:", "Hello, I need help with Aqar Plus:"), DEVELOPER_PHONE)
                                 },
+                                border = BorderStroke(1.dp, colors.primaryAccent),
                                 modifier = Modifier.weight(1f)
-                            ) { Text("دعم واتساب", color = colors.primary) }
+                            ) { Text(tr("دعم واتساب", "WhatsApp Support"), color = colors.primaryAccent) }
                             OutlinedButton(
                                 onClick = {
-                                    ReportExporter.shareViaEmail(context, subject = "طلب دعم فني - Aqar Plus", body = "تفاصيل الاستفسار:\n", recipientEmail = DEVELOPER_EMAIL)
+                                    ReportExporter.shareViaEmail(context, subject = lLang(lang, "طلب دعم فني - Aqar Plus", "Support Request - Aqar Plus"), body = lLang(lang, "تفاصيل الاستفسار:\n", "Inquiry details:\n"), recipientEmail = DEVELOPER_EMAIL)
                                 },
+                                border = BorderStroke(1.dp, colors.primaryAccent),
                                 modifier = Modifier.weight(1f)
-                            ) { Text("دعم إيميل", color = colors.primary) }
+                            ) { Text(tr("دعم إيميل", "Email Support"), color = colors.primaryAccent) }
                         }
                     }
                 }
@@ -592,56 +632,56 @@ fun AboutSupportScreen(
 
         // Legal, Privacy & Diagnostics
         item {
-            Text("السياسات والتشخيص", style = MaterialTheme.typography.labelLarge, color = colors.textMuted, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(tr("السياسات والتشخيص", "Policies & Diagnostics"), style = MaterialTheme.typography.labelLarge, color = colors.textMuted, modifier = Modifier.padding(horizontal = 4.dp))
         }
 
         item {
             AboutActionCard(
                 icon = Icons.Rounded.Info,
-                title = "عن التطبيق",
-                subtitle = "نظرة شاملة على مميزات منصة Aqar Plus لإدارة العقارات",
-                accent = colors.primary
+                title = tr("عن التطبيق", "About the App"),
+                subtitle = tr("نظرة شاملة على مميزات منصة Aqar Plus لإدارة العقارات", "Overview of Aqar Plus property management features"),
+                accent = colors.primaryAccent
             ) { infoModalType = "ABOUT" }
         }
 
         item {
             AboutActionCard(
                 icon = Icons.Rounded.PrivacyTip,
-                title = "الخصوصية والتشخيص",
-                subtitle = "بيان الخصوصية المحلية وحالة قاعدة البيانات والتشخيص الفني",
-                accent = colors.secondary
+                title = tr("الخصوصية والتشخيص", "Privacy & Diagnostics"),
+                subtitle = tr("بيان الخصوصية المحلية وحالة قاعدة البيانات والتشخيص الفني", "Local privacy statement, database status & diagnostics"),
+                accent = colors.secondaryAccent
             ) { infoModalType = "PRIVACY" }
         }
 
         item {
             AboutActionCard(
                 icon = Icons.Rounded.Description,
-                title = "سياسة الاستخدام",
-                subtitle = "ضوابط الاستخدام السليم وحفظ النسخ الاحتياطية",
-                accent = colors.primary
+                title = tr("سياسة الاستخدام", "Usage Policy"),
+                subtitle = tr("ضوابط الاستخدام السليم وحفظ النسخ الاحتياطية", "Usage guidelines and backup responsibilities"),
+                accent = colors.primaryAccent
             ) { infoModalType = "POLICY" }
         }
 
         item {
             AboutActionCard(
                 icon = Icons.Rounded.Gavel,
-                title = "الشروط والأحكام",
-                subtitle = "الأحكام القانونية والتزامات الاستخدام والترخيص",
+                title = tr("الشروط والأحكام", "Terms & Conditions"),
+                subtitle = tr("الأحكام القانونية والتزامات الاستخدام والترخيص", "Legal terms, usage obligations, and licensing"),
                 accent = colors.tertiary
             ) { infoModalType = "TERMS" }
         }
 
         // Accounts, Logout & Full Wipe w/ Quick Confirmation Code
         item {
-            Text("الحسابات والأمان", style = MaterialTheme.typography.labelLarge, color = colors.textMuted, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(tr("الحسابات والأمان", "Accounts & Security"), style = MaterialTheme.typography.labelLarge, color = colors.textMuted, modifier = Modifier.padding(horizontal = 4.dp))
         }
 
         item {
             AboutActionCard(
                 icon = Icons.Rounded.ManageAccounts,
-                title = "إدارة وتسجيل المستخدمين",
-                subtitle = "${uiState.userAccounts.size} حساب مسجل في التطبيق",
-                accent = colors.primary,
+                title = tr("إدارة وتسجيل المستخدمين", "Manage & Register Users"),
+                subtitle = lLang(lang, "${uiState.userAccounts.size} حساب مسجل في التطبيق", "${uiState.userAccounts.size} registered account(s)"),
+                accent = colors.primaryAccent,
                 onClick = onOpenUserAccounts
             )
         }
@@ -649,8 +689,8 @@ fun AboutSupportScreen(
         item {
             AboutActionCard(
                 icon = Icons.AutoMirrored.Rounded.Logout,
-                title = "تسجيل الخروج",
-                subtitle = "قفل الجلسة الحالية والعودة إلى شاشة الدخول",
+                title = tr("تسجيل الخروج", "Sign Out"),
+                subtitle = tr("قفل الجلسة الحالية والعودة إلى شاشة الدخول", "Lock current session and return to sign-in screen"),
                 accent = colors.tertiary,
                 testTag = "about_logout_button",
                 onClick = onLogout
@@ -660,8 +700,8 @@ fun AboutSupportScreen(
         item {
             AboutActionCard(
                 icon = Icons.Rounded.DeleteForever,
-                title = "حذف جميع البيانات والحسابات",
-                subtitle = "مسح شامل لكافة السجلات والحسابات والإعدادات مع تأكيد برمز سريع",
+                title = tr("حذف جميع البيانات والحسابات", "Delete All Data & Accounts"),
+                subtitle = tr("مسح شامل لكافة السجلات والحسابات والإعدادات مع تأكيد برمز سريع", "Wipe all records, accounts, and settings with quick verification code"),
                 accent = colors.error,
                 testTag = "about_delete_all_button",
                 onClick = { showWipeStep1 = true }
@@ -683,7 +723,7 @@ fun AboutSupportScreen(
                 .widthIn(min = 280.dp, max = 560.dp)
                 .imePadding(),
             containerColor = colors.surface,
-            title = { Text("تقييم تطبيق Aqar Plus", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            title = { Text(tr("تقييم تطبيق Aqar Plus", "Rate Aqar Plus"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier
@@ -692,7 +732,7 @@ fun AboutSupportScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("ما مدى رضاك عن التطبيق؟", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                    Text(tr("ما مدى رضاك عن التطبيق؟", "How satisfied are you with the app?"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
@@ -704,7 +744,7 @@ fun AboutSupportScreen(
                             ) {
                                 Icon(
                                     imageVector = if (star <= selectedStars) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                    contentDescription = "$star نجوم",
+                                    contentDescription = lLang(lang, "$star نجوم", "$star stars"),
                                     tint = if (star <= selectedStars) Color(0xFFF59E0B) else colors.textMuted,
                                     modifier = Modifier.size(30.dp)
                                 )
@@ -714,8 +754,8 @@ fun AboutSupportScreen(
                     EmeraldTextField(
                         value = reviewNote,
                         onValueChange = { reviewNote = it },
-                        label = "ملاحظاتك (اختياري)",
-                        placeholder = "اكتب رأيك أو تجربتك...",
+                        label = tr("ملاحظاتك (اختياري)", "Your Notes (Optional)"),
+                        placeholder = tr("اكتب رأيك أو تجربتك...", "Write your feedback or experience..."),
                         singleLine = false,
                         imeAction = ImeAction.Done,
                         testTag = "rating_review_note_input"
@@ -724,15 +764,19 @@ fun AboutSupportScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val msg = "تقييمي لتطبيق Aqar Plus: $selectedStars/5 نجوم\n${reviewNote.trim()}"
+                    val msg = lLang(
+                        lang,
+                        "تقييمي لتطبيق Aqar Plus: $selectedStars/5 نجوم\n${reviewNote.trim()}",
+                        "My Aqar Plus rating: $selectedStars/5 stars\n${reviewNote.trim()}"
+                    )
                     showRatingDialog = false
                     ReportExporter.shareTextToWhatsApp(context, msg, DEVELOPER_PHONE)
                 }) {
-                    Text("إرسال التقييم", color = colors.primary, fontWeight = FontWeight.Bold)
+                    Text(tr("إرسال التقييم", "Send Rating"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRatingDialog = false }) { Text("إغلاق", color = colors.textMuted) }
+                TextButton(onClick = { showRatingDialog = false }) { Text(tr("إغلاق", "Close"), color = colors.textMuted) }
             }
         )
     }
@@ -748,7 +792,7 @@ fun AboutSupportScreen(
                 .widthIn(min = 280.dp, max = 560.dp)
                 .imePadding(),
             containerColor = colors.surface,
-            title = { Text("إرسال مقترح تطوير", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
+            title = { Text(tr("إرسال مقترح تطوير", "Send Feature Suggestion"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier
@@ -756,12 +800,13 @@ fun AboutSupportScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("سيتم إرسال مقترحك مباشرة عبر واتساب إلى $DEVELOPER_NAME ($DEVELOPER_PHONE).", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                    val devDisplay = if (lang == "en") "Abdullah Abdulhamid" else DEVELOPER_NAME
+                    Text(tr("سيتم إرسال مقترحك مباشرة عبر واتساب إلى $DEVELOPER_NAME ($DEVELOPER_PHONE).", "Your suggestion will be sent directly via WhatsApp to $devDisplay ($DEVELOPER_PHONE)."), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     EmeraldTextField(
                         value = suggestionText,
                         onValueChange = { suggestionText = it },
-                        label = "نص المقترح",
-                        placeholder = "اكتب الميزة أو التطوير الذي تقترحه...",
+                        label = tr("نص المقترح", "Suggestion"),
+                        placeholder = tr("اكتب الميزة أو التطوير الذي تقترحه...", "Describe the feature or improvement you suggest..."),
                         singleLine = false,
                         imeAction = ImeAction.Done,
                         testTag = "suggestion_text_input"
@@ -770,47 +815,82 @@ fun AboutSupportScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val msg = "مقترح لتطبيق Aqar Plus:\n${suggestionText.ifBlank { "أود مشاركة مقترح لتحسين التطبيق" }}"
+                    val msg = lLang(
+                        lang,
+                        "مقترح لتطبيق Aqar Plus:\n${suggestionText.ifBlank { "أود مشاركة مقترح لتحسين التطبيق" }}",
+                        "Suggestion for Aqar Plus:\n${suggestionText.ifBlank { "I'd like to share a suggestion to improve the app" }}"
+                    )
                     showSuggestionDialog = false
                     ReportExporter.shareTextToWhatsApp(context, msg, DEVELOPER_PHONE)
                 }) {
-                    Text("إرسال على الواتساب", color = colors.primary, fontWeight = FontWeight.Bold)
+                    Text(tr("إرسال على الواتساب", "Send via WhatsApp"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSuggestionDialog = false }) { Text("إلغاء", color = colors.textMuted) }
+                TextButton(onClick = { showSuggestionDialog = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
     }
 
     // 3. About / Privacy & Diagnostics / Policy / Terms Modal
     infoModalType?.let { type ->
-        val (title, body) = when (type) {
-            "ABOUT" -> "عن تطبيق Aqar Plus" to buildString {
-                appendLine("منصة متكاملة لإدارة العقارات والوحدات والمستأجرين والسندات المالية وصيانة المباني والتسويق العقاري.")
-                appendLine("\nالمطور: $DEVELOPER_NAME")
-                appendLine("الهاتف: $DEVELOPER_PHONE")
-                appendLine("البريد: $DEVELOPER_EMAIL")
-                append("الإصدار الحالي: 1.4.0")
+        val (title, body) = if (lang == "en") {
+            when (type) {
+                "ABOUT" -> "About Aqar Plus" to buildString {
+                    appendLine("A comprehensive local-first platform to manage properties, units, leases, tenants, financial receipts, maintenance, and marketing.")
+                    appendLine("\nDeveloper: Abdullah Abdulhamid")
+                    appendLine("Phone: $DEVELOPER_PHONE")
+                    appendLine("Email: $DEVELOPER_EMAIL")
+                    append("Current Version: 1.4.0")
+                }
+                "PRIVACY" -> "Privacy & Diagnostics" to buildString {
+                    appendLine("• Local Privacy: All properties, tenants, and document records stay on your device without uploading to external servers, except when you explicitly connect Microsoft To Do or share backups.")
+                    appendLine("\n• Local Diagnostics:")
+                    appendLine("- Properties: ${uiState.properties.size} | Units: ${uiState.units.size}")
+                    appendLine("- Tenants: ${uiState.tenants.size} | Receipts: ${uiState.payments.size}")
+                    appendLine("- Expenses & Maintenance: ${uiState.expenses.size} | Accounts: ${uiState.userAccounts.size}")
+                    appendLine("- Last Backup: ${if (uiState.settings.lastBackupMillis > 0L) Formatters.formatDate(uiState.settings.lastBackupMillis) else "None yet"}")
+                    append("- Database Engine: Room v11")
+                }
+                "POLICY" -> "Usage Policy" to buildString {
+                    appendLine("1. This app is designed to organize real estate operations, rent collection, leases, and maintenance.")
+                    appendLine("2. Users are responsible for taking periodic backups via device storage or Google Drive.")
+                    append("3. Enabling PIN protection is recommended to safeguard financial records and ID documents.")
+                }
+                else -> "Terms & Conditions" to buildString {
+                    appendLine("1. By using Aqar Plus, you acknowledge that all entered records remain under your responsibility and management.")
+                    appendLine("2. Exported PDF and Excel reports are organizational aids and should be reviewed for official accounting.")
+                    append("3. Support & Legal Contact: $DEVELOPER_EMAIL | $DEVELOPER_PHONE.")
+                }
             }
-            "PRIVACY" -> "الخصوصية والتشخيص" to buildString {
-                appendLine("• الخصوصية المحلية: يتم تخزين جميع بيانات العقارات والمستأجرين والمرفقات محلياً على جهازك فقط دون رفعها لخوادم خارجية، وتتم مشاركة الملفات أو النسخ الاحتياطي فقط عند طلبك الصريح.")
-                appendLine("\n• بيانات التشخيص المحلية:")
-                appendLine("- العقارات: ${uiState.properties.size} | الوحدات: ${uiState.units.size}")
-                appendLine("- المستأجرون: ${uiState.tenants.size} | السندات: ${uiState.payments.size}")
-                appendLine("- المصاريف والصيانات: ${uiState.expenses.size} | الحسابات: ${uiState.userAccounts.size}")
-                appendLine("- آخر نسخة احتياطية: ${if (uiState.settings.lastBackupMillis > 0L) Formatters.formatDate(uiState.settings.lastBackupMillis) else "لا توجد بعد"}")
-                append("- إصدار قاعدة البيانات: Room v4")
-            }
-            "POLICY" -> "سياسة الاستخدام" to buildString {
-                appendLine("1. يُستخدم التطبيق لإدارة الممتلكات العقارية ومتابعة التحصيل والعقود والصيانة بطريقة منظمة.")
-                appendLine("2. يتحمل المستخدم مسؤولية أخذ نسخ احتياطية دورية لبياناته عبر ميزة النسخ الاحتياطي على الجهاز أو جوجل درايف.")
-                append("3. يُنصح بتفعيل رمز الحماية (PIN) لحماية السجلات المالية ومستندات الهوية.")
-            }
-            else -> "الشروط والأحكام" to buildString {
-                appendLine("1. باستخدامك لتطبيق Aqar Plus فإنك توافق على أن جميع البيانات المدخلة تقع تحت مسؤولية المستخدم وإدارته.")
-                appendLine("2. التقارير والسندات المصدرة بصيغة PDF أو Excel هي أدوات مساعدة وتنظيمية ويجب مراجعتها محاسبياً عند الاعتماد الرسمي.")
-                append("3. للتواصل أو الاستفسار القانوني والدعم: $DEVELOPER_EMAIL | $DEVELOPER_PHONE.")
+        } else {
+            when (type) {
+                "ABOUT" -> "عن تطبيق Aqar Plus" to buildString {
+                    appendLine("منصة متكاملة لإدارة العقارات والوحدات والمستأجرين والسندات المالية وصيانة المباني والتسويق العقاري.")
+                    appendLine("\nالمطور: $DEVELOPER_NAME")
+                    appendLine("الهاتف: $DEVELOPER_PHONE")
+                    appendLine("البريد: $DEVELOPER_EMAIL")
+                    append("الإصدار الحالي: 1.4.0")
+                }
+                "PRIVACY" -> "الخصوصية والتشخيص" to buildString {
+                    appendLine("• الخصوصية المحلية: يتم تخزين جميع بيانات العقارات والمستأجرين والمرفقات محلياً على جهازك فقط دون رفعها لخوادم خارجية، وتتم مشاركة الملفات أو النسخ الاحتياطي فقط عند طلبك الصريح.")
+                    appendLine("\n• بيانات التشخيص المحلية:")
+                    appendLine("- العقارات: ${uiState.properties.size} | الوحدات: ${uiState.units.size}")
+                    appendLine("- المستأجرون: ${uiState.tenants.size} | السندات: ${uiState.payments.size}")
+                    appendLine("- المصاريف والصيانات: ${uiState.expenses.size} | الحسابات: ${uiState.userAccounts.size}")
+                    appendLine("- آخر نسخة احتياطية: ${if (uiState.settings.lastBackupMillis > 0L) Formatters.formatDate(uiState.settings.lastBackupMillis) else "لا توجد بعد"}")
+                    append("- إصدار قاعدة البيانات: Room v11")
+                }
+                "POLICY" -> "سياسة الاستخدام" to buildString {
+                    appendLine("1. يُستخدم التطبيق لإدارة الممتلكات العقارية ومتابعة التحصيل والعقود والصيانة بطريقة منظمة.")
+                    appendLine("2. يتحمل المستخدم مسؤولية أخذ نسخ احتياطية دورية لبياناته عبر ميزة النسخ الاحتياطي على الجهاز أو جوجل درايف.")
+                    append("3. يُنصح بتفعيل رمز الحماية (PIN) لحماية السجلات المالية ومستندات الهوية.")
+                }
+                else -> "الشروط والأحكام" to buildString {
+                    appendLine("1. باستخدامك لتطبيق Aqar Plus فإنك توافق على أن جميع البيانات المدخلة تقع تحت مسؤولية المستخدم وإدارته.")
+                    appendLine("2. التقارير والسندات المصدرة بصيغة PDF أو Excel هي أدوات مساعدة وتنظيمية ويجب مراجعتها محاسبياً عند الاعتماد الرسمي.")
+                    append("3. للتواصل أو الاستفسار القانوني والدعم: $DEVELOPER_EMAIL | $DEVELOPER_PHONE.")
+                }
             }
         }
 
@@ -823,7 +903,7 @@ fun AboutSupportScreen(
             },
             confirmButton = {
                 TextButton(onClick = { infoModalType = null }) {
-                    Text("إغلاق", color = colors.primary, fontWeight = FontWeight.Bold)
+                    Text(tr("إغلاق", "Close"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -834,10 +914,10 @@ fun AboutSupportScreen(
         AlertDialog(
             onDismissRequest = { showWipeStep1 = false },
             containerColor = colors.surface,
-            title = { Text("تحذير: حذف جميع البيانات والحسابات", style = MaterialTheme.typography.headlineMedium, color = colors.error) },
+            title = { Text(tr("تحذير: حذف جميع البيانات والحسابات", "Warning: Delete All Data & Accounts"), style = MaterialTheme.typography.headlineMedium, color = colors.error) },
             text = {
                 Text(
-                    "سيؤدي هذا الإجراء إلى مسح كافة العقارات والوحدات والمستأجرين والسندات والمرفقات وحسابات المستخدمين وإعادة ضبط التطبيق بالكامل. هل توافق على المتابعة لإظهار رمز التأكيد السريع؟",
+                    tr("سيؤدي هذا الإجراء إلى مسح كافة العقارات والوحدات والمستأجرين والسندات والمرفقات وحسابات المستخدمين وإعادة ضبط التطبيق بالكامل. هل توافق على المتابعة لإظهار رمز التأكيد السريع؟", "This will wipe all properties, units, tenants, receipts, attachments, and user accounts and reset the app. Proceed to generate a quick verification code?"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textPrimary
                 )
@@ -852,11 +932,11 @@ fun AboutSupportScreen(
                         showWipeCodeDialog = true
                     }
                 ) {
-                    Text("موافق، إظهار الرمز السريع", color = colors.error, fontWeight = FontWeight.Bold)
+                    Text(tr("موافق، إظهار الرمز السريع", "Proceed & Show Code"), color = colors.error, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showWipeStep1 = false }) { Text("إلغاء", color = colors.textMuted) }
+                TextButton(onClick = { showWipeStep1 = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
     }
@@ -871,7 +951,7 @@ fun AboutSupportScreen(
                 .widthIn(min = 280.dp, max = 560.dp)
                 .imePadding(),
             containerColor = colors.surface,
-            title = { Text("تأكيد الحذف بالرمز السريع", style = MaterialTheme.typography.headlineMedium, color = colors.error) },
+            title = { Text(tr("تأكيد الحذف بالرمز السريع", "Confirm Deletion with Code"), style = MaterialTheme.typography.headlineMedium, color = colors.error) },
             text = {
                 Column(
                     modifier = Modifier
@@ -880,7 +960,7 @@ fun AboutSupportScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("أدخل رمز التأكيد السريع الظاهر أدناه لإتمام حذف جميع البيانات والحسابات:", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                    Text(tr("أدخل رمز التأكيد السريع الظاهر أدناه لإتمام حذف جميع البيانات والحسابات:", "Enter the 4-digit verification code below to confirm deleting all data and accounts:"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.errorContainer,
@@ -902,7 +982,7 @@ fun AboutSupportScreen(
                                 wipeCodeError = null
                             }
                         },
-                        label = "أدخل الرمز المكون من 4 أرقام",
+                        label = tr("أدخل الرمز المكون من 4 أرقام", "Enter the 4-digit code"),
                         placeholder = quickVerifyCode,
                         keyboardType = KeyboardType.Number,
                         imeAction = ImeAction.Done,
@@ -920,15 +1000,15 @@ fun AboutSupportScreen(
                             showWipeCodeDialog = false
                             onDeleteAllConfirmed()
                         } else {
-                            wipeCodeError = "الرمز غير مطابق، أدخل الرمز $quickVerifyCode"
+                            wipeCodeError = lLang(lang, "الرمز غير مطابق، أدخل الرمز $quickVerifyCode", "Code mismatch, please enter $quickVerifyCode")
                         }
                     }
                 ) {
-                    Text("تأكيد الحذف النهائي", color = colors.error, fontWeight = FontWeight.Bold)
+                    Text(tr("تأكيد الحذف النهائي", "Confirm Permanent Delete"), color = colors.error, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showWipeCodeDialog = false }) { Text("إلغاء", color = colors.textMuted) }
+                TextButton(onClick = { showWipeCodeDialog = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
     }

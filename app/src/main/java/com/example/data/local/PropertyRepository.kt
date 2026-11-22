@@ -5,12 +5,35 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import androidx.annotation.VisibleForTesting
 import androidx.room.withTransaction
+import com.example.domain.payments.CollectionAllocationEngine
+import com.example.domain.payments.CollectionAllocationStatus
+import com.example.domain.payments.CollectionRequest
+import com.example.domain.payments.CollectionOutcome
+import com.example.domain.payments.ContractScheduleLifecycleEngine
+import com.example.domain.payments.CustomInstallmentSpec
+import com.example.domain.payments.InstallmentApprovalState
+import com.example.domain.payments.InstallmentOriginType
+import com.example.domain.payments.InstallmentScheduleGenerator
+import com.example.domain.payments.InstallmentStatus
+import com.example.domain.payments.InstallmentStatusAutoUpdater
+import com.example.domain.payments.LegacyReconciliationPlan
+import com.example.domain.payments.LegacyScheduleReconciler
+import com.example.domain.payments.MoneyHalala
+import com.example.domain.payments.OverpaymentHandlingPolicy
+import com.example.domain.payments.PartialFinalInstallmentPolicy
+import com.example.domain.payments.PortfolioCollectionMetrics
+import com.example.domain.payments.RiyadhDate
+import com.example.domain.payments.ScheduleAmountMode
+import com.example.domain.payments.ScheduleGenerationRequest
+import com.example.domain.payments.ScheduleModificationOutcome
 import com.example.forms.AttachmentHelper
 import com.example.forms.DraftApprovalResult
 import com.example.forms.DraftManager
 import com.example.forms.DraftUpsertRequest
 import com.example.localization.localizedLabel
+import com.example.utils.BackupManager
 import com.example.utils.BackupSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -105,6 +128,13 @@ class PropertyRepository(
     private val importedAttachmentDao = database.importedAttachmentDao()
     private val importBatchDao = database.importBatchDao()
     private val formDraftDao = database.formDraftDao()
+    private val paymentScheduleDao = database.paymentScheduleDao()
+    private val scheduledInstallmentDao = database.scheduledInstallmentDao()
+    private val paymentCollectionDao = database.paymentCollectionDao()
+    private val contractScheduleAuditDao = database.contractScheduleAuditDao()
+
+    @VisibleForTesting
+    internal var midRestoreFailureHook: (() -> Unit)? = null
 
     val properties: Flow<List<PropertyEntity>> = propertyDao.getAllProperties()
     val units: Flow<List<UnitEntity>> = unitDao.getAllUnits()
@@ -125,7 +155,16 @@ class PropertyRepository(
     val importBatches: Flow<List<ImportBatchEntity>> = importBatchDao.getAllBatches()
     val importItemLogs: Flow<List<ImportItemLogEntity>> = importBatchDao.getAllItemLogs()
     val activeDrafts: Flow<List<FormDraftEntity>> = formDraftDao.getActiveDrafts()
+    val paymentSchedules: Flow<List<PaymentScheduleEntity>> = paymentScheduleDao.getAllSchedules()
+    val scheduledInstallments: Flow<List<ScheduledInstallmentEntity>> = scheduledInstallmentDao.getAllInstallments()
+    val paymentCollectionTransactions: Flow<List<PaymentCollectionTransactionEntity>> = paymentCollectionDao.getAllCollections()
+    val contractScheduleAuditLogs: Flow<List<ContractScheduleAuditLogEntity>> = contractScheduleAuditDao.getAllAuditLogs()
     val companySettings: Flow<CompanySettings> = settingsDataStore.settingsFlow
+
+    suspend fun getPaymentSchedulesOnce(): List<PaymentScheduleEntity> = paymentScheduleDao.getAllSchedulesOnce()
+    suspend fun getScheduledInstallmentsOnce(): List<ScheduledInstallmentEntity> = scheduledInstallmentDao.getAllInstallmentsOnce()
+    suspend fun getPaymentCollectionTransactionsOnce(): List<PaymentCollectionTransactionEntity> = paymentCollectionDao.getAllCollectionsOnce()
+    suspend fun getContractScheduleAuditLogsOnce(): List<ContractScheduleAuditLogEntity> = contractScheduleAuditDao.getAllAuditLogsOnce()
 
     private class DraftAlreadyApprovedException(val convertedEntityId: Long?) : RuntimeException()
 
@@ -551,6 +590,16 @@ class PropertyRepository(
                 if (newPayments.isNotEmpty()) {
                     paymentDao.insertPayments(newPayments)
                 }
+
+                if (tenant.id == 0L) {
+                    syncNewContractScheduleLockedFromDrafts(
+                        tenant = provenanceTenant.copy(id = savedId),
+                        unit = unit,
+                        property = provenanceTenant.propertyId?.let { propertyDao.getPropertyById(it) },
+                        customItems = customItems,
+                        languageCode = languageCode
+                    )
+                }
             }
 
             savedId
@@ -572,6 +621,60 @@ class PropertyRepository(
                 val target = unitDao.getUnitById(unitId)
                 if (target != null && target.statusEnum != UnitStatus.NOT_ELIGIBLE) {
                     unitDao.updateUnitStatus(unitId, UnitStatus.OCCUPIED.name)
+                }
+            }
+
+            val existingSchedules = paymentScheduleDao.getSchedulesForTenantOnce(tenant.id)
+            val targetSchedule = existingSchedules.firstOrNull { it.isActive } ?: existingSchedules.firstOrNull()
+            if (targetSchedule != null) {
+                val existingInstallments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
+                val unit = tenant.unitId?.let { unitDao.getUnitById(it) }
+                val prop = (tenant.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
+                val outcome = ContractScheduleLifecycleEngine.modifyOrRenewSchedule(
+                    existingSchedule = targetSchedule.toDomain(),
+                    existingInstallments = existingInstallments.map { it.toDomain() },
+                    newLeaseEndMillis = newEndMillis,
+                    newRentAmountHalalas = MoneyHalala.toHalalas(newRentAmount),
+                    reason = "Contract renewed via AqarPlus",
+                    tenantNameSnapshot = updated.fullName,
+                    propertyNameSnapshot = prop?.name ?: "",
+                    unitNumberSnapshot = unit?.unitNumber ?: ""
+                )
+                if (outcome is ScheduleModificationOutcome.Success) {
+                    val updatedScheduleEntity = outcome.updatedSchedule.toEntity().copy(id = targetSchedule.id)
+                    paymentScheduleDao.updateSchedule(updatedScheduleEntity)
+                    val existingByKey = existingInstallments.associateBy { it.installmentKey }
+                    val resultingKeys = outcome.resultingInstallments.mapTo(mutableSetOf()) { it.installmentKey }
+                    val now = System.currentTimeMillis()
+                    for (existingInst in existingInstallments) {
+                        if (existingInst.installmentKey !in resultingKeys &&
+                            existingInst.collectedHalalas == 0L &&
+                            paymentCollectionDao.getAllocatedSumForInstallmentOnce(existingInst.id) == 0L
+                        ) {
+                            scheduledInstallmentDao.updateInstallment(
+                                existingInst.copy(
+                                    status = InstallmentStatus.CANCELLED.name,
+                                    cancelledAtMillis = now,
+                                    cancellationReason = "Superseded by contract renewal",
+                                    updatedAtMillis = now
+                                )
+                            )
+                        }
+                    }
+                    for (rec in outcome.resultingInstallments) {
+                        val existingInst = existingByKey[rec.installmentKey]
+                        if (existingInst != null) {
+                            scheduledInstallmentDao.updateInstallment(
+                                rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
+                                    .copy(id = existingInst.id)
+                            )
+                        } else {
+                            scheduledInstallmentDao.insertInstallment(
+                                rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
+                            )
+                        }
+                    }
+                    contractScheduleAuditDao.insertAuditLog(outcome.auditEntry.toEntity(resolvedScheduleId = targetSchedule.id))
                 }
             }
         }
@@ -611,7 +714,7 @@ class PropertyRepository(
                     isManuallyEdited = tenant.isManuallyEdited || tenant.sourceSystem == "MICROSOFT_TODO"
                 )
             )
-            if (applyCancellationFee && tenant.earlyCancellationFee > 0.0) {
+            val insertedPenaltyPaymentId = if (applyCancellationFee && tenant.earlyCancellationFee > 0.0) {
                 val unit = tenant.unitId?.let { unitDao.getUnitById(it) }
                 paymentDao.insertPayment(
                     PaymentEntity(
@@ -632,6 +735,53 @@ class PropertyRepository(
                         }
                     )
                 )
+            } else null
+
+            val existingSchedules = paymentScheduleDao.getSchedulesForTenantOnce(tenant.id)
+            val targetSchedule = existingSchedules.firstOrNull { it.isActive } ?: existingSchedules.firstOrNull()
+            if (targetSchedule != null) {
+                val existingInstallments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
+                val unit = tenant.unitId?.let { unitDao.getUnitById(it) }
+                val prop = (tenant.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
+                val feeHalalas = if (applyCancellationFee && tenant.earlyCancellationFee > 0.0) {
+                    MoneyHalala.toHalalas(tenant.earlyCancellationFee)
+                } else 0L
+                val now = System.currentTimeMillis()
+                val outcome = ContractScheduleLifecycleEngine.terminateSchedule(
+                    existingSchedule = targetSchedule.toDomain(),
+                    existingInstallments = existingInstallments.map { it.toDomain() },
+                    terminationDate = RiyadhDate.fromEpochMillis(now),
+                    reason = reason,
+                    cancellationFeeHalalas = feeHalalas,
+                    tenantNameSnapshot = tenant.fullName,
+                    propertyNameSnapshot = prop?.name ?: "",
+                    unitNumberSnapshot = unit?.unitNumber ?: "",
+                    languageCode = languageCode,
+                    nowMillis = now
+                )
+                if (outcome is ScheduleModificationOutcome.Success) {
+                    paymentScheduleDao.updateSchedule(
+                        outcome.updatedSchedule.toEntity().copy(id = targetSchedule.id)
+                    )
+                    val existingByKey = existingInstallments.associateBy { it.installmentKey }
+                    for (rec in outcome.resultingInstallments) {
+                        val existingInst = existingByKey[rec.installmentKey]
+                        if (existingInst != null) {
+                            scheduledInstallmentDao.updateInstallment(
+                                rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
+                                    .copy(id = existingInst.id)
+                            )
+                        } else {
+                            val withLegacyId = if (rec.category == PaymentCategory.CANCELLATION_FEE && insertedPenaltyPaymentId != null) {
+                                rec.copy(legacyPaymentId = insertedPenaltyPaymentId)
+                            } else rec
+                            scheduledInstallmentDao.insertInstallment(
+                                withLegacyId.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
+                            )
+                        }
+                    }
+                    contractScheduleAuditDao.insertAuditLog(outcome.auditEntry.toEntity(resolvedScheduleId = targetSchedule.id))
+                }
             }
         }
     }
@@ -642,34 +792,605 @@ class PropertyRepository(
     ) = vacateTenantUnit(tenant, "", applyCancellationFee)
 
     suspend fun savePayment(payment: PaymentEntity): Long {
-        val normalized = if (payment.receiptNumber.isBlank()) {
-            payment.copy(receiptNumber = generateReceiptNumber("REC"))
-        } else {
-            payment
-        }
-        return if (normalized.id == 0L) {
-            paymentDao.insertPayment(normalized)
-        } else {
-            val updated = if (normalized.sourceSystem == "MICROSOFT_TODO") {
-                normalized.copy(isManuallyEdited = true)
-            } else normalized
-            paymentDao.updatePayment(updated)
-            updated.id
+        return database.withTransaction {
+            val normalized = if (payment.receiptNumber.isBlank()) {
+                payment.copy(receiptNumber = generateReceiptNumber("REC"))
+            } else {
+                payment
+            }
+            val savedId = if (normalized.id == 0L) {
+                paymentDao.insertPayment(normalized)
+            } else {
+                val updated = if (normalized.sourceSystem == "MICROSOFT_TODO") {
+                    normalized.copy(isManuallyEdited = true)
+                } else normalized
+                paymentDao.updatePayment(updated)
+                updated.id
+            }
+            if (normalized.statusEnum == PaymentStatus.PAID) {
+                syncLegacyPaidPaymentIntoV14Locked(normalized.copy(id = savedId))
+            }
+            savedId
         }
     }
 
     suspend fun markPaymentPaid(payment: PaymentEntity) {
-        paymentDao.updatePayment(
-            payment.copy(
+        database.withTransaction {
+            val updated = payment.copy(
                 status = PaymentStatus.PAID.name,
                 paidDateMillis = System.currentTimeMillis(),
                 isManuallyEdited = payment.isManuallyEdited || payment.sourceSystem == "MICROSOFT_TODO"
             )
-        )
+            paymentDao.updatePayment(updated)
+            syncLegacyPaidPaymentIntoV14Locked(updated)
+        }
     }
 
     suspend fun deletePayment(payment: PaymentEntity) {
         paymentDao.deletePayment(payment)
+    }
+
+    /**
+     * Condition 1 (Repository + @Transaction):
+     * Atomically records a collection against a single [ScheduledInstallmentEntity], validating:
+     * - Positive amount & non-blank receipt number
+     * - Target installment exists and is not CANCELLED
+     * - Transaction key is not duplicated or already allocated to another installment
+     * - Total ALLOCATED sum from SQL never exceeds `expectedHalalas` unless explicitly approved
+     * - SQLite triggers are active on the database connection
+     */
+    suspend fun recordInstallmentCollection(
+        installmentId: Long,
+        amountHalalas: Long,
+        receiptNumber: String,
+        paymentMethod: PaymentMethod,
+        collectedAtMillis: Long,
+        transactionKey: String = "TX-${UUID.randomUUID()}",
+        referenceNumber: String = "",
+        notes: String = "",
+        overpaymentPolicy: OverpaymentHandlingPolicy = OverpaymentHandlingPolicy.REJECT,
+        explicitOverpaymentApproved: Boolean = false,
+        overpaymentApprovalNote: String = "",
+        today: RiyadhDate = RiyadhDate.today()
+    ): InstallmentCollectionOperationResult {
+        return database.withTransaction {
+            Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+
+            val instEntity = scheduledInstallmentDao.getByIdOnce(installmentId)
+                ?: return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "INSTALLMENT_NOT_FOUND",
+                    messageAr = "القسط المحدد غير موجود.",
+                    messageEn = "Target scheduled installment does not exist."
+                )
+
+            if (instEntity.status == InstallmentStatus.CANCELLED.name) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "INSTALLMENT_CANCELLED",
+                    messageAr = "لا يمكن التحصيل على دفعة ملغاة.",
+                    messageEn = "Cannot collect payment against a cancelled installment."
+                )
+            }
+
+            if (amountHalalas <= 0L) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "NON_POSITIVE_AMOUNT",
+                    messageAr = "يجب أن يكون مبلغ التحصيل أكبر من صفر.",
+                    messageEn = "Collection amount must be greater than zero."
+                )
+            }
+
+            if (receiptNumber.isBlank()) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "INVALID_RECEIPT_NUMBER",
+                    messageAr = "رقم السند مطلوب لكل عملية تحصيل.",
+                    messageEn = "A receipt number is required for every collection transaction."
+                )
+            }
+
+            val cleanTxKey = transactionKey.trim().ifBlank { "TX-${UUID.randomUUID()}" }
+            val existingTx = paymentCollectionDao.getByTransactionKey(cleanTxKey)
+            if (existingTx != null) {
+                if (existingTx.installmentId != null && existingTx.installmentId != instEntity.id) {
+                    return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                        code = "COLLECTION_ALREADY_ALLOCATED_TO_OTHER_INSTALLMENT",
+                        messageAr = "عملية التحصيل هذه مخصصة مسبقاً لقسط آخر ولا يمكن تخصيصها لأكثر من قسط.",
+                        messageEn = "Collection transaction is already allocated to another installment."
+                    )
+                }
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "DUPLICATE_TRANSACTION_KEY",
+                    messageAr = "عملية التحصيل هذه مسجلة مسبقاً.",
+                    messageEn = "This collection transaction has already been recorded."
+                )
+            }
+
+            val existingAllocated = paymentCollectionDao.getAllocatedCollectionsForInstallmentOnce(instEntity.id)
+            val sqlAllocatedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(instEntity.id)
+            val remainingBefore = (instEntity.expectedHalalas - sqlAllocatedSum).coerceAtLeast(0L)
+
+            if (amountHalalas > remainingBefore &&
+                (overpaymentPolicy == OverpaymentHandlingPolicy.REJECT || !explicitOverpaymentApproved)
+            ) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "OVERPAYMENT_NOT_ALLOWED",
+                    messageAr = "مبلغ التحصيل (${MoneyHalala.toBigDecimalMajor(amountHalalas)}) يتجاوز المتبقي للقسط (${MoneyHalala.toBigDecimalMajor(remainingBefore)}).",
+                    messageEn = "Collection amount exceeds installment remaining balance (${MoneyHalala.toBigDecimalMajor(remainingBefore)})."
+                )
+            }
+
+            val instDomain = instEntity.toDomain().copy(collectedHalalas = sqlAllocatedSum)
+            val request = CollectionRequest(
+                transactionKey = cleanTxKey,
+                receiptNumber = receiptNumber.trim(),
+                amountHalalas = amountHalalas,
+                paymentMethod = paymentMethod,
+                collectedAtMillis = collectedAtMillis,
+                referenceNumber = referenceNumber.trim(),
+                notes = notes.trim(),
+                overpaymentPolicy = overpaymentPolicy,
+                explicitOverpaymentApproved = explicitOverpaymentApproved,
+                overpaymentApprovalNote = overpaymentApprovalNote.trim()
+            )
+            when (
+                val outcome = CollectionAllocationEngine.applyCollection(
+                    installment = instDomain,
+                    existingTransactions = existingAllocated.map { it.toDomain() },
+                    request = request,
+                    today = today
+                )
+            ) {
+                is CollectionOutcome.Rejected -> {
+                    InstallmentCollectionOperationResult.Rejected(
+                        code = outcome.reason.name,
+                        messageAr = outcome.messageAr,
+                        messageEn = outcome.messageEn
+                    )
+                }
+                is CollectionOutcome.Success -> {
+                    val now = System.currentTimeMillis()
+                    if (outcome.updatedInstallment.expectedHalalas != instEntity.expectedHalalas) {
+                        scheduledInstallmentDao.updateInstallment(
+                            instEntity.copy(
+                                expectedHalalas = outcome.updatedInstallment.expectedHalalas,
+                                updatedAtMillis = now
+                            )
+                        )
+                    }
+                    val newTxEntity = outcome.createdTransaction.toEntity(
+                        resolvedInstallmentId = instEntity.id,
+                        resolvedInstallmentKey = instEntity.installmentKey
+                    ).copy(
+                        tenantNameSnapshot = instEntity.tenantNameSnapshot,
+                        propertyNameSnapshot = instEntity.propertyNameSnapshot,
+                        unitNumberSnapshot = instEntity.unitNumberSnapshot,
+                        allocationStatus = CollectionAllocationStatus.ALLOCATED.name,
+                        allocatedAtMillis = now
+                    )
+                    val txRowId = paymentCollectionDao.insertCollection(newTxEntity)
+                    val insertedTx = newTxEntity.copy(id = txRowId)
+
+                    val verifiedCollectedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(instEntity.id)
+                    val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                        outcome.updatedInstallment.copy(collectedHalalas = verifiedCollectedSum),
+                        today
+                    )
+                    val updatedInst = instEntity.copy(
+                        expectedHalalas = outcome.updatedInstallment.expectedHalalas,
+                        collectedHalalas = verifiedCollectedSum,
+                        status = resolvedStatus.name,
+                        updatedAtMillis = now
+                    )
+                    scheduledInstallmentDao.updateInstallment(updatedInst)
+
+                    val updatedSchedule = if (updatedInst.expectedHalalas != instEntity.expectedHalalas) {
+                        recalculateScheduleTotalLocked(instEntity.scheduleId, now)
+                    } else null
+
+                    InstallmentCollectionOperationResult.Success(
+                        transaction = insertedTx,
+                        installment = updatedInst,
+                        updatedSchedule = updatedSchedule
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Condition 1 (Repository + @Transaction):
+     * Links an existing unallocated collection transaction to at most one installment.
+     * Strictly rejects if the collection is already allocated to any installment or if its amount
+     * exceeds the target installment's remaining balance.
+     */
+    suspend fun allocateUnallocatedCollectionToInstallment(
+        transactionId: Long,
+        targetInstallmentId: Long,
+        today: RiyadhDate = RiyadhDate.today()
+    ): InstallmentCollectionOperationResult {
+        return database.withTransaction {
+            Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+
+            val tx = paymentCollectionDao.getByIdOnce(transactionId)
+                ?: return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "COLLECTION_NOT_FOUND",
+                    messageAr = "سجل التحصيل غير موجود.",
+                    messageEn = "Collection transaction not found."
+                )
+
+            if (tx.installmentId != null || tx.allocationStatus == CollectionAllocationStatus.ALLOCATED.name) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "COLLECTION_ALREADY_ALLOCATED",
+                    messageAr = "لا يمكن تخصيص نفس التحصيل لأكثر من قسط واحد.",
+                    messageEn = "Cannot allocate the same collection transaction to more than one installment."
+                )
+            }
+
+            if (tx.amountHalalas <= 0L) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "NON_POSITIVE_AMOUNT",
+                    messageAr = "لا يمكن تخصيص تحصيل بمبلغ غير موجب.",
+                    messageEn = "Collection amount must be positive."
+                )
+            }
+
+            val inst = scheduledInstallmentDao.getByIdOnce(targetInstallmentId)
+                ?: return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "INSTALLMENT_NOT_FOUND",
+                    messageAr = "القسط المستهدف غير موجود.",
+                    messageEn = "Target installment does not exist."
+                )
+
+            if (inst.status == InstallmentStatus.CANCELLED.name) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "INSTALLMENT_CANCELLED",
+                    messageAr = "لا يمكن تخصيص تحصيل لقسط ملغى.",
+                    messageEn = "Cannot allocate collection to a cancelled installment."
+                )
+            }
+
+            val currentAllocatedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+            val remaining = (inst.expectedHalalas - currentAllocatedSum).coerceAtLeast(0L)
+            if (tx.amountHalalas > remaining && !tx.isApprovedOverpaymentAdjustment) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "EXCEEDS_INSTALLMENT_REMAINING",
+                    messageAr = "مبلغ التحصيل (${MoneyHalala.toBigDecimalMajor(tx.amountHalalas)}) يتجاوز المتبقي من القسط (${MoneyHalala.toBigDecimalMajor(remaining)}).",
+                    messageEn = "Collection amount exceeds remaining installment balance (${MoneyHalala.toBigDecimalMajor(remaining)})."
+                )
+            }
+
+            val now = System.currentTimeMillis()
+            val updatedTx = tx.copy(
+                installmentId = inst.id,
+                installmentKey = inst.installmentKey,
+                allocationStatus = CollectionAllocationStatus.ALLOCATED.name,
+                allocatedAtMillis = now
+            )
+            paymentCollectionDao.updateCollection(updatedTx)
+
+            val verifiedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+            val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                inst.toDomain().copy(collectedHalalas = verifiedSum),
+                today
+            )
+            val updatedInst = inst.copy(
+                collectedHalalas = verifiedSum,
+                status = resolvedStatus.name,
+                updatedAtMillis = now
+            )
+            scheduledInstallmentDao.updateInstallment(updatedInst)
+
+            contractScheduleAuditDao.insertAuditLog(
+                ContractScheduleAuditLogEntity(
+                    auditKey = "AUDIT:ALLOC:${updatedTx.transactionKey}:$now",
+                    tenantId = inst.tenantId,
+                    scheduleId = inst.scheduleId,
+                    scheduleKey = inst.scheduleKey,
+                    actionType = "ALLOCATE_COLLECTION",
+                    reason = "تخصيص يدوي لتحصيل سابق رقم (${updatedTx.receiptNumber.ifBlank { updatedTx.transactionKey }}) إلى القسط ${inst.installmentKey}",
+                    previousValuesSummary = "instCollected=$currentAllocatedSum,txAlloc=${tx.allocationStatus}",
+                    newValuesSummary = "instCollected=$verifiedSum,txAlloc=ALLOCATED,inst=${inst.installmentKey}",
+                    createdAtMillis = now
+                )
+            )
+
+            InstallmentCollectionOperationResult.Success(
+                transaction = updatedTx,
+                installment = updatedInst,
+                updatedSchedule = inst.scheduleId?.let { paymentScheduleDao.getByScheduleKey(inst.scheduleKey) }
+            )
+        }
+    }
+
+    /**
+     * Condition 2 (Repository + @Transaction):
+     * Atomically confirms a [InstallmentApprovalState.PENDING_REVIEW] installment:
+     * - Re-verifies every ALLOCATED collection linked by [ScheduledInstallmentEntity.id]
+     * - Never modifies any receiptNumber and never performs automatic reallocation
+     * - Updates collectedHalalas, status, approvalState, approvedAtMillis, approvedBy, and parent schedule total atomically.
+     */
+    suspend fun confirmPendingReviewInstallment(
+        installmentId: Long,
+        approvedBy: String = "SYSTEM_USER",
+        reviewNote: String = "",
+        today: RiyadhDate = RiyadhDate.today()
+    ): PendingReviewConfirmationResult {
+        return database.withTransaction {
+            Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+
+            val inst = scheduledInstallmentDao.getByIdOnce(installmentId)
+                ?: return@withTransaction PendingReviewConfirmationResult.Rejected(
+                    code = "INSTALLMENT_NOT_FOUND",
+                    messageAr = "القسط المحدد غير موجود.",
+                    messageEn = "Target installment not found."
+                )
+
+            if (inst.status == InstallmentStatus.CANCELLED.name) {
+                return@withTransaction PendingReviewConfirmationResult.Rejected(
+                    code = "INSTALLMENT_CANCELLED",
+                    messageAr = "لا يمكن اعتماد قسط ملغى.",
+                    messageEn = "Cannot confirm a cancelled installment."
+                )
+            }
+
+            if (inst.approvalState != InstallmentApprovalState.PENDING_REVIEW.name) {
+                return@withTransaction PendingReviewConfirmationResult.Rejected(
+                    code = "NOT_PENDING_REVIEW",
+                    messageAr = "هذا القسط معتمد بالفعل ولا ينتظر المراجعة.",
+                    messageEn = "Installment is not in PENDING_REVIEW state."
+                )
+            }
+
+            val linkedCollections = paymentCollectionDao.getAllocatedCollectionsForInstallmentOnce(inst.id)
+            if (linkedCollections.any { it.amountHalalas <= 0L || it.installmentId != inst.id }) {
+                return@withTransaction PendingReviewConfirmationResult.Rejected(
+                    code = "INVALID_LINKED_COLLECTION",
+                    messageAr = "توجد عملية تحصيل غير صالحة مرتبطة بهذا القسط.",
+                    messageEn = "Invalid linked collection transaction found on installment."
+                )
+            }
+
+            val sqlCollectedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+            val listSum = linkedCollections.sumOf { it.amountHalalas }
+            if (sqlCollectedSum != listSum) {
+                return@withTransaction PendingReviewConfirmationResult.Rejected(
+                    code = "COLLECTION_SUM_MISMATCH",
+                    messageAr = "تعارض في مجموع التحصيلات المرتبطة بالقسط.",
+                    messageEn = "SQL sum mismatch across linked collection transactions."
+                )
+            }
+
+            if (sqlCollectedSum > inst.expectedHalalas &&
+                linkedCollections.none { it.isApprovedOverpaymentAdjustment }
+            ) {
+                return@withTransaction PendingReviewConfirmationResult.Rejected(
+                    code = "ALLOCATED_COLLECTIONS_EXCEED_EXPECTED",
+                    messageAr = "مجموع التحصيلات المرتبطة (${MoneyHalala.toBigDecimalMajor(sqlCollectedSum)}) يتجاوز قيمة القسط (${MoneyHalala.toBigDecimalMajor(inst.expectedHalalas)}).",
+                    messageEn = "Linked allocated collections exceed installment expected amount."
+                )
+            }
+
+            val now = System.currentTimeMillis()
+            val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                inst.toDomain().copy(
+                    collectedHalalas = sqlCollectedSum,
+                    approvalState = InstallmentApprovalState.CONFIRMED
+                ),
+                today
+            )
+
+            val approverClean = approvedBy.trim().ifBlank { "USER" }
+            val updatedNote = reviewNote.trim().ifBlank { inst.reviewReason }
+            val updatedInst = inst.copy(
+                collectedHalalas = sqlCollectedSum,
+                status = resolvedStatus.name,
+                approvalState = InstallmentApprovalState.CONFIRMED.name,
+                approvedAtMillis = now,
+                approvedBy = approverClean,
+                reviewReason = updatedNote,
+                updatedAtMillis = now
+            )
+            scheduledInstallmentDao.updateInstallment(updatedInst)
+
+            val updatedSchedule = recalculateScheduleTotalLocked(inst.scheduleId, now)
+
+            contractScheduleAuditDao.insertAuditLog(
+                ContractScheduleAuditLogEntity(
+                    auditKey = "AUDIT:CONFIRM_REVIEW:${inst.installmentKey}:$now",
+                    tenantId = inst.tenantId,
+                    scheduleId = inst.scheduleId,
+                    scheduleKey = inst.scheduleKey,
+                    actionType = "CONFIRM_PENDING_REVIEW",
+                    reason = updatedNote.ifBlank { "اعتماد قسط بعد مراجعة التحصيلات المرتبطة" },
+                    previousValuesSummary = "approval=PENDING_REVIEW,status=${inst.status},collected=${inst.collectedHalalas}",
+                    newValuesSummary = "approval=CONFIRMED,status=${updatedInst.status},collected=$sqlCollectedSum,verifiedTxCount=${linkedCollections.size}",
+                    recalculatedInstallmentsCount = 1,
+                    preservedPaidCount = if (resolvedStatus == InstallmentStatus.PAID) 1 else 0,
+                    preservedPartialCount = if (resolvedStatus == InstallmentStatus.PARTIALLY_PAID) 1 else 0,
+                    createdAtMillis = now
+                )
+            )
+
+            PendingReviewConfirmationResult.Confirmed(
+                updatedInstallment = updatedInst,
+                verifiedCollectionsCount = linkedCollections.size,
+                verifiedCollectedHalalas = sqlCollectedSum,
+                updatedSchedule = updatedSchedule
+            )
+        }
+    }
+
+    suspend fun computePortfolioMetricsSnapshot(today: RiyadhDate = RiyadhDate.today()): PortfolioCollectionMetrics {
+        return database.withTransaction {
+            val installments = scheduledInstallmentDao.getAllInstallmentsOnce().map { it.toDomain() }
+            val collections = paymentCollectionDao.getAllCollectionsOnce().map { it.toDomain() }
+            InstallmentStatusAutoUpdater.computePortfolioMetrics(installments, collections, today)
+        }
+    }
+
+    private suspend fun recalculateScheduleTotalLocked(scheduleId: Long?, nowMillis: Long): PaymentScheduleEntity? {
+        if (scheduleId == null) return null
+        val allForSchedule = scheduledInstallmentDao.getInstallmentsForScheduleOnce(scheduleId)
+        val firstKey = allForSchedule.firstOrNull()?.scheduleKey
+        val parentSchedule = firstKey?.let { paymentScheduleDao.getByScheduleKey(it) } ?: return null
+        val newTotal = allForSchedule
+            .filter { it.status != InstallmentStatus.CANCELLED.name }
+            .sumOf { it.expectedHalalas }
+        val updatedSchedule = parentSchedule.copy(
+            totalScheduledHalalas = newTotal,
+            updatedAtMillis = nowMillis
+        )
+        paymentScheduleDao.updateSchedule(updatedSchedule)
+        return updatedSchedule
+    }
+
+    private suspend fun syncNewContractScheduleLocked(
+        tenant: TenantEntity,
+        unit: UnitEntity?,
+        property: PropertyEntity?,
+        customItems: List<CustomInstallmentSpec>,
+        languageCode: String
+    ) {
+        syncNewContractScheduleLockedFromDrafts(
+            tenant = tenant,
+            unit = unit,
+            property = property,
+            customItems = customItems.map { CustomScheduleDraft(dueDateMillis = it.dueDateMillis, amount = it.amountHalalas / 100.0, label = it.label) },
+            languageCode = languageCode
+        )
+    }
+
+    @JvmName("syncNewContractScheduleLockedFromDrafts")
+    private suspend fun syncNewContractScheduleLockedFromDrafts(
+        tenant: TenantEntity,
+        unit: UnitEntity?,
+        property: PropertyEntity?,
+        customItems: List<CustomScheduleDraft>,
+        languageCode: String
+    ) {
+        val scheduleKey = "TENANT_${tenant.id}"
+        if (paymentScheduleDao.getByScheduleKey(scheduleKey) != null) return
+        val rentHalalas = MoneyHalala.toHalalas(tenant.rentAmount.coerceAtLeast(0.0))
+        val feeHalalas = MoneyHalala.toHalalas(tenant.brokerageFee.coerceAtLeast(0.0))
+        if (rentHalalas <= 0L && feeHalalas <= 0L && customItems.isEmpty()) return
+
+        val plan = InstallmentScheduleGenerator.generate(
+            ScheduleGenerationRequest(
+                scheduleKey = scheduleKey,
+                tenantId = tenant.id,
+                propertyId = tenant.propertyId ?: unit?.propertyId,
+                unitId = tenant.unitId,
+                tenantNameSnapshot = tenant.fullName,
+                propertyNameSnapshot = property?.name ?: "",
+                unitNumberSnapshot = unit?.unitNumber ?: "",
+                leaseStartMillis = tenant.leaseStartMillis,
+                leaseEndMillis = tenant.leaseEndMillis,
+                cycle = tenant.cycleEnum,
+                amountHalalas = rentHalalas,
+                amountMode = ScheduleAmountMode.PER_INSTALLMENT,
+                partialFinalPolicy = PartialFinalInstallmentPolicy.EXCLUDE_PARTIAL_TAIL,
+                allowHistoricalDates = true,
+                customItems = customItems.map {
+                    CustomInstallmentSpec(
+                        dueDateMillis = it.dueDateMillis,
+                        amountHalalas = MoneyHalala.toHalalas(it.amount),
+                        label = it.label
+                    )
+                },
+                brokerageFeeHalalas = feeHalalas,
+                languageCode = languageCode
+            )
+        )
+        if (!plan.isValid || plan.installments.isEmpty()) return
+        val scheduleId = paymentScheduleDao.insertSchedule(plan.schedule.toEntity())
+        val now = System.currentTimeMillis()
+        for (inst in plan.installments) {
+            scheduledInstallmentDao.insertInstallment(
+                inst.toEntity(resolvedScheduleId = scheduleId, updatedAtMillis = now)
+            )
+        }
+    }
+
+    private suspend fun syncLegacyPaidPaymentIntoV14Locked(payment: PaymentEntity) {
+        if (payment.id <= 0L || payment.statusEnum != PaymentStatus.PAID) return
+        val txKey = "LEGACY_TX_${payment.id}"
+        if (paymentCollectionDao.getByTransactionKey(txKey) != null) return
+        Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+
+        val amountHalalas = MoneyHalala.toHalalas(payment.amount.coerceAtLeast(0.0))
+        if (amountHalalas <= 0L) return
+
+        val paidAt = payment.paidDateMillis ?: payment.createdAt.takeIf { it > 0L } ?: payment.dueDateMillis
+        val candidateInstallment = payment.tenantId?.let { tid ->
+            scheduledInstallmentDao.getInstallmentsForTenantOnce(tid)
+                .filter { it.status != InstallmentStatus.CANCELLED.name && it.category == payment.category }
+                .firstOrNull { inst ->
+                    val alreadyAllocated = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+                    val remaining = (inst.expectedHalalas - alreadyAllocated).coerceAtLeast(0L)
+                    (inst.legacyPaymentId == payment.id || remaining == amountHalalas) &&
+                        remaining >= amountHalalas
+                }
+        }
+
+        if (candidateInstallment != null) {
+            val insertedTx = PaymentCollectionTransactionEntity(
+                transactionKey = txKey,
+                installmentId = candidateInstallment.id,
+                installmentKey = candidateInstallment.installmentKey,
+                tenantId = payment.tenantId,
+                propertyId = payment.propertyId ?: candidateInstallment.propertyId,
+                unitId = payment.unitId ?: candidateInstallment.unitId,
+                tenantNameSnapshot = payment.tenantNameSnapshot.ifBlank { candidateInstallment.tenantNameSnapshot },
+                propertyNameSnapshot = payment.propertyNameSnapshot.ifBlank { candidateInstallment.propertyNameSnapshot },
+                unitNumberSnapshot = payment.unitNumberSnapshot.ifBlank { candidateInstallment.unitNumberSnapshot },
+                receiptNumber = payment.receiptNumber,
+                internalReferenceCode = if (payment.receiptNumber.isBlank()) "INT-PAY-${payment.id}" else "",
+                amountHalalas = amountHalalas,
+                paymentMethod = payment.paymentMethod,
+                collectedAtMillis = paidAt,
+                recordedAtMillis = payment.createdAt,
+                allocationStatus = CollectionAllocationStatus.ALLOCATED.name,
+                allocatedAtMillis = paidAt,
+                notes = payment.notes,
+                legacyPaymentId = payment.id
+            )
+            paymentCollectionDao.insertCollection(insertedTx)
+            val newSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(candidateInstallment.id)
+            val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                candidateInstallment.toDomain().copy(collectedHalalas = newSum),
+                RiyadhDate.today()
+            )
+            scheduledInstallmentDao.updateInstallment(
+                candidateInstallment.copy(
+                    collectedHalalas = newSum,
+                    status = resolvedStatus.name,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+        } else {
+            paymentCollectionDao.insertCollection(
+                PaymentCollectionTransactionEntity(
+                    transactionKey = txKey,
+                    installmentId = null,
+                    installmentKey = null,
+                    tenantId = payment.tenantId,
+                    propertyId = payment.propertyId,
+                    unitId = payment.unitId,
+                    tenantNameSnapshot = payment.tenantNameSnapshot,
+                    propertyNameSnapshot = payment.propertyNameSnapshot,
+                    unitNumberSnapshot = payment.unitNumberSnapshot,
+                    receiptNumber = payment.receiptNumber,
+                    internalReferenceCode = if (payment.receiptNumber.isBlank()) "INT-PAY-${payment.id}" else "",
+                    amountHalalas = amountHalalas,
+                    paymentMethod = payment.paymentMethod,
+                    collectedAtMillis = paidAt,
+                    recordedAtMillis = payment.createdAt,
+                    allocationStatus = CollectionAllocationStatus.UNALLOCATED_REVIEW.name,
+                    allocatedAtMillis = null,
+                    notes = payment.notes,
+                    legacyPaymentId = payment.id
+                )
+            )
+        }
     }
 
     suspend fun saveExpense(expense: ExpenseEntity): Long {
@@ -1040,6 +1761,14 @@ class PropertyRepository(
                 approvedLead.id
             }
 
+            syncNewContractScheduleLockedFromDrafts(
+                tenant = newTenant.copy(id = savedTenantId),
+                unit = unit,
+                property = property,
+                customItems = customItems,
+                languageCode = languageCode
+            )
+
             LeadApprovalResult.Success(
                 leadId = savedLeadId,
                 tenantId = savedTenantId,
@@ -1349,6 +2078,14 @@ class PropertyRepository(
 
     suspend fun restoreBackupSnapshot(snapshot: BackupSnapshot) {
         database.withTransaction {
+            Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+
+            // Delete v14 tables FIRST in strict child-to-parent order (payment_collection_transactions has RESTRICT FK)
+            contractScheduleAuditDao.deleteAll()
+            paymentCollectionDao.deleteAll()
+            scheduledInstallmentDao.deleteAll()
+            paymentScheduleDao.deleteAll()
+
             importBatchDao.deleteAllLogs()
             importBatchDao.deleteAllBatches()
             importedAttachmentDao.deleteAll()
@@ -1387,9 +2124,169 @@ class PropertyRepository(
             if (snapshot.importBatches.isNotEmpty()) importBatchDao.insertBatches(snapshot.importBatches)
             if (snapshot.importItemLogs.isNotEmpty()) importBatchDao.insertItemLogs(snapshot.importItemLogs)
             if (snapshot.formDrafts.isNotEmpty()) formDraftDao.insertDrafts(snapshot.formDrafts)
+
+            val isLegacyBackup = snapshot.sourceSchemaVersion < BackupManager.CURRENT_SCHEMA_VERSION ||
+                (
+                    !snapshot.hasV8SchedulePayload &&
+                        snapshot.paymentSchedules.isEmpty() &&
+                        snapshot.scheduledInstallments.isEmpty() &&
+                        snapshot.paymentCollectionTransactions.isEmpty() &&
+                        (snapshot.tenants.isNotEmpty() || snapshot.payments.isNotEmpty() || snapshot.customSchedules.isNotEmpty())
+                )
+
+            if (isLegacyBackup) {
+                val dbProperties = propertyDao.getAllPropertiesOnce()
+                val dbUnits = unitDao.getAllUnitsOnce()
+                val dbTenants = tenantDao.getAllTenantsOnce()
+                val dbPayments = paymentDao.getAllPaymentsOnce()
+                val dbCustom = customScheduleDao.getAllSchedulesOnce()
+                val dbRoles = personUnitRoleDao.getAllRolesOnce()
+
+                val plan = LegacyScheduleReconciler.buildReconciliationPlan(
+                    properties = dbProperties,
+                    units = dbUnits,
+                    tenants = dbTenants,
+                    payments = dbPayments,
+                    customSchedules = dbCustom,
+                    personUnitRoles = dbRoles,
+                    today = RiyadhDate.today()
+                )
+                if (!plan.canMigrateSafely) {
+                    val err = plan.issues.firstOrNull()?.messageEn ?: "Legacy backup failed reconciliation safety check."
+                    throw IllegalStateException("Legacy backup v${snapshot.sourceSchemaVersion} restore aborted: $err")
+                }
+
+                persistReconciliationPlanLocked(
+                    plan = plan,
+                    actionType = "RESTORE_LEGACY_V${snapshot.sourceSchemaVersion}",
+                    reason = "استعادة نسخة احتياطية قديمة (الإصدار ${snapshot.sourceSchemaVersion}) ومصالحة جدول الأقساط والتحصيلات ذرياً",
+                    invokeFailureHook = true
+                )
+            } else {
+                val scheduleIdByKey = linkedMapOf<String, Long>()
+                for (sch in snapshot.paymentSchedules) {
+                    val rowId = paymentScheduleDao.insertSchedule(sch)
+                    scheduleIdByKey[sch.scheduleKey] = if (sch.id > 0L) sch.id else rowId
+                }
+
+                val installmentIdByKey = linkedMapOf<String, Long>()
+                val installmentIdByOldId = linkedMapOf<Long, Long>()
+                for (inst in snapshot.scheduledInstallments) {
+                    val resolvedScheduleId = scheduleIdByKey[inst.scheduleKey] ?: inst.scheduleId
+                    val insertedId = scheduledInstallmentDao.insertInstallment(
+                        inst.copy(scheduleId = resolvedScheduleId)
+                    )
+                    val finalId = if (inst.id > 0L) inst.id else insertedId
+                    installmentIdByKey[inst.installmentKey] = finalId
+                    if (inst.id > 0L) installmentIdByOldId[inst.id] = finalId
+                }
+
+                midRestoreFailureHook?.invoke()
+
+                for (tx in snapshot.paymentCollectionTransactions) {
+                    val isAllocated = tx.allocationStatus == CollectionAllocationStatus.ALLOCATED.name
+                    val resolvedInstId = if (isAllocated) {
+                        tx.installmentKey?.let { installmentIdByKey[it] }
+                            ?: tx.installmentId?.let { installmentIdByOldId[it] ?: it }
+                            ?: throw IllegalStateException("v8 restore: ALLOCATED tx '${tx.transactionKey}' missing target installment.")
+                    } else null
+                    val resolvedInstKey = if (resolvedInstId != null) tx.installmentKey else null
+                    paymentCollectionDao.insertCollection(
+                        tx.copy(
+                            installmentId = resolvedInstId,
+                            installmentKey = resolvedInstKey
+                        )
+                    )
+                }
+
+                for (log in snapshot.contractScheduleAuditLogs) {
+                    val resolvedScheduleId = scheduleIdByKey[log.scheduleKey] ?: log.scheduleId
+                    contractScheduleAuditDao.insertAuditLog(
+                        log.copy(scheduleId = resolvedScheduleId)
+                    )
+                }
+            }
+
+            verifyDatabaseIntegrityLocked()
         }
         settingsDataStore.restoreFromBackup(snapshot.settings)
         settingsDataStore.updateLastBackupMillis(System.currentTimeMillis())
+    }
+
+    private suspend fun persistReconciliationPlanLocked(
+        plan: LegacyReconciliationPlan,
+        actionType: String,
+        reason: String,
+        invokeFailureHook: Boolean
+    ) {
+        val scheduleIdByKey = linkedMapOf<String, Long>()
+        for (sch in plan.schedules) {
+            val rowId = paymentScheduleDao.insertSchedule(sch.toEntity())
+            scheduleIdByKey[sch.scheduleKey] = rowId
+        }
+        val installmentIdByKey = linkedMapOf<String, Long>()
+        val now = System.currentTimeMillis()
+        for (inst in plan.installments) {
+            val resolvedScheduleId = scheduleIdByKey[inst.scheduleKey]
+            val rowId = scheduledInstallmentDao.insertInstallment(
+                inst.toEntity(resolvedScheduleId = resolvedScheduleId, updatedAtMillis = now)
+            )
+            installmentIdByKey[inst.installmentKey] = rowId
+        }
+        if (invokeFailureHook) {
+            midRestoreFailureHook?.invoke()
+        }
+        for (tx in plan.transactions) {
+            val isAllocated = tx.allocationStatus == CollectionAllocationStatus.ALLOCATED
+            val resolvedInstId = if (isAllocated) {
+                tx.installmentKey?.let { installmentIdByKey[it] }
+                    ?: throw IllegalStateException("Allocated transaction '${tx.transactionKey}' missing installment '${tx.installmentKey}'")
+            } else null
+            paymentCollectionDao.insertCollection(
+                tx.toEntity(
+                    resolvedInstallmentId = resolvedInstId,
+                    resolvedInstallmentKey = if (resolvedInstId != null) tx.installmentKey else null
+                )
+            )
+        }
+        val summary = plan.balanceSummary
+        contractScheduleAuditDao.insertAuditLog(
+            ContractScheduleAuditLogEntity(
+                auditKey = "AUDIT:$actionType:$now",
+                tenantId = null,
+                scheduleId = null,
+                scheduleKey = "SYSTEM_$actionType",
+                actionType = actionType,
+                reason = reason,
+                previousValuesSummary = "payments=${summary.legacyPaymentsCount},custom=${summary.legacyCustomItemsCount},preCollectedH=${summary.prePaymentsCollectedHalalas}",
+                newValuesSummary = "schedules=${plan.schedules.size},installments=${plan.installments.size},txs=${plan.transactions.size},actualCollectedH=${summary.totalActualCollectedHalalas}",
+                recalculatedInstallmentsCount = plan.installments.size,
+                preservedPaidCount = plan.installments.count { it.status == InstallmentStatus.PAID },
+                preservedPartialCount = summary.partialSingleRowCount,
+                cancelledInstallmentsCount = 0,
+                createdAtMillis = now
+            )
+        )
+        val sqlCollectedSum = database.openHelper.writableDatabase.query(
+            "SELECT COALESCE(SUM(amountHalalas), 0) FROM `payment_collection_transactions`"
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+        if (sqlCollectedSum != summary.prePaymentsCollectedHalalas) {
+            throw IllegalStateException(
+                "Collected balance mismatch during $actionType: expected=${summary.prePaymentsCollectedHalalas}, actual=$sqlCollectedSum"
+            )
+        }
+    }
+
+    private fun verifyDatabaseIntegrityLocked() {
+        val db = database.openHelper.writableDatabase
+        db.query("PRAGMA foreign_key_check").use { c ->
+            if (c.moveToFirst()) {
+                val tbl = c.getString(0)
+                val rowId = c.getLong(1)
+                val parent = c.getString(2)
+                throw IllegalStateException("Foreign key violation on $tbl(rowid=$rowId -> $parent)")
+            }
+        }
     }
 
     suspend fun completeOnboarding(
@@ -1608,6 +2505,10 @@ class PropertyRepository(
 
     suspend fun clearAllData() {
         database.withTransaction {
+            contractScheduleAuditDao.deleteAll()
+            paymentCollectionDao.deleteAll()
+            scheduledInstallmentDao.deleteAll()
+            paymentScheduleDao.deleteAll()
             importBatchDao.deleteAllLogs()
             importBatchDao.deleteAllBatches()
             importedAttachmentDao.deleteAll()
@@ -1631,6 +2532,10 @@ class PropertyRepository(
 
     suspend fun wipeAllDataAndAccounts() {
         database.withTransaction {
+            contractScheduleAuditDao.deleteAll()
+            paymentCollectionDao.deleteAll()
+            scheduledInstallmentDao.deleteAll()
+            paymentScheduleDao.deleteAll()
             importBatchDao.deleteAllLogs()
             importBatchDao.deleteAllBatches()
             importedAttachmentDao.deleteAll()
@@ -1664,6 +2569,10 @@ class PropertyRepository(
 
     suspend fun seedDemoPortfolio() {
         database.withTransaction {
+            contractScheduleAuditDao.deleteAll()
+            paymentCollectionDao.deleteAll()
+            scheduledInstallmentDao.deleteAll()
+            paymentScheduleDao.deleteAll()
             importBatchDao.deleteAllLogs()
             importBatchDao.deleteAllBatches()
             importedAttachmentDao.deleteAll()
@@ -2013,6 +2922,25 @@ class PropertyRepository(
                     )
                 )
             )
+
+            val demoPlan = LegacyScheduleReconciler.buildReconciliationPlan(
+                properties = propertyDao.getAllPropertiesOnce(),
+                units = unitDao.getAllUnitsOnce(),
+                tenants = tenantDao.getAllTenantsOnce(),
+                payments = paymentDao.getAllPaymentsOnce(),
+                customSchedules = customScheduleDao.getAllSchedulesOnce(),
+                personUnitRoles = emptyList(),
+                today = RiyadhDate.today()
+            )
+            if (demoPlan.canMigrateSafely) {
+                Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+                persistReconciliationPlanLocked(
+                    plan = demoPlan,
+                    actionType = "SEED_DEMO_PORTFOLIO",
+                    reason = "تهيئة جداول الجدولة والتحصيلات للبيانات النموذجية",
+                    invokeFailureHook = false
+                )
+            }
         }
     }
 

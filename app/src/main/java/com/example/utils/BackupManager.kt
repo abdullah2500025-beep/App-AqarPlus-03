@@ -9,20 +9,35 @@ import com.example.data.local.FormDraftEntity
 import com.example.data.local.ImportBatchEntity
 import com.example.data.local.ImportItemLogEntity
 import com.example.data.local.ImportedAttachmentEntity
+import com.example.data.local.ContractScheduleAuditLogEntity
 import com.example.data.local.LeaseGroupEntity
 import com.example.data.local.LeaseGroupUnitCrossRef
 import com.example.data.local.MarketingLeadEntity
 import com.example.data.local.MarketingOfferEntity
+import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentScheduleEntity
 import com.example.data.local.PersonUnitRoleEntity
 import com.example.data.local.PropertyCardColor
 import com.example.data.local.PropertyEntity
+import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UserAccountEntity
 import org.json.JSONArray
 import org.json.JSONObject
+
+data class BackupRestoreInspection(
+    val schemaVersion: Int,
+    val isLegacySchema: Boolean,
+    val propertiesCount: Int,
+    val tenantsCount: Int,
+    val paymentsCount: Int,
+    val schedulesCount: Int,
+    val installmentsCount: Int,
+    val collectionsCount: Int
+)
 
 data class BackupSnapshot(
     val exportedAtMillis: Long,
@@ -44,12 +59,46 @@ data class BackupSnapshot(
     val importedAttachments: List<ImportedAttachmentEntity> = emptyList(),
     val importBatches: List<ImportBatchEntity> = emptyList(),
     val importItemLogs: List<ImportItemLogEntity> = emptyList(),
-    val formDrafts: List<FormDraftEntity> = emptyList()
+    val formDrafts: List<FormDraftEntity> = emptyList(),
+    val paymentSchedules: List<PaymentScheduleEntity> = emptyList(),
+    val scheduledInstallments: List<ScheduledInstallmentEntity> = emptyList(),
+    val paymentCollectionTransactions: List<PaymentCollectionTransactionEntity> = emptyList(),
+    val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity> = emptyList(),
+    val sourceSchemaVersion: Int = BackupManager.CURRENT_SCHEMA_VERSION,
+    val hasV8SchedulePayload: Boolean = paymentSchedules.isNotEmpty() ||
+        scheduledInstallments.isNotEmpty() ||
+        paymentCollectionTransactions.isNotEmpty()
 )
 
 object BackupManager {
 
-    private const val SCHEMA_VERSION = 7
+    const val CURRENT_SCHEMA_VERSION = 8
+    private const val SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
+
+    fun inspectJson(jsonText: String): BackupRestoreInspection {
+        val root = JSONObject(jsonText)
+        val version = root.optInt("schemaVersion", 1)
+        val propArr = root.optJSONArray("properties")
+        val tenantArr = root.optJSONArray("tenants")
+        val payArr = root.optJSONArray("payments")
+        val schArr = root.optJSONArray("paymentSchedules")
+        val instArr = root.optJSONArray("scheduledInstallments")
+        val txArr = root.optJSONArray("paymentCollectionTransactions")
+        val hasV8Keys = root.has("paymentSchedules") &&
+            root.has("scheduledInstallments") &&
+            root.has("paymentCollectionTransactions")
+        val isLegacy = version < CURRENT_SCHEMA_VERSION || !hasV8Keys
+        return BackupRestoreInspection(
+            schemaVersion = version,
+            isLegacySchema = isLegacy,
+            propertiesCount = propArr?.length() ?: 0,
+            tenantsCount = tenantArr?.length() ?: 0,
+            paymentsCount = payArr?.length() ?: 0,
+            schedulesCount = schArr?.length() ?: 0,
+            installmentsCount = instArr?.length() ?: 0,
+            collectionsCount = txArr?.length() ?: 0
+        )
+    }
 
     fun encodeToJson(snapshot: BackupSnapshot): String {
         val root = JSONObject()
@@ -513,11 +562,129 @@ object BackupManager {
             }
         })
 
+        root.put("paymentSchedules", JSONArray().apply {
+            snapshot.paymentSchedules.forEach { s ->
+                put(JSONObject().apply {
+                    put("id", s.id)
+                    put("scheduleKey", s.scheduleKey)
+                    put("tenantId", s.tenantId)
+                    put("leaseGroupId", s.leaseGroupId ?: JSONObject.NULL)
+                    put("propertyId", s.propertyId ?: JSONObject.NULL)
+                    put("unitId", s.unitId ?: JSONObject.NULL)
+                    put("cycle", s.cycle)
+                    put("leaseStartMillis", s.leaseStartMillis)
+                    put("leaseEndMillis", s.leaseEndMillis)
+                    put("baseAmountHalalas", s.baseAmountHalalas)
+                    put("amountMode", s.amountMode)
+                    put("anchorDayOfMonth", s.anchorDayOfMonth)
+                    put("totalScheduledHalalas", s.totalScheduledHalalas)
+                    put("isActive", s.isActive)
+                    put("version", s.version)
+                    put("sourceOrigin", s.sourceOrigin)
+                    put("createdAtMillis", s.createdAtMillis)
+                    put("updatedAtMillis", s.updatedAtMillis)
+                })
+            }
+        })
+
+        root.put("scheduledInstallments", JSONArray().apply {
+            snapshot.scheduledInstallments.forEach { inst ->
+                put(JSONObject().apply {
+                    put("id", inst.id)
+                    put("installmentKey", inst.installmentKey)
+                    put("scheduleId", inst.scheduleId ?: JSONObject.NULL)
+                    put("scheduleKey", inst.scheduleKey)
+                    put("tenantId", inst.tenantId ?: JSONObject.NULL)
+                    put("leaseGroupId", inst.leaseGroupId ?: JSONObject.NULL)
+                    put("propertyId", inst.propertyId ?: JSONObject.NULL)
+                    put("unitId", inst.unitId ?: JSONObject.NULL)
+                    put("tenantNameSnapshot", inst.tenantNameSnapshot)
+                    put("propertyNameSnapshot", inst.propertyNameSnapshot)
+                    put("unitNumberSnapshot", inst.unitNumberSnapshot)
+                    put("periodIndex", inst.periodIndex)
+                    put("category", inst.category)
+                    put("title", inst.title)
+                    put("dueDateIso", inst.dueDateIso)
+                    put("dueDateMillis", inst.dueDateMillis)
+                    put("periodStartMillis", inst.periodStartMillis)
+                    put("periodEndMillis", inst.periodEndMillis)
+                    put("expectedHalalas", inst.expectedHalalas)
+                    put("contractReferenceExpectedHalalas", inst.contractReferenceExpectedHalalas ?: JSONObject.NULL)
+                    put("collectedHalalas", inst.collectedHalalas)
+                    put("status", inst.status)
+                    put("approvalState", inst.approvalState)
+                    put("originType", inst.originType)
+                    put("isHistorical", inst.isHistorical)
+                    put("isProratedFinal", inst.isProratedFinal)
+                    put("reviewReason", inst.reviewReason)
+                    put("cancelledAtMillis", inst.cancelledAtMillis ?: JSONObject.NULL)
+                    put("cancellationReason", inst.cancellationReason)
+                    put("approvedAtMillis", inst.approvedAtMillis ?: JSONObject.NULL)
+                    put("approvedBy", inst.approvedBy)
+                    put("legacyPaymentId", inst.legacyPaymentId ?: JSONObject.NULL)
+                    put("notes", inst.notes)
+                    put("createdAtMillis", inst.createdAtMillis)
+                    put("updatedAtMillis", inst.updatedAtMillis)
+                })
+            }
+        })
+
+        root.put("paymentCollectionTransactions", JSONArray().apply {
+            snapshot.paymentCollectionTransactions.forEach { tx ->
+                put(JSONObject().apply {
+                    put("id", tx.id)
+                    put("transactionKey", tx.transactionKey)
+                    put("installmentId", tx.installmentId ?: JSONObject.NULL)
+                    put("installmentKey", tx.installmentKey ?: JSONObject.NULL)
+                    put("tenantId", tx.tenantId ?: JSONObject.NULL)
+                    put("propertyId", tx.propertyId ?: JSONObject.NULL)
+                    put("unitId", tx.unitId ?: JSONObject.NULL)
+                    put("tenantNameSnapshot", tx.tenantNameSnapshot)
+                    put("propertyNameSnapshot", tx.propertyNameSnapshot)
+                    put("unitNumberSnapshot", tx.unitNumberSnapshot)
+                    put("receiptNumber", tx.receiptNumber)
+                    put("internalReferenceCode", tx.internalReferenceCode)
+                    put("amountHalalas", tx.amountHalalas)
+                    put("paymentMethod", tx.paymentMethod)
+                    put("collectedAtMillis", tx.collectedAtMillis)
+                    put("recordedAtMillis", tx.recordedAtMillis)
+                    put("referenceNumber", tx.referenceNumber)
+                    put("allocationStatus", tx.allocationStatus)
+                    put("allocatedAtMillis", tx.allocatedAtMillis ?: JSONObject.NULL)
+                    put("notes", tx.notes)
+                    put("isApprovedOverpaymentAdjustment", tx.isApprovedOverpaymentAdjustment)
+                    put("legacyPaymentId", tx.legacyPaymentId ?: JSONObject.NULL)
+                })
+            }
+        })
+
+        root.put("contractScheduleAuditLogs", JSONArray().apply {
+            snapshot.contractScheduleAuditLogs.forEach { log ->
+                put(JSONObject().apply {
+                    put("id", log.id)
+                    put("auditKey", log.auditKey)
+                    put("tenantId", log.tenantId ?: JSONObject.NULL)
+                    put("scheduleId", log.scheduleId ?: JSONObject.NULL)
+                    put("scheduleKey", log.scheduleKey)
+                    put("actionType", log.actionType)
+                    put("reason", log.reason)
+                    put("previousValuesSummary", log.previousValuesSummary)
+                    put("newValuesSummary", log.newValuesSummary)
+                    put("recalculatedInstallmentsCount", log.recalculatedInstallmentsCount)
+                    put("preservedPaidCount", log.preservedPaidCount)
+                    put("preservedPartialCount", log.preservedPartialCount)
+                    put("cancelledInstallmentsCount", log.cancelledInstallmentsCount)
+                    put("createdAtMillis", log.createdAtMillis)
+                })
+            }
+        })
+
         return root.toString(2)
     }
 
     fun decodeFromJson(jsonText: String): BackupSnapshot {
         val root = JSONObject(jsonText)
+        val parsedSchemaVersion = root.optInt("schemaVersion", 1)
         val settingsObj = root.optJSONObject("settings") ?: JSONObject()
         val settings = CompanySettings(
             officeName = settingsObj.optString("officeName", "Aqar Plus | عقار بلس"),
@@ -1034,6 +1201,148 @@ object BackupManager {
             )
         }
 
+        val paymentSchedules = mutableListOf<PaymentScheduleEntity>()
+        val psArr = root.optJSONArray("paymentSchedules") ?: JSONArray()
+        for (i in 0 until psArr.length()) {
+            val o = psArr.getJSONObject(i)
+            val key = o.optString("scheduleKey", "")
+            if (key.isBlank()) continue
+            paymentSchedules.add(
+                PaymentScheduleEntity(
+                    id = o.optLong("id", 0L),
+                    scheduleKey = key,
+                    tenantId = o.getLong("tenantId"),
+                    leaseGroupId = optNullableLong(o, "leaseGroupId"),
+                    propertyId = optNullableLong(o, "propertyId"),
+                    unitId = optNullableLong(o, "unitId"),
+                    cycle = o.optString("cycle", "MONTHLY"),
+                    leaseStartMillis = o.getLong("leaseStartMillis"),
+                    leaseEndMillis = o.getLong("leaseEndMillis"),
+                    baseAmountHalalas = o.optLong("baseAmountHalalas", 0L),
+                    amountMode = o.optString("amountMode", "PER_INSTALLMENT"),
+                    anchorDayOfMonth = o.optInt("anchorDayOfMonth", 1),
+                    totalScheduledHalalas = o.optLong("totalScheduledHalalas", 0L),
+                    isActive = o.optBoolean("isActive", true),
+                    version = o.optInt("version", 1),
+                    sourceOrigin = o.optString("sourceOrigin", "NEW_SCHEDULE"),
+                    createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
+                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val scheduledInstallments = mutableListOf<ScheduledInstallmentEntity>()
+        val siArr = root.optJSONArray("scheduledInstallments") ?: JSONArray()
+        for (i in 0 until siArr.length()) {
+            val o = siArr.getJSONObject(i)
+            val key = o.optString("installmentKey", "")
+            if (key.isBlank()) continue
+            scheduledInstallments.add(
+                ScheduledInstallmentEntity(
+                    id = o.optLong("id", 0L),
+                    installmentKey = key,
+                    scheduleId = optNullableLong(o, "scheduleId"),
+                    scheduleKey = o.optString("scheduleKey", ""),
+                    tenantId = optNullableLong(o, "tenantId"),
+                    leaseGroupId = optNullableLong(o, "leaseGroupId"),
+                    propertyId = optNullableLong(o, "propertyId"),
+                    unitId = optNullableLong(o, "unitId"),
+                    tenantNameSnapshot = o.optString("tenantNameSnapshot", ""),
+                    propertyNameSnapshot = o.optString("propertyNameSnapshot", ""),
+                    unitNumberSnapshot = o.optString("unitNumberSnapshot", ""),
+                    periodIndex = o.optInt("periodIndex", 1),
+                    category = o.optString("category", "RENT"),
+                    title = o.optString("title", ""),
+                    dueDateIso = o.optString("dueDateIso", ""),
+                    dueDateMillis = o.getLong("dueDateMillis"),
+                    periodStartMillis = o.optLong("periodStartMillis", o.getLong("dueDateMillis")),
+                    periodEndMillis = o.optLong("periodEndMillis", o.getLong("dueDateMillis")),
+                    expectedHalalas = o.optLong("expectedHalalas", 0L),
+                    contractReferenceExpectedHalalas = optNullableLong(o, "contractReferenceExpectedHalalas"),
+                    collectedHalalas = o.optLong("collectedHalalas", 0L),
+                    status = o.optString("status", "SCHEDULED"),
+                    approvalState = o.optString("approvalState", "CONFIRMED"),
+                    originType = o.optString("originType", "NEW_SCHEDULE"),
+                    isHistorical = o.optBoolean("isHistorical", false),
+                    isProratedFinal = o.optBoolean("isProratedFinal", false),
+                    reviewReason = o.optString("reviewReason", ""),
+                    cancelledAtMillis = optNullableLong(o, "cancelledAtMillis"),
+                    cancellationReason = o.optString("cancellationReason", ""),
+                    approvedAtMillis = optNullableLong(o, "approvedAtMillis"),
+                    approvedBy = o.optString("approvedBy", ""),
+                    legacyPaymentId = optNullableLong(o, "legacyPaymentId"),
+                    notes = o.optString("notes", ""),
+                    createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
+                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val paymentCollectionTransactions = mutableListOf<PaymentCollectionTransactionEntity>()
+        val pctArr = root.optJSONArray("paymentCollectionTransactions") ?: JSONArray()
+        for (i in 0 until pctArr.length()) {
+            val o = pctArr.getJSONObject(i)
+            val key = o.optString("transactionKey", "")
+            if (key.isBlank()) continue
+            paymentCollectionTransactions.add(
+                PaymentCollectionTransactionEntity(
+                    id = o.optLong("id", 0L),
+                    transactionKey = key,
+                    installmentId = optNullableLong(o, "installmentId"),
+                    installmentKey = optNullableNonBlank(o, "installmentKey"),
+                    tenantId = optNullableLong(o, "tenantId"),
+                    propertyId = optNullableLong(o, "propertyId"),
+                    unitId = optNullableLong(o, "unitId"),
+                    tenantNameSnapshot = o.optString("tenantNameSnapshot", ""),
+                    propertyNameSnapshot = o.optString("propertyNameSnapshot", ""),
+                    unitNumberSnapshot = o.optString("unitNumberSnapshot", ""),
+                    receiptNumber = o.optString("receiptNumber", ""),
+                    internalReferenceCode = o.optString("internalReferenceCode", ""),
+                    amountHalalas = o.optLong("amountHalalas", 0L),
+                    paymentMethod = o.optString("paymentMethod", "BANK_TRANSFER"),
+                    collectedAtMillis = o.getLong("collectedAtMillis"),
+                    recordedAtMillis = o.optLong("recordedAtMillis", o.getLong("collectedAtMillis")),
+                    referenceNumber = o.optString("referenceNumber", ""),
+                    allocationStatus = o.optString("allocationStatus", "ALLOCATED"),
+                    allocatedAtMillis = optNullableLong(o, "allocatedAtMillis"),
+                    notes = o.optString("notes", ""),
+                    isApprovedOverpaymentAdjustment = o.optBoolean("isApprovedOverpaymentAdjustment", false),
+                    legacyPaymentId = optNullableLong(o, "legacyPaymentId")
+                )
+            )
+        }
+
+        val contractScheduleAuditLogs = mutableListOf<ContractScheduleAuditLogEntity>()
+        val csaArr = root.optJSONArray("contractScheduleAuditLogs") ?: JSONArray()
+        for (i in 0 until csaArr.length()) {
+            val o = csaArr.getJSONObject(i)
+            val key = o.optString("auditKey", "")
+            if (key.isBlank()) continue
+            contractScheduleAuditLogs.add(
+                ContractScheduleAuditLogEntity(
+                    id = o.optLong("id", 0L),
+                    auditKey = key,
+                    tenantId = optNullableLong(o, "tenantId"),
+                    scheduleId = optNullableLong(o, "scheduleId"),
+                    scheduleKey = o.optString("scheduleKey", ""),
+                    actionType = o.optString("actionType", ""),
+                    reason = o.optString("reason", ""),
+                    previousValuesSummary = o.optString("previousValuesSummary", ""),
+                    newValuesSummary = o.optString("newValuesSummary", ""),
+                    recalculatedInstallmentsCount = o.optInt("recalculatedInstallmentsCount", 0),
+                    preservedPaidCount = o.optInt("preservedPaidCount", 0),
+                    preservedPartialCount = o.optInt("preservedPartialCount", 0),
+                    cancelledInstallmentsCount = o.optInt("cancelledInstallmentsCount", 0),
+                    createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val hasV8Payload = parsedSchemaVersion >= CURRENT_SCHEMA_VERSION &&
+            root.has("paymentSchedules") &&
+            root.has("scheduledInstallments") &&
+            root.has("paymentCollectionTransactions")
+
         return BackupSnapshot(
             exportedAtMillis = root.optLong("exportedAtMillis", System.currentTimeMillis()),
             settings = settings,
@@ -1054,7 +1363,13 @@ object BackupManager {
             importedAttachments = importedAttachments,
             importBatches = importBatches,
             importItemLogs = importItemLogs,
-            formDrafts = formDrafts
+            formDrafts = formDrafts,
+            paymentSchedules = paymentSchedules,
+            scheduledInstallments = scheduledInstallments,
+            paymentCollectionTransactions = paymentCollectionTransactions,
+            contractScheduleAuditLogs = contractScheduleAuditLogs,
+            sourceSchemaVersion = parsedSchemaVersion,
+            hasV8SchedulePayload = hasV8Payload
         )
     }
 

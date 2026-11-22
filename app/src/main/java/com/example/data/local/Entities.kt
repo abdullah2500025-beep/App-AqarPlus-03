@@ -1104,3 +1104,179 @@ data class FormDraftEntity(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "payment_schedules",
+    foreignKeys = [
+        ForeignKey(
+            entity = TenantEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tenantId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["scheduleKey"], unique = true),
+        Index("tenantId"),
+        Index("propertyId"),
+        Index("unitId")
+    ]
+)
+data class PaymentScheduleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val scheduleKey: String,
+    val tenantId: Long,
+    val leaseGroupId: Long? = null,
+    val propertyId: Long? = null,
+    val unitId: Long? = null,
+    val cycle: String = PaymentCycle.MONTHLY.name,
+    val leaseStartMillis: Long,
+    val leaseEndMillis: Long,
+    val baseAmountHalalas: Long,
+    val amountMode: String = "PER_INSTALLMENT",
+    val anchorDayOfMonth: Int,
+    val totalScheduledHalalas: Long,
+    val isActive: Boolean = true,
+    val version: Int = 1,
+    val sourceOrigin: String = "NEW_SCHEDULE",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "scheduled_installments",
+    foreignKeys = [
+        ForeignKey(
+            entity = PaymentScheduleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["scheduleId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [
+        Index(value = ["installmentKey"], unique = true),
+        Index("scheduleId"),
+        Index("tenantId"),
+        Index("propertyId"),
+        Index("unitId"),
+        Index("legacyPaymentId"),
+        Index(value = ["approvalState", "status"])
+    ]
+)
+data class ScheduledInstallmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val installmentKey: String,
+    val scheduleId: Long? = null,
+    val scheduleKey: String = "",
+    val tenantId: Long? = null,
+    val leaseGroupId: Long? = null,
+    val propertyId: Long? = null,
+    val unitId: Long? = null,
+    val tenantNameSnapshot: String = "",
+    val propertyNameSnapshot: String = "",
+    val unitNumberSnapshot: String = "",
+    val periodIndex: Int = 1,
+    val category: String = PaymentCategory.RENT.name,
+    val title: String = "",
+    val dueDateIso: String = "",
+    val dueDateMillis: Long,
+    val periodStartMillis: Long,
+    val periodEndMillis: Long,
+    val expectedHalalas: Long,
+    val contractReferenceExpectedHalalas: Long? = null,
+    val collectedHalalas: Long = 0L,
+    val status: String = "SCHEDULED",
+    val approvalState: String = "CONFIRMED",
+    val originType: String = "NEW_SCHEDULE",
+    val isHistorical: Boolean = false,
+    val isProratedFinal: Boolean = false,
+    val reviewReason: String = "",
+    val cancelledAtMillis: Long? = null,
+    val cancellationReason: String = "",
+    val approvedAtMillis: Long? = null,
+    val approvedBy: String = "",
+    val legacyPaymentId: Long? = null,
+    val notes: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "payment_collection_transactions",
+    foreignKeys = [
+        ForeignKey(
+            entity = ScheduledInstallmentEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["installmentId"],
+            onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index(value = ["transactionKey"], unique = true),
+        Index("installmentId"),
+        Index("tenantId"),
+        Index("propertyId"),
+        Index("unitId"),
+        Index(value = ["receiptNumber"], unique = false),
+        Index("legacyPaymentId"),
+        Index("allocationStatus")
+    ]
+)
+data class PaymentCollectionTransactionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val transactionKey: String,
+    val installmentId: Long? = null,
+    val installmentKey: String? = null,
+    val tenantId: Long? = null,
+    val propertyId: Long? = null,
+    val unitId: Long? = null,
+    val tenantNameSnapshot: String = "",
+    val propertyNameSnapshot: String = "",
+    val unitNumberSnapshot: String = "",
+    val receiptNumber: String = "",
+    val internalReferenceCode: String = "",
+    val amountHalalas: Long,
+    val paymentMethod: String = PaymentMethod.BANK_TRANSFER.name,
+    val collectedAtMillis: Long,
+    val recordedAtMillis: Long = System.currentTimeMillis(),
+    val referenceNumber: String = "",
+    val allocationStatus: String = "ALLOCATED",
+    val allocatedAtMillis: Long? = null,
+    val notes: String = "",
+    val isApprovedOverpaymentAdjustment: Boolean = false,
+    val legacyPaymentId: Long? = null
+)
+
+@Entity(
+    tableName = "contract_schedule_audit_logs",
+    foreignKeys = [
+        ForeignKey(
+            entity = PaymentScheduleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["scheduleId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [
+        Index(value = ["auditKey"], unique = true),
+        Index("tenantId"),
+        Index("scheduleId")
+    ]
+)
+data class ContractScheduleAuditLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val auditKey: String,
+    val tenantId: Long? = null,
+    val scheduleId: Long? = null,
+    val scheduleKey: String,
+    val actionType: String,
+    val reason: String,
+    val previousValuesSummary: String,
+    val newValuesSummary: String,
+    val recalculatedInstallmentsCount: Int = 0,
+    val preservedPaidCount: Int = 0,
+    val preservedPartialCount: Int = 0,
+    val cancelledInstallmentsCount: Int = 0,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+

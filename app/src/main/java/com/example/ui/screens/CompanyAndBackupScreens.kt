@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.RestorePage
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -516,7 +517,10 @@ fun BackupScreen(
     onShareBackupToGoogleDrive: () -> Unit,
     onRestoreBackupFromUri: (Uri) -> Unit,
     msToDoCoordinator: MsToDoImportCoordinator? = null,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    pendingLegacyRestore: com.example.utils.BackupRestoreInspection? = null,
+    onConfirmLegacyRestore: () -> Unit = {},
+    onCancelLegacyRestore: () -> Unit = {}
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -834,6 +838,81 @@ fun BackupScreen(
         MsToDoImportSheet(
             coordinator = msToDoCoordinator,
             onDismiss = { showMsToDoSheet = false }
+        )
+    }
+
+    if (pendingLegacyRestore != null) {
+        AlertDialog(
+            onDismissRequest = onCancelLegacyRestore,
+            modifier = Modifier.testTag("legacy_backup_restore_dialog"),
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textMuted,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.RestorePage,
+                    contentDescription = null,
+                    tint = colors.primaryAccent
+                )
+            },
+            title = {
+                Text(
+                    text = lLang(
+                        lang,
+                        "تأكيد استعادة نسخة احتياطية قديمة (v${pendingLegacyRestore.schemaVersion})",
+                        "Confirm Legacy Backup Restore (v${pendingLegacyRestore.schemaVersion})"
+                    ),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = lLang(
+                            lang,
+                            "هذا الملف بصيغة قديمة (الإصدار ${pendingLegacyRestore.schemaVersion}) قبل نظام جدولة الأقساط v8، ويحتوي على:",
+                            "This backup uses legacy format (v${pendingLegacyRestore.schemaVersion}) prior to v8 schedules and contains:"
+                        )
+                    )
+                    Text(
+                        text = lLang(
+                            lang,
+                            "• ${pendingLegacyRestore.propertiesCount} عقارات • ${pendingLegacyRestore.tenantsCount} مستأجرين • ${pendingLegacyRestore.paymentsCount} سندات قديمة",
+                            "• ${pendingLegacyRestore.propertiesCount} properties • ${pendingLegacyRestore.tenantsCount} tenants • ${pendingLegacyRestore.paymentsCount} legacy receipts"
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = lLang(
+                            lang,
+                            "عند المتابعة سيتم استبدال البيانات الحالية، وإعادة بناء جداول الأقساط والتحصيلات ذرياً عبر مسار المصالحة مع الحفاظ على جميع السندات والإيصالات القديمة كما هي دون حذف أو دمج.",
+                            "Proceeding will replace current live data and atomically reconcile installment schedules & collections while preserving every legacy receipt verbatim without deleting or merging."
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmLegacyRestore,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    modifier = Modifier.testTag("confirm_legacy_backup_restore_button")
+                ) {
+                    Text(
+                        text = tr("تأكيد الاستعادة والمصالحة", "Confirm Restore & Reconcile"),
+                        color = colors.onPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onCancelLegacyRestore,
+                    modifier = Modifier.testTag("cancel_legacy_backup_restore_button")
+                ) {
+                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
+                }
+            }
         )
     }
 }

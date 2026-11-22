@@ -47,6 +47,7 @@ import com.example.migration.mstodo.MsToDoImportCoordinator
 import com.example.notifications.LocalNotificationScheduler
 import com.example.notifications.NotificationPermissionHelper
 import com.example.utils.BackupManager
+import com.example.utils.BackupRestoreInspection
 import com.example.utils.BackupSnapshot
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
@@ -150,6 +151,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isExporting = MutableStateFlow(false)
     private val _exportedFileSheet = MutableStateFlow<ExportedFileInfo?>(null)
     val exportedFileSheet: StateFlow<ExportedFileInfo?> = _exportedFileSheet
+
+    private var _pendingLegacyBackupJson: String? = null
+    private val _pendingLegacyBackupRestore = MutableStateFlow<BackupRestoreInspection?>(null)
+    val pendingLegacyBackupRestore: StateFlow<BackupRestoreInspection?> = _pendingLegacyBackupRestore
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastMessage = _toastMessage.asSharedFlow()
@@ -1369,8 +1374,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isExporting.value = true
             try {
                 val now = System.currentTimeMillis()
-                val (itemLogs, allDrafts) = withContext(Dispatchers.IO) {
-                    database.importBatchDao().getAllItemLogsOnce() to database.formDraftDao().getAllDraftsOnce()
+                val (itemLogs, allDrafts, schedules, installments, collections, auditLogs) = withContext(Dispatchers.IO) {
+                    BackupExtraTables(
+                        itemLogs = database.importBatchDao().getAllItemLogsOnce(),
+                        formDrafts = database.formDraftDao().getAllDraftsOnce(),
+                        paymentSchedules = repository.getPaymentSchedulesOnce(),
+                        scheduledInstallments = repository.getScheduledInstallmentsOnce(),
+                        paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
+                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce()
+                    )
                 }
                 val json = withContext(Dispatchers.Default) {
                     BackupManager.encodeToJson(
@@ -1394,7 +1406,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             importedAttachments = state.importedAttachments,
                             importBatches = state.importBatches,
                             importItemLogs = itemLogs,
-                            formDrafts = allDrafts
+                            formDrafts = allDrafts,
+                            paymentSchedules = schedules,
+                            scheduledInstallments = installments,
+                            paymentCollectionTransactions = collections,
+                            contractScheduleAuditLogs = auditLogs,
+                            sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
+                            hasV8SchedulePayload = true
                         )
                     )
                 }
@@ -1420,8 +1438,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isExporting.value = true
             try {
                 val now = System.currentTimeMillis()
-                val (itemLogs, allDrafts) = withContext(Dispatchers.IO) {
-                    database.importBatchDao().getAllItemLogsOnce() to database.formDraftDao().getAllDraftsOnce()
+                val (itemLogs, allDrafts, schedules, installments, collections, auditLogs) = withContext(Dispatchers.IO) {
+                    BackupExtraTables(
+                        itemLogs = database.importBatchDao().getAllItemLogsOnce(),
+                        formDrafts = database.formDraftDao().getAllDraftsOnce(),
+                        paymentSchedules = repository.getPaymentSchedulesOnce(),
+                        scheduledInstallments = repository.getScheduledInstallmentsOnce(),
+                        paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
+                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce()
+                    )
                 }
                 val json = withContext(Dispatchers.Default) {
                     BackupManager.encodeToJson(
@@ -1445,7 +1470,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             importedAttachments = state.importedAttachments,
                             importBatches = state.importBatches,
                             importItemLogs = itemLogs,
-                            formDrafts = allDrafts
+                            formDrafts = allDrafts,
+                            paymentSchedules = schedules,
+                            scheduledInstallments = installments,
+                            paymentCollectionTransactions = collections,
+                            contractScheduleAuditLogs = auditLogs,
+                            sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
+                            hasV8SchedulePayload = true
                         )
                     )
                 }
@@ -1482,6 +1513,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.readText()
                     } ?: error("Cannot read backup file")
                 }
+                val inspection = withContext(Dispatchers.Default) {
+                    BackupManager.inspectJson(json)
+                }
+                if (inspection.isLegacySchema) {
+                    _pendingLegacyBackupJson = json
+                    _pendingLegacyBackupRestore.value = inspection
+                    return@launch
+                }
                 val snapshot = withContext(Dispatchers.Default) {
                     BackupManager.decodeFromJson(json)
                 }
@@ -1495,6 +1534,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    fun confirmPendingLegacyRestore() {
+        val json = _pendingLegacyBackupJson ?: run {
+            _pendingLegacyBackupRestore.value = null
+            return
+        }
+        val legacyVersion = _pendingLegacyBackupRestore.value?.schemaVersion ?: 7
+        _pendingLegacyBackupJson = null
+        _pendingLegacyBackupRestore.value = null
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val snapshot = withContext(Dispatchers.Default) {
+                    BackupManager.decodeFromJson(json)
+                }
+                repository.restoreBackupSnapshot(snapshot)
+                triggerNotificationResync(triggerSource = "restore_legacy_backup_v$legacyVersion")
+                _toastMessage.emit(
+                    m(
+                        "تمت استعادة النسخة القديمة (v$legacyVersion) ومصالحة جدول الأقساط بنجاح",
+                        "Legacy backup (v$legacyVersion) restored and schedules reconciled successfully"
+                    )
+                )
+            } catch (_: Exception) {
+                _toastMessage.emit(
+                    m(
+                        "تعذر استعادة النسخة الاحتياطية القديمة؛ تم الإبقاء على بياناتك الحالية دون تغيير",
+                        "Failed to restore legacy backup; your current data remains unchanged"
+                    )
+                )
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun cancelPendingLegacyRestore() {
+        _pendingLegacyBackupJson = null
+        _pendingLegacyBackupRestore.value = null
+    }
+
+    private data class BackupExtraTables(
+        val itemLogs: List<com.example.data.local.ImportItemLogEntity>,
+        val formDrafts: List<FormDraftEntity>,
+        val paymentSchedules: List<com.example.data.local.PaymentScheduleEntity>,
+        val scheduledInstallments: List<com.example.data.local.ScheduledInstallmentEntity>,
+        val paymentCollectionTransactions: List<com.example.data.local.PaymentCollectionTransactionEntity>,
+        val contractScheduleAuditLogs: List<com.example.data.local.ContractScheduleAuditLogEntity>
+    )
 
     // --- Reports Export, Preview, Save & Sharing ---
     fun dismissExportedFileSheet() {

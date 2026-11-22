@@ -33,9 +33,13 @@ import java.io.File
         ImportedAttachmentEntity::class,
         ImportBatchEntity::class,
         ImportItemLogEntity::class,
-        FormDraftEntity::class
+        FormDraftEntity::class,
+        PaymentScheduleEntity::class,
+        ScheduledInstallmentEntity::class,
+        PaymentCollectionTransactionEntity::class,
+        ContractScheduleAuditLogEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -56,13 +60,18 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun importedAttachmentDao(): ImportedAttachmentDao
     abstract fun importBatchDao(): ImportBatchDao
     abstract fun formDraftDao(): FormDraftDao
+    abstract fun paymentScheduleDao(): PaymentScheduleDao
+    abstract fun scheduledInstallmentDao(): ScheduledInstallmentDao
+    abstract fun paymentCollectionDao(): PaymentCollectionDao
+    abstract fun contractScheduleAuditDao(): ContractScheduleAuditDao
 
     companion object {
         private const val TAG = "AppDatabase"
         internal const val DATABASE_NAME = "emerald_estate_db"
-        internal const val CURRENT_DB_VERSION = 13
+        internal const val CURRENT_DB_VERSION = 14
         internal const val EXPECTED_V12_IDENTITY_HASH = "e3f12a0894d14cdc12c3dc1a60346c2b"
         internal const val EXPECTED_V13_IDENTITY_HASH = "df3b51c7855f1a4b02dd6b68d28ffe1a"
+        internal const val EXPECTED_V14_IDENTITY_HASH = "55482358f7b32533ed13e69ad2a56f5e"
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -510,6 +519,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Migration13To14Executor.execute(db)
+            }
+        }
+
+        internal val V14_INTEGRITY_CALLBACK = object : Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                super.onCreate(db)
+                Migration13To14Executor.installIntegrityTriggers(db)
+            }
+
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                if (db.version >= 14) {
+                    Migration13To14Executor.installIntegrityTriggers(db)
+                }
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE?.let { return@synchronized it }
@@ -520,6 +549,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
+                    .addCallback(V14_INTEGRITY_CALLBACK)
                     .addMigrations(
                         MIGRATION_1_2,
                         MIGRATION_2_3,
@@ -532,7 +562,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
-                        MIGRATION_12_13
+                        MIGRATION_12_13,
+                        MIGRATION_13_14
                     )
                     .build()
                 if (legacyStagingFile != null) {
@@ -578,17 +609,22 @@ abstract class AppDatabase : RoomDatabase() {
                 }.getOrNull()
 
                 if (userVersion == 12 && diskHash == EXPECTED_V12_IDENTITY_HASH) {
-                    // Canonical v12 schema: leave untouched for Room MIGRATION_12_13
+                    // Canonical v12 schema: leave untouched for Room MIGRATION_12_13 -> MIGRATION_13_14
                     return null
                 }
 
-                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V13_IDENTITY_HASH) {
+                if (userVersion == 13 && diskHash == EXPECTED_V13_IDENTITY_HASH) {
+                    // Canonical v13 schema: leave untouched for Room MIGRATION_13_14
+                    return null
+                }
+
+                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V14_IDENTITY_HASH) {
                     return null
                 }
 
                 Log.w(
                     TAG,
-                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V13_IDENTITY_HASH). Staging snapshot for reconciliation."
+                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V14_IDENTITY_HASH). Staging snapshot for reconciliation."
                 )
                 runCatching {
                     rawDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
@@ -666,7 +702,11 @@ abstract class AppDatabase : RoomDatabase() {
                     "imported_attachments",
                     "import_batches",
                     "import_item_logs",
-                    "form_drafts"
+                    "form_drafts",
+                    "payment_schedules",
+                    "scheduled_installments",
+                    "payment_collection_transactions",
+                    "contract_schedule_audit_logs"
                 )
 
                 targetDb.execSQL("PRAGMA foreign_keys = OFF")
@@ -836,6 +876,10 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("DELETE FROM lease_group_units WHERE leaseGroupId NOT IN (SELECT id FROM lease_groups) OR unitId NOT IN (SELECT id FROM units)")
             db.execSQL("DELETE FROM person_unit_roles WHERE tenantId NOT IN (SELECT id FROM tenants) OR (unitId IS NOT NULL AND unitId NOT IN (SELECT id FROM units))")
             db.execSQL("DELETE FROM import_item_logs WHERE batchId NOT IN (SELECT id FROM import_batches)")
+            db.execSQL("DELETE FROM payment_schedules WHERE tenantId NOT IN (SELECT id FROM tenants)")
+            db.execSQL("UPDATE scheduled_installments SET scheduleId = NULL WHERE scheduleId IS NOT NULL AND scheduleId NOT IN (SELECT id FROM payment_schedules)")
+            db.execSQL("UPDATE payment_collection_transactions SET installmentId = NULL, allocationStatus = 'UNALLOCATED_REVIEW' WHERE installmentId IS NOT NULL AND installmentId NOT IN (SELECT id FROM scheduled_installments)")
+            db.execSQL("UPDATE contract_schedule_audit_logs SET scheduleId = NULL WHERE scheduleId IS NOT NULL AND scheduleId NOT IN (SELECT id FROM payment_schedules)")
         }
     }
 }

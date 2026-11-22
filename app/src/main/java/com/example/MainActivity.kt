@@ -189,6 +189,7 @@ private fun EmeraldEstateApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val exportedFileSheet by viewModel.exportedFileSheet.collectAsStateWithLifecycle()
+    val pendingLegacyRestore by viewModel.pendingLegacyBackupRestore.collectAsStateWithLifecycle()
     val colors = AppColors.current
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -926,7 +927,10 @@ private fun EmeraldEstateApp(
                                 onShareBackupToGoogleDrive = viewModel::shareBackupToGoogleDrive,
                                 onRestoreBackupFromUri = viewModel::restoreBackupFromUri,
                                 msToDoCoordinator = viewModel.msToDoCoordinator,
-                                isRouteActive = isEntryActive
+                                isRouteActive = isEntryActive,
+                                pendingLegacyRestore = pendingLegacyRestore,
+                                onConfirmLegacyRestore = viewModel::confirmPendingLegacyRestore,
+                                onCancelLegacyRestore = viewModel::cancelPendingLegacyRestore
                             )
                         }
                     }

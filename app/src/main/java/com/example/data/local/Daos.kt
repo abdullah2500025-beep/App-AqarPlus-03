@@ -112,6 +112,9 @@ interface CustomScheduleDao {
     @Query("SELECT * FROM custom_schedules ORDER BY dueDateMillis ASC")
     fun getAllSchedules(): Flow<List<CustomScheduleItemEntity>>
 
+    @Query("SELECT * FROM custom_schedules ORDER BY dueDateMillis ASC")
+    suspend fun getAllSchedulesOnce(): List<CustomScheduleItemEntity>
+
     @Query("SELECT * FROM custom_schedules WHERE tenantId = :tenantId ORDER BY dueDateMillis ASC")
     suspend fun getSchedulesForTenant(tenantId: Long): List<CustomScheduleItemEntity>
 
@@ -594,5 +597,120 @@ interface FormDraftDao {
     @Query("DELETE FROM form_drafts")
     suspend fun deleteAll()
 }
+
+@Dao
+interface PaymentScheduleDao {
+    @Query("SELECT * FROM payment_schedules ORDER BY createdAtMillis DESC")
+    fun getAllSchedules(): Flow<List<PaymentScheduleEntity>>
+
+    @Query("SELECT * FROM payment_schedules ORDER BY createdAtMillis DESC")
+    suspend fun getAllSchedulesOnce(): List<PaymentScheduleEntity>
+
+    @Query("SELECT * FROM payment_schedules WHERE tenantId = :tenantId ORDER BY version DESC")
+    suspend fun getSchedulesForTenantOnce(tenantId: Long): List<PaymentScheduleEntity>
+
+    @Query("SELECT * FROM payment_schedules WHERE scheduleKey = :scheduleKey LIMIT 1")
+    suspend fun getByScheduleKey(scheduleKey: String): PaymentScheduleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertSchedule(schedule: PaymentScheduleEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSchedules(schedules: List<PaymentScheduleEntity>)
+
+    @Update
+    suspend fun updateSchedule(schedule: PaymentScheduleEntity)
+
+    @Query("DELETE FROM payment_schedules")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ScheduledInstallmentDao {
+    @Query("SELECT * FROM scheduled_installments ORDER BY dueDateMillis ASC, periodIndex ASC")
+    fun getAllInstallments(): Flow<List<ScheduledInstallmentEntity>>
+
+    @Query("SELECT * FROM scheduled_installments ORDER BY dueDateMillis ASC, periodIndex ASC")
+    suspend fun getAllInstallmentsOnce(): List<ScheduledInstallmentEntity>
+
+    @Query("SELECT * FROM scheduled_installments WHERE approvalState = 'PENDING_REVIEW' AND status != 'CANCELLED' ORDER BY dueDateMillis ASC")
+    fun getPendingReviewInstallments(): Flow<List<ScheduledInstallmentEntity>>
+
+    @Query("SELECT * FROM scheduled_installments WHERE scheduleId = :scheduleId ORDER BY dueDateMillis ASC, periodIndex ASC")
+    suspend fun getInstallmentsForScheduleOnce(scheduleId: Long): List<ScheduledInstallmentEntity>
+
+    @Query("SELECT * FROM scheduled_installments WHERE tenantId = :tenantId ORDER BY dueDateMillis ASC, periodIndex ASC")
+    suspend fun getInstallmentsForTenantOnce(tenantId: Long): List<ScheduledInstallmentEntity>
+
+    @Query("SELECT * FROM scheduled_installments WHERE id = :id LIMIT 1")
+    suspend fun getByIdOnce(id: Long): ScheduledInstallmentEntity?
+
+    @Query("SELECT * FROM scheduled_installments WHERE installmentKey = :installmentKey LIMIT 1")
+    suspend fun getByInstallmentKey(installmentKey: String): ScheduledInstallmentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertInstallment(installment: ScheduledInstallmentEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertInstallments(installments: List<ScheduledInstallmentEntity>)
+
+    @Update
+    suspend fun updateInstallment(installment: ScheduledInstallmentEntity)
+
+    @Query("DELETE FROM scheduled_installments")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface PaymentCollectionDao {
+    @Query("SELECT * FROM payment_collection_transactions ORDER BY collectedAtMillis DESC, id DESC")
+    fun getAllCollections(): Flow<List<PaymentCollectionTransactionEntity>>
+
+    @Query("SELECT * FROM payment_collection_transactions ORDER BY collectedAtMillis DESC, id DESC")
+    suspend fun getAllCollectionsOnce(): List<PaymentCollectionTransactionEntity>
+
+    @Query("SELECT * FROM payment_collection_transactions WHERE installmentId = :installmentId AND allocationStatus = 'ALLOCATED' ORDER BY collectedAtMillis ASC, id ASC")
+    suspend fun getAllocatedCollectionsForInstallmentOnce(installmentId: Long): List<PaymentCollectionTransactionEntity>
+
+    @Query("SELECT COALESCE(SUM(amountHalalas), 0) FROM payment_collection_transactions WHERE installmentId = :installmentId AND allocationStatus = 'ALLOCATED'")
+    suspend fun getAllocatedSumForInstallmentOnce(installmentId: Long): Long
+
+    @Query("SELECT * FROM payment_collection_transactions WHERE id = :id LIMIT 1")
+    suspend fun getByIdOnce(id: Long): PaymentCollectionTransactionEntity?
+
+    @Query("SELECT * FROM payment_collection_transactions WHERE transactionKey = :transactionKey LIMIT 1")
+    suspend fun getByTransactionKey(transactionKey: String): PaymentCollectionTransactionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertCollection(tx: PaymentCollectionTransactionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCollections(txs: List<PaymentCollectionTransactionEntity>)
+
+    @Update
+    suspend fun updateCollection(tx: PaymentCollectionTransactionEntity)
+
+    @Query("DELETE FROM payment_collection_transactions")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ContractScheduleAuditDao {
+    @Query("SELECT * FROM contract_schedule_audit_logs ORDER BY createdAtMillis DESC, id DESC")
+    fun getAllAuditLogs(): Flow<List<ContractScheduleAuditLogEntity>>
+
+    @Query("SELECT * FROM contract_schedule_audit_logs ORDER BY createdAtMillis DESC, id DESC")
+    suspend fun getAllAuditLogsOnce(): List<ContractScheduleAuditLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLog(log: ContractScheduleAuditLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLogs(logs: List<ContractScheduleAuditLogEntity>)
+
+    @Query("DELETE FROM contract_schedule_audit_logs")
+    suspend fun deleteAll()
+}
+
 
 

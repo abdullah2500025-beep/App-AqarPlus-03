@@ -858,6 +858,12 @@ class PhaseEDraftsAndMigrationTest {
         // Downgrade disk schema authentically to canonical v12 state
         val dbPath = context.getDatabasePath(dbName).path
         SQLiteDatabase.openDatabase(dbPath, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            raw.execSQL("DROP TRIGGER IF EXISTS `trg_pct_before_update_validate_allocation`")
+            raw.execSQL("DROP TRIGGER IF EXISTS `trg_pct_before_insert_validate_allocation`")
+            raw.execSQL("DROP TABLE IF EXISTS `contract_schedule_audit_logs`")
+            raw.execSQL("DROP TABLE IF EXISTS `payment_collection_transactions`")
+            raw.execSQL("DROP TABLE IF EXISTS `scheduled_installments`")
+            raw.execSQL("DROP TABLE IF EXISTS `payment_schedules`")
             raw.execSQL("DROP TABLE IF EXISTS `form_drafts`")
             raw.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES (42, '${AppDatabase.EXPECTED_V12_IDENTITY_HASH}')")
             raw.version = 12
@@ -876,10 +882,10 @@ class PhaseEDraftsAndMigrationTest {
             assertFalse("Foreign key violation after v12->v13 migration", c.moveToFirst())
         }
 
-        // Verify v13 identity hash written
+        // Verify latest v14 identity hash written after chaining v12 -> v13 -> v14 cleanly
         migratedSql.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
             assertTrue(c.moveToFirst())
-            assertEquals(AppDatabase.EXPECTED_V13_IDENTITY_HASH, c.getString(0))
+            assertEquals(AppDatabase.EXPECTED_V14_IDENTITY_HASH, c.getString(0))
         }
 
         // Verify ALL 18 v12 tables preserved 100% of their rows

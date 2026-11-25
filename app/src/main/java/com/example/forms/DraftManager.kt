@@ -258,7 +258,11 @@ object DraftManager {
 
             FormType.PROPERTY -> {
                 val rawName = snapshot.trimmedString(PropertyFormSchemaFactory.KEY_NAME)
-                val location = snapshot.trimmedString(PropertyFormSchemaFactory.KEY_LOCATION)
+                val composedLoc = PropertyEntity.composeLocation(
+                    city = snapshot.trimmedString(PropertyFormSchemaFactory.KEY_CITY),
+                    district = snapshot.trimmedString(PropertyFormSchemaFactory.KEY_DISTRICT),
+                    fallbackLocation = snapshot.trimmedString(PropertyFormSchemaFactory.KEY_LOCATION)
+                )
                 val typeKey = snapshot.string(PropertyFormSchemaFactory.KEY_TYPE, PropertyType.APARTMENT_BUILDING.name)
                 val typeLabel = PropertyType.entries.find { it.name == typeKey }?.localizedLabel(languageCode) ?: typeKey
                 val floors = snapshot.intOrNull(PropertyFormSchemaFactory.KEY_FLOORS_COUNT) ?: 1
@@ -268,7 +272,7 @@ object DraftManager {
                     if (isEn) "Untitled Property Draft ($typeLabel)" else "مسودة عقار بدون اسم ($typeLabel)"
                 }
                 val parts = mutableListOf<String>()
-                if (location.isNotBlank()) parts.add(location)
+                if (composedLoc.isNotBlank()) parts.add(composedLoc)
                 parts.add(typeLabel)
                 parts.add(
                     if (isEn) "$floors floor(s) • $unitsCount unit(s)"
@@ -303,6 +307,8 @@ object DraftManager {
 
             FormType.PROPERTY -> {
                 snapshot.trimmedString(PropertyFormSchemaFactory.KEY_NAME).isNotBlank() ||
+                    snapshot.trimmedString(PropertyFormSchemaFactory.KEY_CITY).isNotBlank() ||
+                    snapshot.trimmedString(PropertyFormSchemaFactory.KEY_DISTRICT).isNotBlank() ||
                     snapshot.trimmedString(PropertyFormSchemaFactory.KEY_LOCATION).isNotBlank() ||
                     snapshot.trimmedString(PropertyFormSchemaFactory.KEY_IMAGE_PATH).isNotBlank() ||
                     (snapshot.doubleOrNull(PropertyFormSchemaFactory.KEY_DEFAULT_RENT) ?: 0.0) > 0.0

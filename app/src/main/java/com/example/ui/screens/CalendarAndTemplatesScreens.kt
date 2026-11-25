@@ -138,17 +138,6 @@ fun CalendarTasksScreen(
     var selectedDay by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
     val listState = rememberLazyListState()
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    ) {
-        val currentCal = Calendar.getInstance()
-        displayedYear = currentCal.get(Calendar.YEAR)
-        displayedMonth = currentCal.get(Calendar.MONTH)
-        selectedDay = null
-        showTaskSheet = false
-    }
-
     val autoEvents = remember(uiState.payments, uiState.tenants, colors, lang) {
         val list = mutableListOf<AutoCalendarEvent>()
         val now = System.currentTimeMillis()
@@ -926,15 +915,6 @@ fun CommunicationTemplatesScreen(
     var showTemplateSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val effectiveRouteActive = LocalRouteActive.current && isRouteActive
-
-    ResetOnRouteLeaveEffect(
-        isRouteActive = effectiveRouteActive,
-        listState = listState
-    ) {
-        selectedTenant = uiState.tenants.firstOrNull()
-        editingTemplate = null
-        showTemplateSheet = false
-    }
 
     fun renderTemplate(body: String, tenant: TenantEntity?): String {
         if (tenant == null) return body

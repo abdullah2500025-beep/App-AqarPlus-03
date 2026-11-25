@@ -21,6 +21,8 @@ import com.example.data.local.LeadSaveResult
 import com.example.data.local.LeadStatus
 import com.example.data.local.LeaseGroupEntity
 import com.example.data.local.LeaseGroupUnitCrossRef
+import com.example.data.local.LegalActionEntity
+import com.example.data.local.LegalActionEventEntity
 import com.example.data.local.MarketingLeadEntity
 import com.example.data.local.MarketingOfferEntity
 import com.example.data.local.MediaBatchCopyResult
@@ -38,6 +40,7 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.PropertyRepository
 import com.example.data.local.PropertySaveResult
 import com.example.data.local.RentBasis
+import com.example.data.local.ResponsiblePersonDraft
 import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.TaskEventEntity
@@ -72,7 +75,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -158,6 +163,8 @@ data class MainUiState(
     val importedAttachments: List<ImportedAttachmentEntity> = emptyList(),
     val importBatches: List<ImportBatchEntity> = emptyList(),
     val activeDrafts: List<FormDraftEntity> = emptyList(),
+    val legalActions: List<LegalActionEntity> = emptyList(),
+    val legalActionEvents: List<LegalActionEventEntity> = emptyList(),
     val settings: CompanySettings = CompanySettings(),
     val metrics: DashboardMetrics = DashboardMetrics(),
     val isExporting: Boolean = false,
@@ -210,7 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val installmentOperationState: StateFlow<InstallmentOperationState> = _installmentOperationState.asStateFlow()
     private val installmentOperationLock = AtomicBoolean(false)
 
-    private var _pendingLegacyBackupJson: String? = null
+    private var _pendingLegacyBackupFile: File? = null
     private val _pendingLegacyBackupRestore = MutableStateFlow<BackupRestoreInspection?>(null)
     val pendingLegacyBackupRestore: StateFlow<BackupRestoreInspection?> = _pendingLegacyBackupRestore
 
@@ -295,7 +302,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val users: List<UserAccountEntity>,
         val leads: List<MarketingLeadEntity>,
         val notificationLogs: List<NotificationLogEntity>,
-        val migration: MigrationDataQuint
+        val migration: MigrationDataQuint,
+        val legalActions: List<LegalActionEntity>,
+        val legalActionEvents: List<LegalActionEventEntity>
     )
 
     private val extraBaseFlow = combine(
@@ -311,15 +320,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Suppress("UNCHECKED_CAST")
     private val extraDataFlow = combine(
         extraBaseFlow,
-        migrationDataFlow
-    ) { base, migration ->
+        migrationDataFlow,
+        repository.legalActions,
+        repository.legalActionEvents
+    ) { base, migration, legalActions, legalActionEvents ->
         ExtraDataHex(
             tasks = base[0] as List<TaskEventEntity>,
             templates = base[1] as List<CommunicationTemplateEntity>,
             users = base[2] as List<UserAccountEntity>,
             leads = base[3] as List<MarketingLeadEntity>,
             notificationLogs = base[4] as List<NotificationLogEntity>,
-            migration = migration
+            migration = migration,
+            legalActions = legalActions,
+            legalActionEvents = legalActionEvents
         )
     }
 
@@ -384,6 +397,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             importedAttachments = extra.migration.importedAttachments,
             importBatches = extra.migration.importBatches,
             activeDrafts = extra.migration.activeDrafts,
+            legalActions = extra.legalActions,
+            legalActionEvents = extra.legalActionEvents,
             paymentSchedules = v14Schedules.paymentSchedules,
             scheduledInstallments = v14Schedules.scheduledInstallments,
             paymentCollectionTransactions = v14Schedules.paymentCollectionTransactions,
@@ -424,14 +439,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             0f
         }
 
-        val cal = Calendar.getInstance()
-        val currentMonth = cal.get(Calendar.MONTH)
-        val currentYear = cal.get(Calendar.YEAR)
-
-        fun isSameMonth(millis: Long): Boolean {
-            val c = Calendar.getInstance().apply { timeInMillis = millis }
-            return c.get(Calendar.MONTH) == currentMonth && c.get(Calendar.YEAR) == currentYear
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
         }
+        val monthStartMillis = cal.timeInMillis
+        cal.add(Calendar.MONTH, 1)
+        val nextMonthStartMillis = cal.timeInMillis
+
+        fun isSameMonth(millis: Long): Boolean =
+            millis in monthStartMillis until nextMonthStartMillis
 
         val paid = payments.filter { it.statusEnum == PaymentStatus.PAID }
         val pending = payments.filter { it.statusEnum == PaymentStatus.PENDING }
@@ -518,6 +538,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             importedAttachments = bundle.importedAttachments,
             importBatches = bundle.importBatches,
             activeDrafts = bundle.activeDrafts,
+            legalActions = bundle.legalActions,
+            legalActionEvents = bundle.legalActionEvents,
             settings = settings,
             metrics = metrics,
             isExporting = exporting,
@@ -528,11 +550,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             portfolioCollectionMetrics = portfolioCollectionMetrics,
             installmentOperationState = installmentOpState
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = MainUiState()
-    )
+    }.distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = MainUiState()
+        )
 
     // --- Authentication / Local Security ---
     fun completeOnboarding(
@@ -759,10 +783,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tenant: TenantEntity,
         customItems: List<CustomScheduleDraft>,
         generateInitialPayments: Boolean,
+        firstDueDateMillis: Long? = null,
+        responsiblePersons: List<ResponsiblePersonDraft> = emptyList(),
+        syncResponsiblePersons: Boolean = false,
         onSaved: ((Boolean) -> Unit)? = null
     ) {
         viewModelScope.launch {
-            when (val result = repository.saveTenantChecked(tenant, customItems, generateInitialPayments, lang())) {
+            when (
+                val result = repository.saveTenantChecked(
+                    tenant = tenant,
+                    customItems = customItems,
+                    generateInitialSchedulePayments = generateInitialPayments,
+                    languageCode = lang(),
+                    firstDueDateMillis = firstDueDateMillis,
+                    responsiblePersons = responsiblePersons,
+                    syncResponsiblePersons = syncResponsiblePersons
+                )
+            ) {
                 is TenantSaveResult.Success -> {
                     triggerNotificationResync(triggerSource = "save_tenant")
                     _toastMessage.emit(
@@ -776,6 +813,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onSaved?.invoke(false)
                 }
             }
+        }
+    }
+
+    fun addResponsiblePersonForTenant(tenant: TenantEntity, draft: ResponsiblePersonDraft) {
+        viewModelScope.launch {
+            repository.addResponsiblePersonForTenant(tenant.id, tenant.unitId, draft)
+            _toastMessage.emit(m("تمت إضافة المسؤول بنجاح", "Responsible person added"))
+        }
+    }
+
+    fun deletePersonUnitRole(role: PersonUnitRoleEntity) {
+        viewModelScope.launch {
+            repository.deletePersonUnitRole(role)
+            _toastMessage.emit(m("تم حذف جهة التواصل", "Contact removed"))
         }
     }
 
@@ -1334,6 +1385,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateFontScale(fontScale: Float) {
+        viewModelScope.launch {
+            repository.updateFontScale(fontScale)
+        }
+    }
+
     fun importCustomFontUri(uri: Uri) {
         viewModelScope.launch {
             val saved = repository.copyCustomFontFromUri(uri)
@@ -1610,6 +1667,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         securityDeposit: Double = lead.securityDeposit,
         earlyCancellationFee: Double = lead.earlyCancellationFee,
         approvalNote: String = "",
+        firstDueDateMillis: Long? = null,
         onResult: ((LeadApprovalResult) -> Unit)? = null
     ) {
         viewModelScope.launch {
@@ -1624,7 +1682,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 securityDeposit = securityDeposit,
                 earlyCancellationFee = earlyCancellationFee,
                 approvalNote = approvalNote,
-                languageCode = lang()
+                languageCode = lang(),
+                firstDueDateMillis = firstDueDateMillis
             )
             when (result) {
                 is LeadApprovalResult.Success -> {
@@ -1783,55 +1842,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isExporting.value = true
             try {
                 val now = System.currentTimeMillis()
-                val (itemLogs, allDrafts, schedules, installments, collections, auditLogs) = withContext(Dispatchers.IO) {
+                val extra = withContext(Dispatchers.IO) {
                     BackupExtraTables(
                         itemLogs = database.importBatchDao().getAllItemLogsOnce(),
                         formDrafts = database.formDraftDao().getAllDraftsOnce(),
                         paymentSchedules = repository.getPaymentSchedulesOnce(),
                         scheduledInstallments = repository.getScheduledInstallmentsOnce(),
                         paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
-                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce()
+                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce(),
+                        legalActions = repository.getLegalActionsOnce(),
+                        legalActionEvents = repository.getLegalActionEventsOnce()
                     )
                 }
-                val json = withContext(Dispatchers.Default) {
-                    BackupManager.encodeToJson(
-                        BackupSnapshot(
-                            exportedAtMillis = now,
-                            settings = state.settings,
-                            properties = state.properties,
-                            units = state.units,
-                            tenants = state.tenants,
-                            customSchedules = state.customSchedules,
-                            payments = state.payments,
-                            expenses = state.expenses,
-                            marketingOffers = state.marketingOffers,
-                            marketingLeads = state.marketingLeads,
-                            tasks = state.tasks,
-                            communicationTemplates = state.communicationTemplates,
-                            userAccounts = state.userAccounts,
-                            leaseGroups = state.leaseGroups,
-                            leaseGroupUnits = state.leaseGroupUnits,
-                            personUnitRoles = state.personUnitRoles,
-                            importedAttachments = state.importedAttachments,
-                            importBatches = state.importBatches,
-                            importItemLogs = itemLogs,
-                            formDrafts = allDrafts,
-                            paymentSchedules = schedules,
-                            scheduledInstallments = installments,
-                            paymentCollectionTransactions = collections,
-                            contractScheduleAuditLogs = auditLogs,
-                            sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
-                            hasV8SchedulePayload = true
-                        )
-                    )
-                }
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
-                        writer.write(json)
+                val snapshot = BackupSnapshot(
+                    exportedAtMillis = now,
+                    settings = state.settings,
+                    properties = state.properties,
+                    units = state.units,
+                    tenants = state.tenants,
+                    customSchedules = state.customSchedules,
+                    payments = state.payments,
+                    expenses = state.expenses,
+                    marketingOffers = state.marketingOffers,
+                    marketingLeads = state.marketingLeads,
+                    tasks = state.tasks,
+                    communicationTemplates = state.communicationTemplates,
+                    userAccounts = state.userAccounts,
+                    leaseGroups = state.leaseGroups,
+                    leaseGroupUnits = state.leaseGroupUnits,
+                    personUnitRoles = state.personUnitRoles,
+                    importedAttachments = state.importedAttachments,
+                    importBatches = state.importBatches,
+                    importItemLogs = extra.itemLogs,
+                    formDrafts = extra.formDrafts,
+                    paymentSchedules = extra.paymentSchedules,
+                    scheduledInstallments = extra.scheduledInstallments,
+                    paymentCollectionTransactions = extra.paymentCollectionTransactions,
+                    contractScheduleAuditLogs = extra.contractScheduleAuditLogs,
+                    legalActions = extra.legalActions,
+                    legalActionEvents = extra.legalActionEvents,
+                    sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
+                    hasV8SchedulePayload = true
+                )
+                val exportResult = withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+                        BackupManager.writeBackupArchive(outputStream, snapshot)
                     } ?: error("Cannot open output stream")
                 }
                 repository.updateLastBackupMillis(now)
-                _toastMessage.emit(m("تم حفظ النسخة الاحتياطية بنجاح", "Backup saved successfully"))
+                val msg = if (exportResult.includedFilesCount > 0) {
+                    m(
+                        "تم حفظ النسخة الاحتياطية مع ${exportResult.includedFilesCount} مرفق بنجاح",
+                        "Backup saved with ${exportResult.includedFilesCount} attached files"
+                    )
+                } else {
+                    m("تم حفظ النسخة الاحتياطية بنجاح", "Backup saved successfully")
+                }
+                _toastMessage.emit(msg)
             } catch (_: Throwable) {
                 _toastMessage.emit(m("تعذر حفظ النسخة الاحتياطية", "Failed to save backup"))
             } finally {
@@ -1847,53 +1914,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isExporting.value = true
             try {
                 val now = System.currentTimeMillis()
-                val (itemLogs, allDrafts, schedules, installments, collections, auditLogs) = withContext(Dispatchers.IO) {
+                val extra = withContext(Dispatchers.IO) {
                     BackupExtraTables(
                         itemLogs = database.importBatchDao().getAllItemLogsOnce(),
                         formDrafts = database.formDraftDao().getAllDraftsOnce(),
                         paymentSchedules = repository.getPaymentSchedulesOnce(),
                         scheduledInstallments = repository.getScheduledInstallmentsOnce(),
                         paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
-                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce()
+                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce(),
+                        legalActions = repository.getLegalActionsOnce(),
+                        legalActionEvents = repository.getLegalActionEventsOnce()
                     )
                 }
-                val json = withContext(Dispatchers.Default) {
-                    BackupManager.encodeToJson(
-                        BackupSnapshot(
-                            exportedAtMillis = now,
-                            settings = state.settings,
-                            properties = state.properties,
-                            units = state.units,
-                            tenants = state.tenants,
-                            customSchedules = state.customSchedules,
-                            payments = state.payments,
-                            expenses = state.expenses,
-                            marketingOffers = state.marketingOffers,
-                            marketingLeads = state.marketingLeads,
-                            tasks = state.tasks,
-                            communicationTemplates = state.communicationTemplates,
-                            userAccounts = state.userAccounts,
-                            leaseGroups = state.leaseGroups,
-                            leaseGroupUnits = state.leaseGroupUnits,
-                            personUnitRoles = state.personUnitRoles,
-                            importedAttachments = state.importedAttachments,
-                            importBatches = state.importBatches,
-                            importItemLogs = itemLogs,
-                            formDrafts = allDrafts,
-                            paymentSchedules = schedules,
-                            scheduledInstallments = installments,
-                            paymentCollectionTransactions = collections,
-                            contractScheduleAuditLogs = auditLogs,
-                            sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
-                            hasV8SchedulePayload = true
-                        )
-                    )
-                }
+                val snapshot = BackupSnapshot(
+                    exportedAtMillis = now,
+                    settings = state.settings,
+                    properties = state.properties,
+                    units = state.units,
+                    tenants = state.tenants,
+                    customSchedules = state.customSchedules,
+                    payments = state.payments,
+                    expenses = state.expenses,
+                    marketingOffers = state.marketingOffers,
+                    marketingLeads = state.marketingLeads,
+                    tasks = state.tasks,
+                    communicationTemplates = state.communicationTemplates,
+                    userAccounts = state.userAccounts,
+                    leaseGroups = state.leaseGroups,
+                    leaseGroupUnits = state.leaseGroupUnits,
+                    personUnitRoles = state.personUnitRoles,
+                    importedAttachments = state.importedAttachments,
+                    importBatches = state.importBatches,
+                    importItemLogs = extra.itemLogs,
+                    formDrafts = extra.formDrafts,
+                    paymentSchedules = extra.paymentSchedules,
+                    scheduledInstallments = extra.scheduledInstallments,
+                    paymentCollectionTransactions = extra.paymentCollectionTransactions,
+                    contractScheduleAuditLogs = extra.contractScheduleAuditLogs,
+                    legalActions = extra.legalActions,
+                    legalActionEvents = extra.legalActionEvents,
+                    sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
+                    hasV8SchedulePayload = true
+                )
                 val file = withContext(Dispatchers.IO) {
                     val dir = File(context.cacheDir, "backups").apply { if (!exists()) mkdirs() }
-                    File(dir, "AqarPlus_Backup_${Formatters.formatFileTimestamp(now)}.json").apply {
-                        writeText(json, Charsets.UTF_8)
+                    val outFile = File(dir, "AqarPlus_Backup_${Formatters.formatFileTimestamp(now)}.zip")
+                    outFile.outputStream().use { out ->
+                        BackupManager.writeBackupArchive(out, snapshot)
                     }
+                    outFile
                 }
                 repository.updateLastBackupMillis(now)
                 val shared = ReportExporter.shareToGoogleDriveOrChooser(
@@ -1916,22 +1985,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         viewModelScope.launch {
             _isExporting.value = true
+            var stagingFile: File? = null
+            var keepStagingForConfirmation = false
             try {
-                val json = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                        it.readText()
+                stagingFile = withContext(Dispatchers.IO) {
+                    val stagingDir = File(context.cacheDir, "restore_staging").apply { if (!exists()) mkdirs() }
+                    val target = File(stagingDir, "pending_restore_${System.currentTimeMillis()}_${System.nanoTime()}.bak")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
                     } ?: error("Cannot read backup file")
+                    target
                 }
-                val inspection = withContext(Dispatchers.Default) {
-                    BackupManager.inspectJson(json)
+                val archiveInspection = withContext(Dispatchers.IO) {
+                    BackupManager.inspectBackupFile(stagingFile!!)
                 }
-                if (inspection.isLegacySchema) {
-                    _pendingLegacyBackupJson = json
-                    _pendingLegacyBackupRestore.value = inspection
+                if (archiveInspection.inspection.isLegacySchema) {
+                    _pendingLegacyBackupFile?.delete()
+                    _pendingLegacyBackupFile = stagingFile
+                    _pendingLegacyBackupRestore.value = archiveInspection.inspection
+                    keepStagingForConfirmation = true
                     return@launch
                 }
-                val snapshot = withContext(Dispatchers.Default) {
-                    BackupManager.decodeFromJson(json)
+                val snapshot = withContext(Dispatchers.IO) {
+                    BackupManager.readBackupArchiveFromFile(stagingFile!!, context.filesDir)
                 }
                 repository.restoreBackupSnapshot(snapshot)
                 triggerNotificationResync(triggerSource = "restore_backup")
@@ -1939,24 +2015,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 _toastMessage.emit(m("ملف النسخة الاحتياطية غير صالح أو تالف", "Backup file is invalid or corrupted"))
             } finally {
+                if (!keepStagingForConfirmation) {
+                    stagingFile?.delete()
+                }
                 _isExporting.value = false
             }
         }
     }
 
     fun confirmPendingLegacyRestore() {
-        val json = _pendingLegacyBackupJson ?: run {
+        val stagingFile = _pendingLegacyBackupFile ?: run {
             _pendingLegacyBackupRestore.value = null
             return
         }
         val legacyVersion = _pendingLegacyBackupRestore.value?.schemaVersion ?: 7
-        _pendingLegacyBackupJson = null
+        _pendingLegacyBackupFile = null
         _pendingLegacyBackupRestore.value = null
+        val context = getApplication<Application>()
         viewModelScope.launch {
             _isExporting.value = true
             try {
-                val snapshot = withContext(Dispatchers.Default) {
-                    BackupManager.decodeFromJson(json)
+                val snapshot = withContext(Dispatchers.IO) {
+                    BackupManager.readBackupArchiveFromFile(stagingFile, context.filesDir)
                 }
                 repository.restoreBackupSnapshot(snapshot)
                 triggerNotificationResync(triggerSource = "restore_legacy_backup_v$legacyVersion")
@@ -1974,13 +2054,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             } finally {
+                stagingFile.delete()
                 _isExporting.value = false
             }
         }
     }
 
     fun cancelPendingLegacyRestore() {
-        _pendingLegacyBackupJson = null
+        _pendingLegacyBackupFile?.delete()
+        _pendingLegacyBackupFile = null
         _pendingLegacyBackupRestore.value = null
     }
 
@@ -1990,8 +2072,139 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val paymentSchedules: List<com.example.data.local.PaymentScheduleEntity>,
         val scheduledInstallments: List<com.example.data.local.ScheduledInstallmentEntity>,
         val paymentCollectionTransactions: List<com.example.data.local.PaymentCollectionTransactionEntity>,
-        val contractScheduleAuditLogs: List<com.example.data.local.ContractScheduleAuditLogEntity>
+        val contractScheduleAuditLogs: List<com.example.data.local.ContractScheduleAuditLogEntity>,
+        val legalActions: List<LegalActionEntity>,
+        val legalActionEvents: List<LegalActionEventEntity>
     )
+
+    // --- Legal Actions & Chronological Timeline ---
+    fun saveLegalAction(
+        action: LegalActionEntity,
+        initialEventTitle: String? = null,
+        initialEventNotes: String = ""
+    ) {
+        val isNew = action.id == 0L
+        viewModelScope.launch {
+            repository.saveLegalAction(
+                action = action,
+                initialEventTitle = initialEventTitle,
+                initialEventNotes = initialEventNotes,
+                languageCode = lang()
+            )
+            _toastMessage.emit(
+                if (isNew) {
+                    m("تم حفظ الإجراء القانوني وإضافته إلى السجل الزمني", "Legal procedure saved and logged to timeline")
+                } else {
+                    m("تم تحديث بيانات الإجراء القانوني", "Legal procedure updated")
+                }
+            )
+        }
+    }
+
+    fun addLegalActionEvent(
+        event: LegalActionEventEntity,
+        updateParentStatus: Boolean = true
+    ) {
+        viewModelScope.launch {
+            repository.addLegalActionTimelineEvent(
+                event = event,
+                updateParentStatus = updateParentStatus
+            )
+            _toastMessage.emit(m("تم تسجيل التحديث في السجل الزمني", "Timeline event recorded"))
+        }
+    }
+
+    fun deleteLegalAction(action: LegalActionEntity) {
+        viewModelScope.launch {
+            repository.deleteLegalAction(action)
+            _toastMessage.emit(m("تم حذف الإجراء القانوني", "Legal procedure deleted"))
+        }
+    }
+
+    fun deleteLegalActionEvent(event: LegalActionEventEntity) {
+        viewModelScope.launch {
+            repository.deleteLegalActionEvent(event)
+            _toastMessage.emit(m("تم حذف الحدث من السجل الزمني", "Timeline event deleted"))
+        }
+    }
+
+    fun exportLegalActionsPdf(
+        tenantId: Long? = null,
+        viaWhatsApp: Boolean = false,
+        viaEmail: Boolean = false
+    ) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        val targetTenant = tenantId?.let { id -> state.tenants.find { it.id == id } }
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val file = ReportExporter.generateLegalActionsPdf(
+                    context = context,
+                    settings = state.settings,
+                    properties = state.properties,
+                    units = state.units,
+                    tenants = state.tenants,
+                    legalActions = state.legalActions,
+                    legalActionEvents = state.legalActionEvents,
+                    targetTenant = targetTenant
+                )
+                val title = if (targetTenant != null) {
+                    m(
+                        "ملف الإجراءات القانونية - ${targetTenant.fullName}",
+                        "Legal Procedures Dossier - ${targetTenant.fullName}"
+                    )
+                } else {
+                    m(
+                        "سجل الإجراءات القانونية والمطالبات - ${state.settings.officeName}",
+                        "Legal Procedures & Claims Register - ${state.settings.officeName}"
+                    )
+                }
+                val emailBody = m(
+                    "مرفق لكم ملف متابعة الإجراءات القانونية والسجل الزمني الصادر بتاريخ ${Formatters.formatDate(System.currentTimeMillis())}.",
+                    "Attached is the legal procedures and timeline tracking dossier issued on ${Formatters.formatDate(System.currentTimeMillis())}."
+                )
+                when {
+                    viaWhatsApp -> {
+                        val ok = ReportExporter.shareToWhatsAppOrChooser(
+                            context = context,
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            message = title
+                        )
+                        if (!ok) _toastMessage.emit(m("تعذر مشاركة ملف الإجراءات عبر واتساب", "Unable to share legal dossier via WhatsApp"))
+                    }
+                    viaEmail -> {
+                        val ok = ReportExporter.shareViaEmail(
+                            context = context,
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            subject = title,
+                            body = emailBody,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                        if (!ok) _toastMessage.emit(m("تعذر إرسال ملف الإجراءات عبر البريد الإلكتروني", "Unable to send legal dossier via email"))
+                    }
+                    else -> {
+                        _exportedFileSheet.value = ExportedFileInfo(
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            title = m("ملف الإجراءات القانونية PDF", "Legal Procedures Dossier PDF"),
+                            formatLabel = "PDF",
+                            shareMessage = title,
+                            emailSubject = title,
+                            emailBody = emailBody,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر إنشاء ملف الإجراءات القانونية PDF", "Error generating legal procedures PDF"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
 
     // --- Reports Export, Preview, Save & Sharing ---
     fun dismissExportedFileSheet() {
@@ -2086,7 +2299,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     units = state.units,
                     tenants = state.tenants,
                     payments = state.payments,
-                    expenses = state.expenses
+                    expenses = state.expenses,
+                    legalActions = state.legalActions
                 )
                 val title = m(
                     "التقرير المالي الشامل - ${state.settings.officeName}",
@@ -2215,7 +2429,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     units = state.units,
                     tenants = state.tenants,
                     payments = state.payments,
-                    expenses = state.expenses
+                    expenses = state.expenses,
+                    legalActions = state.legalActions,
+                    legalActionEvents = state.legalActionEvents
                 )
                 val title = m(
                     "كشف الحسابات Excel - ${state.settings.officeName}",
@@ -2323,5 +2539,7 @@ private data class CoreDataBundle(
     val paymentSchedules: List<PaymentScheduleEntity>,
     val scheduledInstallments: List<ScheduledInstallmentEntity>,
     val paymentCollectionTransactions: List<PaymentCollectionTransactionEntity>,
-    val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity>
+    val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity>,
+    val legalActions: List<LegalActionEntity>,
+    val legalActionEvents: List<LegalActionEventEntity>
 )

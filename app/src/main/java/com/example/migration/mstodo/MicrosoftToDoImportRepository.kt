@@ -120,6 +120,7 @@ class MicrosoftToDoImportRepository(
         val dbExpenses = expenseDao.getAllExpensesOnce()
         val dbTasks = taskEventDao.getAllTasksOnce()
         val dbLeaseGroups = leaseGroupDao.getAllLeaseGroupsOnce()
+        val dbPayments = paymentDao.getAllPaymentsOnce()
         val dbLogs = importBatchDao.getAllLogsOnce().filter { it.sourceSystem == SOURCE_SYSTEM }
         return MicrosoftToDoParser.parseSnapshot(
             snapshot = snapshot,
@@ -129,7 +130,8 @@ class MicrosoftToDoImportRepository(
             existingExpenses = dbExpenses,
             existingTasks = dbTasks,
             existingLeaseGroups = dbLeaseGroups,
-            existingImportLogs = dbLogs
+            existingImportLogs = dbLogs,
+            existingPayments = dbPayments
         )
     }
 
@@ -158,6 +160,7 @@ class MicrosoftToDoImportRepository(
             totalItems = totalItems,
             needsReviewCount = preview.needsReviewCount
         )
+        val isResumingBatch = existingBatch != null && existingBatch.status == "IN_PROGRESS"
         val persistedBatchId = if (batchId > 0L) {
             importBatchDao.updateBatch(currentBatch)
             batchId
@@ -166,98 +169,136 @@ class MicrosoftToDoImportRepository(
         }
         currentBatch = currentBatch.copy(id = persistedBatchId)
 
-        var processedItems = existingBatch?.processedItems ?: 0
-        var importedProperties = existingBatch?.importedProperties ?: 0
-        var importedUnits = existingBatch?.importedUnits ?: 0
-        var importedTenants = existingBatch?.importedTenants ?: 0
-        var importedLeaseGroups = existingBatch?.importedLeaseGroups ?: 0
-        var importedPayments = existingBatch?.importedPayments ?: 0
+        var processedItems = if (isResumingBatch) existingBatch.processedItems else 0
+        var importedProperties = if (isResumingBatch) existingBatch.importedProperties else 0
+        var importedUnits = if (isResumingBatch) existingBatch.importedUnits else 0
+        var importedTenants = if (isResumingBatch) existingBatch.importedTenants else 0
+        var importedLeaseGroups = if (isResumingBatch) existingBatch.importedLeaseGroups else 0
+        var importedPayments = if (isResumingBatch) existingBatch.importedPayments else 0
         var importedExpenses = 0
         var importedTasks = 0
-        var importedAttachments = existingBatch?.importedAttachments ?: 0
+        var importedAttachments = if (isResumingBatch) existingBatch.importedAttachments else 0
         var updatedRecords = 0
-        var skippedDuplicates = existingBatch?.skippedDuplicates ?: 0
+        var skippedDuplicates = if (isResumingBatch) existingBatch.skippedDuplicates else 0
         var manualConflictSkippedCount = 0
         val failedFiles = mutableListOf<FailedFileEntry>()
 
-        for (propGroup in activeGroups) {
-            val now = System.currentTimeMillis()
-            val propKey = "list:${propGroup.sourceListId}"
+        try {
+            for (propGroup in activeGroups) {
+                val now = System.currentTimeMillis()
+                val propKey = "list:${propGroup.sourceListId}"
 
-            // Resolve PropertyEntity ONLY when listClassification creates a Property / Building
-            val propertyResolution = if (propGroup.listClassification.createsPropertyRecord) {
-                resolveOrPersistProperty(propGroup, persistedBatchId, now)
-            } else {
-                PropertyResolveOutcome(propertyId = null, created = false, updated = false, skipped = false)
-            }
-            if (propertyResolution.created) importedProperties++
-            if (propertyResolution.updated) updatedRecords++
+                // Resolve PropertyEntity ONLY when listClassification creates a Property / Building
+                val propertyResolution = if (propGroup.listClassification.createsPropertyRecord) {
+                    database.withTransaction {
+                        resolveOrPersistProperty(propGroup, persistedBatchId, now)
+                    }
+                } else {
+                    PropertyResolveOutcome(propertyId = null, created = false, updated = false, skipped = false)
+                }
+                if (propertyResolution.created) importedProperties++
+                if (propertyResolution.updated) updatedRecords++
 
-            val propertyId = propertyResolution.propertyId
-            val includedTasks = propGroup.items.filter {
-                it.includeInImport && it.syncAction != SyncItemAction.EXCLUDE
-            }
+                val propertyId = propertyResolution.propertyId
+                val includedTasks = propGroup.items.filter {
+                    it.includeInImport && it.syncAction != SyncItemAction.EXCLUDE
+                }
 
-            for (taskItem in includedTasks) {
-                val taskKey = "task:${taskItem.sourceListId}:${taskItem.sourceTaskId}"
-                val existingTaskLog = importBatchDao.getLogBySourceKey(SOURCE_SYSTEM, taskKey)
+                for (taskItem in includedTasks) {
+                    val taskKey = "task:${taskItem.sourceListId}:${taskItem.sourceTaskId}"
+                    val existingTaskLog = importBatchDao.getLogBySourceKey(SOURCE_SYSTEM, taskKey)
 
-                onProgress(
-                    MsToDoImportProgress(
-                        processedItems = processedItems,
-                        totalItems = totalItems,
-                        currentLabel = "${propGroup.propertyName} • ${taskItem.rawTitle}",
-                        importedProperties = importedProperties,
-                        importedUnits = importedUnits,
-                        importedTenants = importedTenants,
-                        importedLeaseGroups = importedLeaseGroups,
-                        importedPayments = importedPayments,
-                        importedExpenses = importedExpenses,
-                        importedTasks = importedTasks,
-                        importedAttachments = importedAttachments,
-                        updatedRecords = updatedRecords,
-                        skippedDuplicates = skippedDuplicates
+                    onProgress(
+                        MsToDoImportProgress(
+                            processedItems = processedItems,
+                            totalItems = totalItems,
+                            currentLabel = "${propGroup.propertyName} • ${taskItem.rawTitle}",
+                            importedProperties = importedProperties,
+                            importedUnits = importedUnits,
+                            importedTenants = importedTenants,
+                            importedLeaseGroups = importedLeaseGroups,
+                            importedPayments = importedPayments,
+                            importedExpenses = importedExpenses,
+                            importedTasks = importedTasks,
+                            importedAttachments = importedAttachments,
+                            updatedRecords = updatedRecords,
+                            skippedDuplicates = skippedDuplicates
+                        )
                     )
-                )
 
-                // Unapproved ambiguous items NEVER pollute core tables
-                if (taskItem.needsReview || taskItem.recordKind == MsTaskRecordKind.NEEDS_REVIEW) {
-                    skippedDuplicates++
-                    processedItems = (processedItems + 1).coerceAtMost(totalItems)
-                    continue
-                }
+                    // If resuming an interrupted IN_PROGRESS batch, skip items already committed in THIS batch without double counting
+                    val alreadyDoneInResumedBatch = isResumingBatch &&
+                        existingTaskLog != null &&
+                        existingTaskLog.batchId == persistedBatchId &&
+                        existingTaskLog.status != "FAILED"
+                    if (alreadyDoneInResumedBatch) {
+                        continue
+                    }
 
-                // Respect manual edit conflict default (KEEP_LOCAL_SKIP_UPDATE)
-                if (taskItem.syncAction == SyncItemAction.KEEP_LOCAL_SKIP_UPDATE) {
-                    manualConflictSkippedCount++
-                    skippedDuplicates++
-                    processedItems = (processedItems + 1).coerceAtMost(totalItems)
-                    continue
-                }
+                    // Unapproved ambiguous items NEVER pollute core tables
+                    if (taskItem.needsReview || taskItem.recordKind == MsTaskRecordKind.NEEDS_REVIEW) {
+                        skippedDuplicates++
+                        processedItems = (processedItems + 1).coerceAtMost(totalItems)
+                        continue
+                    }
 
-                // Idempotent incremental skip ONLY when previous hash matches current contentHash cleanly
-                val sameHashAlreadySynced = existingTaskLog != null &&
-                    (existingTaskLog.status == "IMPORTED" || existingTaskLog.status == "UPDATED" || existingTaskLog.status == "SKIPPED") &&
-                    existingTaskLog.contentHash.isNotBlank() &&
-                    existingTaskLog.contentHash == taskItem.contentHash &&
-                    taskItem.syncAction != SyncItemAction.UPDATE_FROM_MICROSOFT
-                if (sameHashAlreadySynced || taskItem.syncAction == SyncItemAction.SKIP_UNCHANGED_DUPLICATE) {
-                    skippedDuplicates++
-                    processedItems = (processedItems + 1).coerceAtMost(totalItems)
-                    continue
-                }
+                    // Cancelled or exact duplicate tasks within list never create payments/units/tenants
+                    if (taskItem.lifecycleState != TaskLifecycleState.ACTIVE) {
+                        importBatchDao.upsertItemLog(
+                            ImportItemLogEntity(
+                                batchId = persistedBatchId,
+                                sourceSystem = SOURCE_SYSTEM,
+                                sourceKey = taskKey,
+                                contentHash = taskItem.contentHash,
+                                entityType = "TASK_${taskItem.lifecycleState.name}",
+                                targetEntityId = null,
+                                status = "SKIPPED",
+                                message = taskItem.rawTitle
+                            )
+                        )
+                        skippedDuplicates++
+                        processedItems = (processedItems + 1).coerceAtMost(totalItems)
+                        continue
+                    }
 
-                val allowOverwriteManual = taskItem.syncAction == SyncItemAction.UPDATE_FROM_MICROSOFT
+                    // Respect manual edit conflict default (KEEP_LOCAL_SKIP_UPDATE)
+                    if (taskItem.syncAction == SyncItemAction.KEEP_LOCAL_SKIP_UPDATE) {
+                        manualConflictSkippedCount++
+                        skippedDuplicates++
+                        processedItems = (processedItems + 1).coerceAtMost(totalItems)
+                        continue
+                    }
 
-                val taskResult = database.withTransaction {
+                    // Idempotent incremental skip ONLY when previous hash matches current contentHash cleanly
+                    val sameHashAlreadySynced = existingTaskLog != null &&
+                        (existingTaskLog.status == "IMPORTED" || existingTaskLog.status == "UPDATED" || existingTaskLog.status == "SKIPPED") &&
+                        existingTaskLog.contentHash.isNotBlank() &&
+                        existingTaskLog.contentHash == taskItem.contentHash &&
+                        taskItem.syncAction != SyncItemAction.UPDATE_FROM_MICROSOFT
+                    if (sameHashAlreadySynced || taskItem.syncAction == SyncItemAction.SKIP_UNCHANGED_DUPLICATE) {
+                        skippedDuplicates++
+                        processedItems = (processedItems + 1).coerceAtMost(totalItems)
+                        continue
+                    }
+
+                    val allowOverwriteManual = taskItem.syncAction == SyncItemAction.UPDATE_FROM_MICROSOFT
+
+                    val taskResult = database.withTransaction {
                     when (taskItem.recordKind) {
                         MsTaskRecordKind.UNIT_RENT_RECORD -> {
+                            val unitSummaryForTask = propGroup.unitSummaries.find { summary ->
+                                taskItem.unitNumbers.any { u ->
+                                    MicrosoftToDoParser.normalizeUnitComparable(summary.unitLabel) ==
+                                        MicrosoftToDoParser.normalizeUnitComparable(u)
+                                }
+                            }
                             commitUnitRentTask(
                                 batchId = persistedBatchId,
                                 propertyId = propertyId,
                                 propertyName = propGroup.propertyName,
                                 taskItem = taskItem,
                                 taskKey = taskKey,
+                                unitSummary = unitSummaryForTask,
                                 allowOverwriteManual = allowOverwriteManual,
                                 now = now
                             )
@@ -432,6 +473,23 @@ class MicrosoftToDoImportRepository(
                 importBatchDao.updateBatch(currentBatch)
             }
         }
+        } catch (t: Throwable) {
+            importBatchDao.updateBatch(
+                currentBatch.copy(
+                    status = "IN_PROGRESS",
+                    processedItems = processedItems,
+                    importedProperties = importedProperties,
+                    importedUnits = importedUnits,
+                    importedTenants = importedTenants,
+                    importedLeaseGroups = importedLeaseGroups,
+                    importedPayments = importedPayments,
+                    importedAttachments = importedAttachments,
+                    skippedDuplicates = skippedDuplicates,
+                    failedFilesCount = failedFiles.size
+                )
+            )
+            throw t
+        }
 
         val completedAt = System.currentTimeMillis()
         currentBatch = currentBatch.copy(
@@ -566,6 +624,7 @@ class MicrosoftToDoImportRepository(
         propertyName: String,
         taskItem: DraftTaskLeaseItem,
         taskKey: String,
+        unitSummary: UnitContextualSummary? = null,
         allowOverwriteManual: Boolean,
         now: Long
     ): TaskCommitOutcome {
@@ -584,9 +643,13 @@ class MicrosoftToDoImportRepository(
         } else 0.0
 
         val hasNonOwnerOccupant = taskItem.people.any {
-            it.role != UnitPersonRole.OWNER && it.role != UnitPersonRole.CONTACT_PERSON
+            it.role != UnitPersonRole.OWNER &&
+                it.role != UnitPersonRole.CONTACT_PERSON &&
+                it.tenureStatus != TenantTenureStatus.FORMER_TENANT
         }
-        val shouldMarkOccupied = taskItem.hasConfirmedLeaseEvidence && hasNonOwnerOccupant
+        val shouldMarkOccupied = taskItem.hasConfirmedLeaseEvidence &&
+            hasNonOwnerOccupant &&
+            !taskItem.evictionConfirmed
 
         for (uNum in taskItem.unitNumbers) {
             val normUnit = MicrosoftToDoParser.normalizeUnitComparable(uNum)
@@ -599,7 +662,12 @@ class MicrosoftToDoImportRepository(
 
             val resolvedUnitId = if (existingUnit != null) {
                 val canModify = allowOverwriteManual || !existingUnit.isManuallyEdited
-                val updatedStatus = if (shouldMarkOccupied) UnitStatus.OCCUPIED.name else existingUnit.status
+                val updatedStatus = when {
+                    existingUnit.status == UnitStatus.OCCUPIED.name && !taskItem.evictionConfirmed -> UnitStatus.OCCUPIED.name
+                    shouldMarkOccupied -> UnitStatus.OCCUPIED.name
+                    taskItem.evictionConfirmed && hasNonOwnerOccupant.not() -> UnitStatus.VACANT.name
+                    else -> existingUnit.status
+                }
                 val updatedRent = if (perUnitRent > 0.0 && (existingUnit.rentAmount <= 0.0 || allowOverwriteManual)) {
                     perUnitRent
                 } else existingUnit.rentAmount
@@ -711,6 +779,7 @@ class MicrosoftToDoImportRepository(
             unitIds = unitIds,
             leaseGroupId = leaseGroupId,
             taskItem = taskItem,
+            unitSummary = unitSummary,
             assignContractDetails = taskItem.hasConfirmedLeaseEvidence,
             allowOverwriteManual = allowOverwriteManual,
             now = now
@@ -757,7 +826,12 @@ class MicrosoftToDoImportRepository(
                         paidDateMillis = if (paymentStatus == PaymentStatus.PAID) now else null,
                         status = paymentStatus.name,
                         paymentMethod = PaymentMethod.BANK_TRANSFER.name,
-                        notes = "مستورد من Microsoft To Do: ${taskItem.rawTitle}",
+                        notes = buildString {
+                            append("مستورد من Microsoft To Do: ${taskItem.rawTitle}")
+                            if (taskItem.completedDateTimeIso.isNotBlank()) {
+                                append(" | تاريخ إكمال المهمة (مستقل عن التحصيل): ${taskItem.completedDateTimeIso}")
+                            }
+                        },
                         sourceSystem = SOURCE_SYSTEM,
                         sourceListId = taskItem.sourceListId,
                         sourceTaskId = taskItem.sourceTaskId,
@@ -855,7 +929,7 @@ class MicrosoftToDoImportRepository(
             }
         } else emptyList()
 
-        val (tenantIds, primaryTenantId, _, localNewTenants) = persistTaskPeople(
+        val peopleOutcome = persistTaskPeople(
             propertyId = propertyId,
             unitIds = resolvedUnitIds,
             leaseGroupId = null,
@@ -872,17 +946,18 @@ class MicrosoftToDoImportRepository(
                 sourceKey = taskKey,
                 contentHash = taskItem.contentHash,
                 entityType = "PERSON_CONTACT",
-                targetEntityId = primaryTenantId,
-                status = "IMPORTED",
+                targetEntityId = peopleOutcome.primaryTenantId,
+                status = if (peopleOutcome.anyUpdated) "UPDATED" else "IMPORTED",
                 message = taskItem.rawTitle
             )
         )
 
         return TaskCommitOutcome(
-            newTenants = localNewTenants,
+            newTenants = peopleOutcome.newTenantsCount,
             primaryUnitId = resolvedUnitIds.firstOrNull(),
-            primaryTenantId = primaryTenantId,
-            allTenantIds = tenantIds
+            primaryTenantId = peopleOutcome.primaryTenantId,
+            allTenantIds = peopleOutcome.allTenantIds,
+            updated = peopleOutcome.anyUpdated
         )
     }
 
@@ -938,7 +1013,7 @@ class MicrosoftToDoImportRepository(
                         amount = confirmedExpense,
                         dateMillis = dateMillis,
                         vendorName = taskItem.expenseVendor,
-                        status = if (taskItem.hasExplicitPaymentProof || taskItem.isTaskCompleted) {
+                        status = if (taskItem.hasExplicitPaymentProof) {
                             ExpenseStatus.PAID.name
                         } else {
                             ExpenseStatus.PENDING.name
@@ -1089,22 +1164,37 @@ class MicrosoftToDoImportRepository(
         unitIds: List<Long>,
         leaseGroupId: Long?,
         taskItem: DraftTaskLeaseItem,
+        unitSummary: UnitContextualSummary? = null,
         assignContractDetails: Boolean,
         allowOverwriteManual: Boolean,
         now: Long
     ): PeoplePersistOutcome {
         val allTenants = tenantDao.getAllTenantsOnce()
         val primaryUnitId = unitIds.firstOrNull()
-        val startMillis = taskItem.dueDateMillis ?: now
+        val startMillis = taskItem.contractStartMillis ?: taskItem.dueDateMillis ?: now
         val endCal = Calendar.getInstance().apply {
             timeInMillis = startMillis
             add(Calendar.YEAR, 1)
         }
+        val resolvedEndMillis = taskItem.contractEndMillis ?: endCal.timeInMillis
+
+        val mergedUtilities = (taskItem.extractedUtilities + unitSummary?.utilities.orEmpty())
+            .filter { !it.isAmbiguous }
+            .distinctBy { it.fieldType to it.value }
+        val elecMeter = mergedUtilities.firstOrNull { it.fieldType == UtilityFieldType.ELECTRICITY_METER }?.value.orEmpty()
+        val waterMeter = mergedUtilities.firstOrNull { it.fieldType == UtilityFieldType.WATER_METER }?.value.orEmpty()
+
+        val mergedObligations = (taskItem.extractedObligations + unitSummary?.obligations.orEmpty())
+            .filter { !it.isAmbiguous }
+        val extractedDeposit = mergedObligations.firstOrNull { it.kind == FinancialObligationKind.SECURITY_DEPOSIT }?.amount ?: 0.0
+        val extractedBrokerage = mergedObligations.firstOrNull { it.kind == FinancialObligationKind.BROKERAGE }?.amount ?: 0.0
+        val extractedCancellationFee = mergedObligations.firstOrNull { it.kind == FinancialObligationKind.EARLY_CANCELLATION }?.amount ?: 0.0
 
         val tenantIds = mutableListOf<Long>()
         var primaryTenantId: Long? = null
         var primaryTenantName = ""
         var localNewTenants = 0
+        var anyUpdated = false
 
         for (person in taskItem.people) {
             if (person.conflictChoice == ConflictResolutionChoice.SKIP && person.matchedExistingTenantId != null) {
@@ -1120,45 +1210,100 @@ class MicrosoftToDoImportRepository(
             } ?: tenantDao.getBySourceKey(SOURCE_SYSTEM, personKey)
                 ?: findBestTenantMatch(person, allTenants)
 
-            val resolvedTenantId = if (matchedExisting != null && person.conflictChoice != ConflictResolutionChoice.CREATE_NEW) {
+            // Only treat CREATE_NEW as forcing a separate duplicate when an existing DB conflict was presented to user;
+            // within the same import batch (matchedExistingTenantId == null), shared people must deduplicate cleanly.
+            val userForcedSeparateOnConflict = person.matchedExistingTenantId != null &&
+                person.conflictChoice == ConflictResolutionChoice.CREATE_NEW
+
+            val isFormer = person.tenureStatus == TenantTenureStatus.FORMER_TENANT
+            val isFormalTenant = assignContractDetails &&
+                !isFormer &&
+                person.role != UnitPersonRole.OWNER &&
+                person.role != UnitPersonRole.CONTACT_PERSON
+
+            val resolvedTenantId = if (matchedExisting != null && !userForcedSeparateOnConflict) {
                 val canModify = allowOverwriteManual || !matchedExisting.isManuallyEdited
                 if (canModify) {
-                    tenantDao.updateTenant(
-                        matchedExisting.copy(
-                            primaryPhone = matchedExisting.primaryPhone.ifBlank { normPhone },
-                            unitId = if (assignContractDetails && person.role != UnitPersonRole.OWNER) {
-                                matchedExisting.unitId ?: primaryUnitId
-                            } else matchedExisting.unitId,
-                            propertyId = matchedExisting.propertyId ?: propertyId,
-                            ejarContractNumber = if (assignContractDetails) {
+                    val upgradedActive = when {
+                        isFormer && !matchedExisting.isActive -> false
+                        else -> matchedExisting.isActive || isFormalTenant
+                    }
+                    val updatedPhone = if (allowOverwriteManual && normPhone.isNotBlank()) {
+                        normPhone
+                    } else {
+                        matchedExisting.primaryPhone.ifBlank { normPhone }
+                    }
+                    val updatedRent = if (isFormalTenant && (taskItem.rentAmount ?: 0.0) > 0.0 &&
+                        (allowOverwriteManual || matchedExisting.rentAmount <= 0.0)
+                    ) {
+                        taskItem.rentAmount ?: matchedExisting.rentAmount
+                    } else matchedExisting.rentAmount
+                    val updatedCycle = if (isFormalTenant && allowOverwriteManual) {
+                        taskItem.paymentCycle.name
+                    } else matchedExisting.paymentCycle
+                    val updatedNotes = if (allowOverwriteManual && matchedExisting.isImportedFromMicrosoft) {
+                        buildTenantImportNotes(taskItem, person, mergedUtilities)
+                    } else matchedExisting.notes
+
+                    val candidate = matchedExisting.copy(
+                        primaryPhone = updatedPhone,
+                        unitId = if (assignContractDetails && person.role != UnitPersonRole.OWNER) {
+                            matchedExisting.unitId ?: primaryUnitId
+                        } else matchedExisting.unitId,
+                        propertyId = matchedExisting.propertyId ?: propertyId,
+                        leaseStartMillis = if (isFormalTenant && matchedExisting.leaseStartMillis <= 0L) startMillis else matchedExisting.leaseStartMillis,
+                        leaseEndMillis = if (isFormalTenant && matchedExisting.leaseEndMillis <= 0L) resolvedEndMillis else matchedExisting.leaseEndMillis,
+                        rentAmount = updatedRent,
+                        paymentCycle = updatedCycle,
+                        brokerageFee = if (isFormalTenant && extractedBrokerage > 0.0 && matchedExisting.brokerageFee <= 0.0) extractedBrokerage else matchedExisting.brokerageFee,
+                        earlyCancellationFee = if (isFormalTenant && extractedCancellationFee > 0.0 && matchedExisting.earlyCancellationFee <= 0.0) extractedCancellationFee else matchedExisting.earlyCancellationFee,
+                        securityDeposit = if (isFormalTenant && extractedDeposit > 0.0 && matchedExisting.securityDeposit <= 0.0) extractedDeposit else matchedExisting.securityDeposit,
+                        electricityMeterNumber = if (isFormalTenant && elecMeter.isNotBlank() && matchedExisting.electricityMeterNumber.isBlank()) elecMeter else matchedExisting.electricityMeterNumber,
+                        waterMeterNumber = if (isFormalTenant && waterMeter.isNotBlank() && matchedExisting.waterMeterNumber.isBlank()) waterMeter else matchedExisting.waterMeterNumber,
+                        ejarContractNumber = if (assignContractDetails) {
+                            if (allowOverwriteManual && taskItem.explicitEjarContractNumber.isNotBlank()) {
+                                taskItem.explicitEjarContractNumber
+                            } else {
                                 matchedExisting.ejarContractNumber.ifBlank { taskItem.explicitEjarContractNumber }
-                            } else matchedExisting.ejarContractNumber,
-                            sourceSystem = matchedExisting.sourceSystem.ifBlank { SOURCE_SYSTEM },
-                            sourceKey = matchedExisting.sourceKey ?: personKey,
-                            lastSyncedAtMillis = now
-                        )
+                            }
+                        } else matchedExisting.ejarContractNumber,
+                        isActive = upgradedActive,
+                        notes = updatedNotes,
+                        sourceSystem = matchedExisting.sourceSystem.ifBlank { SOURCE_SYSTEM },
+                        sourceKey = matchedExisting.sourceKey ?: personKey,
+                        sourceContentHash = taskItem.contentHash,
+                        lastSyncedAtMillis = now
                     )
+                    if (candidate != matchedExisting) {
+                        tenantDao.updateTenant(candidate)
+                        anyUpdated = true
+                    }
                 }
                 matchedExisting.id
             } else {
-                val isFormalTenant = assignContractDetails && person.role != UnitPersonRole.OWNER && person.role != UnitPersonRole.CONTACT_PERSON
                 val inserted = tenantDao.insertTenant(
                     TenantEntity(
                         fullName = person.fullName,
                         primaryPhone = normPhone,
-                        unitId = if (isFormalTenant) primaryUnitId else null,
-                        propertyId = if (person.role != UnitPersonRole.OWNER) propertyId else propertyId,
+                        unitId = if (isFormalTenant || isFormer) primaryUnitId else null,
+                        propertyId = propertyId,
                         leaseStartMillis = if (isFormalTenant) startMillis else 0L,
-                        leaseEndMillis = if (isFormalTenant) endCal.timeInMillis else 0L,
+                        leaseEndMillis = if (isFormalTenant) resolvedEndMillis else 0L,
                         rentAmount = if (isFormalTenant) (taskItem.rentAmount ?: 0.0) else 0.0,
                         paymentCycle = taskItem.paymentCycle.name,
+                        brokerageFee = if (isFormalTenant) extractedBrokerage else 0.0,
+                        earlyCancellationFee = if (isFormalTenant) extractedCancellationFee else 0.0,
+                        securityDeposit = if (isFormalTenant) extractedDeposit else 0.0,
+                        electricityMeterNumber = if (isFormalTenant) elecMeter else "",
+                        waterMeterNumber = if (isFormalTenant) waterMeter else "",
                         ejarContractNumber = if (assignContractDetails) taskItem.explicitEjarContractNumber else "",
                         isActive = isFormalTenant,
-                        notes = buildTenantImportNotes(taskItem, person),
+                        evictionReason = if (isFormer) taskItem.evictionReason else "",
+                        notes = buildTenantImportNotes(taskItem, person, mergedUtilities),
                         sourceSystem = SOURCE_SYSTEM,
                         sourceListId = taskItem.sourceListId,
                         sourceTaskId = taskItem.sourceTaskId,
-                        sourceKey = if (person.conflictChoice == ConflictResolutionChoice.CREATE_NEW) {
+                        sourceKey = if (userForcedSeparateOnConflict) {
                             "${personKey}:${taskItem.sourceTaskId}"
                         } else personKey,
                         sourceContentHash = taskItem.contentHash,
@@ -1218,7 +1363,7 @@ class MicrosoftToDoImportRepository(
             }
         }
 
-        return PeoplePersistOutcome(tenantIds, primaryTenantId, primaryTenantName, localNewTenants)
+        return PeoplePersistOutcome(tenantIds, primaryTenantId, primaryTenantName, localNewTenants, anyUpdated)
     }
 
     private fun findBestTenantMatch(person: DraftPersonItem, existingTenants: List<TenantEntity>): TenantEntity? {
@@ -1274,11 +1419,19 @@ class MicrosoftToDoImportRepository(
         }
     }
 
-    private fun buildTenantImportNotes(taskItem: DraftTaskLeaseItem, person: DraftPersonItem): String {
+    private fun buildTenantImportNotes(
+        taskItem: DraftTaskLeaseItem,
+        person: DraftPersonItem,
+        utilities: List<UtilityMeterRecord> = taskItem.extractedUtilities
+    ): String {
         val parts = mutableListOf<String>()
         parts.add("مستورد من Microsoft To Do")
+        if (person.tenureStatus == TenantTenureStatus.FORMER_TENANT) parts.add("الحالة: مستأجر سابق")
         if (person.role == UnitPersonRole.OWNER) parts.add("الصفة: مالك")
         if (person.whatsappLink.isNotBlank()) parts.add("WhatsApp: ${person.whatsappLink}")
+        utilities.forEach { util ->
+            parts.add("${util.fieldType.arabicLabel}: ${util.value} (${util.sourceLabel})")
+        }
         if (taskItem.extraLinks.isNotEmpty()) parts.add("روابط: ${taskItem.extraLinks.joinToString(", ")}")
         if (taskItem.needsReview) parts.add("يحتاج مراجعة: ${taskItem.reviewReasonsAr.joinToString(" • ")}")
         return parts.joinToString("\n")
@@ -1319,7 +1472,8 @@ class MicrosoftToDoImportRepository(
         val allTenantIds: List<Long>,
         val primaryTenantId: Long?,
         val primaryTenantName: String,
-        val newTenantsCount: Int
+        val newTenantsCount: Int,
+        val anyUpdated: Boolean = false
     )
 
     private data class TaskCommitOutcome(

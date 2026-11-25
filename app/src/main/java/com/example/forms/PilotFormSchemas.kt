@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.ui.text.input.ImeAction
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
@@ -22,6 +23,7 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.PropertyType
 import com.example.data.local.RentBasis
 import com.example.data.local.UnitEntity
+import com.example.data.local.UnitNumberingStyle
 import com.example.localization.localizedLabel
 import com.example.ui.theme.SaudiRiyalFontSupport
 
@@ -237,13 +239,18 @@ object PropertyFormSchemaFactory {
 
     const val KEY_NAME = "name"
     const val KEY_LOCATION = "location"
+    const val KEY_CITY = "city"
+    const val KEY_DISTRICT = "district"
     const val KEY_TYPE = "propertyType"
     const val KEY_FLOORS_COUNT = "floorsCount"
     const val KEY_UNITS_COUNT = "expectedUnitsCount"
     const val KEY_AUTO_GENERATE = "autoGenerateUnits"
     const val KEY_DEFAULT_RENT = "defaultRent"
     const val KEY_DEFAULT_RENT_BASIS = "defaultRentBasis"
+    const val KEY_NUMBERING_STYLE = "unitNumberingStyle"
+    const val KEY_FLOOR_COUNTS = "floorUnitCountsJoined"
     const val KEY_UNITS_PREVIEW = "unitsPreview"
+    const val KEY_HIDE_INELIGIBLE = "hideIneligibleUnits"
     const val KEY_APPEARANCE = "appearanceSlot"
     const val KEY_IMAGE_PATH = "imagePath"
     const val KEY_CARD_COLOR = "cardColorKey"
@@ -298,7 +305,7 @@ object PropertyFormSchemaFactory {
                     placeholderEn = "e.g., Palm Residential Tower",
                     required = true,
                     leadingIcon = Icons.Rounded.Apartment,
-                    nextFocusKey = KEY_LOCATION,
+                    nextFocusKey = KEY_CITY,
                     testTag = "property_name_input",
                     validationRules = listOf(
                         ValidationRule.Required(
@@ -308,22 +315,40 @@ object PropertyFormSchemaFactory {
                     )
                 ),
                 FormFieldSchema(
-                    key = KEY_LOCATION,
+                    key = KEY_CITY,
                     type = FormFieldType.TEXT,
-                    labelAr = "الموقع / العنوان",
-                    labelEn = "Location / Address",
-                    placeholderAr = "المدينة - الحي",
-                    placeholderEn = "City - District",
+                    labelAr = "المدينة",
+                    labelEn = "City",
+                    placeholderAr = "مثال: الرياض",
+                    placeholderEn = "e.g., Riyadh",
+                    rowGroupId = "location_row",
+                    rowWeight = 1f,
+                    leadingIcon = Icons.Rounded.LocationOn,
+                    nextFocusKey = KEY_DISTRICT,
+                    testTag = "property_city_input"
+                ),
+                FormFieldSchema(
+                    key = KEY_DISTRICT,
+                    type = FormFieldType.TEXT,
+                    labelAr = "الحي",
+                    labelEn = "District",
+                    placeholderAr = "مثال: الملقا",
+                    placeholderEn = "e.g., Al Malqa",
+                    rowGroupId = "location_row",
+                    rowWeight = 1f,
                     leadingIcon = Icons.Rounded.LocationOn,
                     nextFocusKey = KEY_UNITS_COUNT,
-                    testTag = "property_location_input"
+                    testTag = "property_district_input"
                 ),
                 FormFieldSchema(
                     key = KEY_TYPE,
-                    type = FormFieldType.DROPDOWN,
+                    type = FormFieldType.SMART_ENTITY,
                     labelAr = "نوع العقار",
                     labelEn = "Property Type",
+                    placeholderAr = "اختر نوع العقار",
+                    placeholderEn = "Select Property Type",
                     leadingIcon = Icons.Rounded.HomeWork,
+                    testTag = "property_type_selector",
                     options = typeOptions
                 ),
                 FormFieldSchema(
@@ -351,8 +376,8 @@ object PropertyFormSchemaFactory {
                 FormFieldSchema(
                     key = KEY_UNITS_COUNT,
                     type = FormFieldType.INTEGER,
-                    labelAr = "عدد الشقق / الوحدات",
-                    labelEn = "Units / Apts Count",
+                    labelAr = "الحد الأقصى للوحدات / الشقق",
+                    labelEn = "Max Units / Apts Count",
                     placeholderAr = "4",
                     placeholderEn = "4",
                     rowGroupId = "dimensions_row",
@@ -409,10 +434,22 @@ object PropertyFormSchemaFactory {
                 FormFieldSchema(
                     key = KEY_UNITS_PREVIEW,
                     type = FormFieldType.CUSTOM_CONTENT,
-                    labelAr = "معاينة الترقيم",
-                    labelEn = "Numbering preview",
+                    labelAr = "إعداد الترقيم وتوزيع الأدوار",
+                    labelEn = "Numbering Style & Floor Allocation",
                     sectionId = "auto_gen_section",
                     visibilityRule = autoGenActiveRule
+                ),
+                FormFieldSchema(
+                    key = KEY_HIDE_INELIGIBLE,
+                    type = FormFieldType.SWITCH,
+                    labelAr = "إخفاء الوحدات غير المؤهلة للتأجير",
+                    labelEn = "Hide Ineligible Units",
+                    helperTextAr = "إخفاء الوحدات المصنفة كغير مؤهلة من القوائم والمخططات الافتراضية للعقار",
+                    helperTextEn = "Hide units marked not eligible from default property unit lists and matrices",
+                    sectionId = "appearance_section",
+                    leadingIcon = Icons.Rounded.VisibilityOff,
+                    visibilityRule = FieldRule.Predicate { isEdit },
+                    testTag = "property_hide_ineligible_switch"
                 ),
                 FormFieldSchema(
                     key = KEY_APPEARANCE,
@@ -433,21 +470,44 @@ object PropertyFormSchemaFactory {
             }
             ?: emptyList()
 
+        val (splitCity, splitDistrict) = PropertyEntity.splitLocation(existing?.location ?: "")
+        val resolvedCity = existing?.city?.takeIf { it.isNotBlank() } ?: splitCity
+        val resolvedDistrict = existing?.district?.takeIf { it.isNotBlank() } ?: splitDistrict
+
         return FormDataSnapshot(
             values = linkedMapOf(
                 KEY_NAME to (existing?.name ?: ""),
                 KEY_LOCATION to (existing?.location ?: ""),
+                KEY_CITY to resolvedCity,
+                KEY_DISTRICT to resolvedDistrict,
                 KEY_TYPE to (existing?.typeEnum ?: PropertyType.APARTMENT_BUILDING).name,
                 KEY_FLOORS_COUNT to (existing?.floorsCount ?: 1).coerceAtLeast(1).toString(),
                 KEY_UNITS_COUNT to (existing?.expectedUnitsCount ?: 4).coerceAtLeast(1).toString(),
                 KEY_AUTO_GENERATE to (existing == null),
                 KEY_DEFAULT_RENT to "",
                 KEY_DEFAULT_RENT_BASIS to RentBasis.ANNUAL.name,
+                KEY_NUMBERING_STYLE to (existing?.numberingStyleEnum ?: UnitNumberingStyle.FLOOR_BASED).name,
+                KEY_FLOOR_COUNTS to (existing?.floorUnitCountsJoined ?: ""),
+                KEY_HIDE_INELIGIBLE to (existing?.hideIneligibleUnits ?: false),
                 KEY_IMAGE_PATH to (existing?.imagePath ?: ""),
                 KEY_CARD_COLOR to (existing?.cardColorEnum ?: PropertyCardColor.DEFAULT).name
             ),
             attachments = if (attachments.isEmpty()) emptyMap() else mapOf(KEY_IMAGE_PATH to attachments)
         )
+    }
+
+    fun normalizeRestoredSnapshot(snapshot: FormDataSnapshot): FormDataSnapshot {
+        val currentCity = snapshot.trimmedString(KEY_CITY)
+        val currentDistrict = snapshot.trimmedString(KEY_DISTRICT)
+        val legacyLocation = snapshot.trimmedString(KEY_LOCATION)
+        if (currentCity.isNotBlank() || currentDistrict.isNotBlank() || legacyLocation.isBlank()) {
+            return snapshot
+        }
+        val (splitCity, splitDistrict) = PropertyEntity.splitLocation(legacyLocation)
+        val updated = LinkedHashMap(snapshot.values)
+        updated[KEY_CITY] = splitCity
+        updated[KEY_DISTRICT] = splitDistrict
+        return snapshot.copy(values = updated)
     }
 
     data class PropertySubmission(
@@ -469,19 +529,36 @@ object PropertyFormSchemaFactory {
             ?: PropertyCardColor.DEFAULT
         val basisEnum = RentBasis.entries.find { it.name == snapshot.string(KEY_DEFAULT_RENT_BASIS) }
             ?: RentBasis.ANNUAL
+        val numberingStyleEnum = UnitNumberingStyle.entries.find { it.name == snapshot.string(KEY_NUMBERING_STYLE) }
+            ?: UnitNumberingStyle.FLOOR_BASED
         val defaultRent = (snapshot.doubleOrNull(KEY_DEFAULT_RENT) ?: 0.0).coerceAtLeast(0.0)
+
+        val fallbackLocation = snapshot.trimmedString(KEY_LOCATION)
+        var cityVal = snapshot.trimmedString(KEY_CITY)
+        var districtVal = snapshot.trimmedString(KEY_DISTRICT)
+        if (cityVal.isBlank() && districtVal.isBlank() && fallbackLocation.isNotBlank()) {
+            val split = PropertyEntity.splitLocation(fallbackLocation)
+            cityVal = split.first
+            districtVal = split.second
+        }
+        val composedLocation = PropertyEntity.composeLocation(cityVal, districtVal, fallbackLocation)
 
         val entity = PropertyEntity(
             id = existing?.id ?: 0L,
             name = snapshot.trimmedString(KEY_NAME),
-            location = snapshot.trimmedString(KEY_LOCATION),
+            location = composedLocation,
             propertyType = typeEnum.name,
             floorsCount = floorsVal,
             expectedUnitsCount = unitsVal,
             notes = existing?.notes ?: "",
             createdAt = existing?.createdAt ?: System.currentTimeMillis(),
             imagePath = snapshot.string(KEY_IMAGE_PATH),
-            cardColorKey = colorEnum.name
+            cardColorKey = colorEnum.name,
+            city = cityVal,
+            district = districtVal,
+            hideIneligibleUnits = snapshot.boolean(KEY_HIDE_INELIGIBLE),
+            unitNumberingStyle = numberingStyleEnum.name,
+            floorUnitCountsJoined = snapshot.trimmedString(KEY_FLOOR_COUNTS)
         )
 
         return PropertySubmission(

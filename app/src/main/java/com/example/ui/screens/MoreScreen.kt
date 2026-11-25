@@ -53,9 +53,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,7 +107,8 @@ fun MoreScreen(
     onLockApp: () -> Unit,
     onOpenDrafts: () -> Unit = {},
     onUpdateDashboardQuickShortcuts: (List<String>) -> Unit = {},
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    resetTick: Int = 0
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -118,13 +122,14 @@ fun MoreScreen(
     }
     var showShortcutsSheet by remember { mutableStateOf(false) }
     var draftShortcuts by remember(savedShortcuts) { mutableStateOf(savedShortcuts) }
+    var handledResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    ) {
-        showShortcutsSheet = false
-        draftShortcuts = savedShortcuts
+    LaunchedEffect(resetTick) {
+        if (resetTick != handledResetTick) {
+            handledResetTick = resetTick
+            showShortcutsSheet = false
+            listState.animateScrollToItem(0)
+        }
     }
 
     val bottomClearance = LocalBottomBarClearance.current
@@ -164,9 +169,12 @@ fun MoreScreen(
                         border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier.size(64.dp, 54.dp)
                     ) {
-                        if (settings.logoPath.isNotBlank() && File(settings.logoPath).exists()) {
+                        val logoFile = remember(settings.logoPath) {
+                            settings.logoPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                        }
+                        if (logoFile != null) {
                             AsyncImage(
-                                model = File(settings.logoPath),
+                                model = logoFile,
                                 contentDescription = tr("شعار الشركة", "Company Logo"),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

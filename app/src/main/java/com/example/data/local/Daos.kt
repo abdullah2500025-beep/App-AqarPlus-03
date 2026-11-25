@@ -64,7 +64,7 @@ interface UnitDao {
     @Update
     suspend fun updateUnit(unit: UnitEntity)
 
-    @Query("UPDATE units SET status = :status WHERE id = :unitId")
+    @Query("UPDATE units SET status = :status, isManuallyEdited = CASE WHEN sourceSystem = 'MICROSOFT_TODO' THEN 1 ELSE isManuallyEdited END WHERE id = :unitId")
     suspend fun updateUnitStatus(unitId: Long, status: String)
 
     @Delete
@@ -403,6 +403,9 @@ interface LeaseGroupDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCrossRefs(crossRefs: List<LeaseGroupUnitCrossRef>)
 
+    @Query("DELETE FROM lease_group_units WHERE leaseGroupId = :leaseGroupId")
+    suspend fun deleteCrossRefsForGroup(leaseGroupId: Long)
+
     @Query("DELETE FROM lease_group_units")
     suspend fun deleteAllCrossRefs()
 
@@ -444,6 +447,9 @@ interface PersonUnitRoleDao {
 
     @Delete
     suspend fun deleteRole(role: PersonUnitRoleEntity)
+
+    @Query("DELETE FROM person_unit_roles WHERE tenantId = :tenantId AND isPrimaryContact = 0")
+    suspend fun deleteSecondaryRolesForTenant(tenantId: Long)
 
     @Query("DELETE FROM person_unit_roles")
     suspend fun deleteAll()
@@ -711,6 +717,73 @@ interface ContractScheduleAuditDao {
     @Query("DELETE FROM contract_schedule_audit_logs")
     suspend fun deleteAll()
 }
+
+@Dao
+interface LegalActionDao {
+    @Query("SELECT * FROM legal_actions ORDER BY actionDateMillis DESC, id DESC")
+    fun getAllLegalActions(): Flow<List<LegalActionEntity>>
+
+    @Query("SELECT * FROM legal_actions ORDER BY actionDateMillis DESC, id DESC")
+    suspend fun getAllLegalActionsOnce(): List<LegalActionEntity>
+
+    @Query("SELECT * FROM legal_actions WHERE tenantId = :tenantId ORDER BY actionDateMillis DESC, id DESC")
+    fun getLegalActionsForTenant(tenantId: Long): Flow<List<LegalActionEntity>>
+
+    @Query("SELECT * FROM legal_actions WHERE id = :id LIMIT 1")
+    suspend fun getByIdOnce(id: Long): LegalActionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLegalAction(action: LegalActionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLegalActions(actions: List<LegalActionEntity>)
+
+    @Update
+    suspend fun updateLegalAction(action: LegalActionEntity)
+
+    @Delete
+    suspend fun deleteLegalAction(action: LegalActionEntity)
+
+    @Query("DELETE FROM legal_actions WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM legal_actions")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface LegalActionEventDao {
+    @Query("SELECT * FROM legal_action_events ORDER BY eventDateMillis DESC, id DESC")
+    fun getAllEvents(): Flow<List<LegalActionEventEntity>>
+
+    @Query("SELECT * FROM legal_action_events ORDER BY eventDateMillis DESC, id DESC")
+    suspend fun getAllEventsOnce(): List<LegalActionEventEntity>
+
+    @Query("SELECT * FROM legal_action_events WHERE legalActionId = :legalActionId ORDER BY eventDateMillis ASC, id ASC")
+    fun getEventsForAction(legalActionId: Long): Flow<List<LegalActionEventEntity>>
+
+    @Query("SELECT * FROM legal_action_events WHERE legalActionId = :legalActionId ORDER BY eventDateMillis ASC, id ASC")
+    suspend fun getEventsForActionOnce(legalActionId: Long): List<LegalActionEventEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEvent(event: LegalActionEventEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEvents(events: List<LegalActionEventEntity>)
+
+    @Update
+    suspend fun updateEvent(event: LegalActionEventEntity)
+
+    @Delete
+    suspend fun deleteEvent(event: LegalActionEventEntity)
+
+    @Query("DELETE FROM legal_action_events WHERE legalActionId = :legalActionId")
+    suspend fun deleteEventsForAction(legalActionId: Long)
+
+    @Query("DELETE FROM legal_action_events")
+    suspend fun deleteAll()
+}
+
 
 
 

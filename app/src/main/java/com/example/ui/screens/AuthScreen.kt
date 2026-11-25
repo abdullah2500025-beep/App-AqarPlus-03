@@ -39,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.CompanySettings
@@ -317,7 +320,7 @@ private fun OnboardingSetupContent(
                     value = ownerName,
                     onValueChange = { ownerName = it },
                     label = tr("اسم المالك أو المشرف", "Owner / Supervisor Name"),
-                    placeholder = tr("مثال: محمد العبدالله", "e.g., Mohammed Al-Abdullah"),
+                    placeholder = tr("مثال: محمد عبدالله", "e.g., Mohammed Abdullah"),
                     leadingIcon = Icons.Rounded.Person,
                     imeAction = ImeAction.Next,
                     focusRequester = ownerFocus,
@@ -554,19 +557,23 @@ private fun PinUnlockContent(
             )
         }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            repeat(4) { index ->
-                val filled = index < enteredPin.length
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(if (filled) colors.primaryAccent else Color.Transparent)
-                        .border(2.dp, if (filled) colors.primaryAccent else colors.inputBorder, CircleShape)
-                )
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.testTag("pin_dots_row")
+            ) {
+                repeat(4) { index ->
+                    val filled = index < enteredPin.length
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(if (filled) colors.primaryAccent else Color.Transparent)
+                            .border(2.dp, if (filled) colors.primaryAccent else colors.inputBorder, CircleShape)
+                            .testTag("pin_dot_$index")
+                    )
+                }
             }
         }
 
@@ -585,54 +592,59 @@ private fun PinUnlockContent(
             listOf("7", "8", "9"),
             listOf("", "0", "DEL")
         )
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            rows.forEach { row ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    row.forEach { key ->
-                        when (key) {
-                            "" -> Spacer(modifier = Modifier.size(72.dp))
-                            "DEL" -> Surface(
-                                shape = CircleShape,
-                                color = colors.surface,
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        if (enteredPin.isNotEmpty()) {
-                                            enteredPin = enteredPin.dropLast(1)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.testTag("pin_keypad_container")
+            ) {
+                rows.forEach { row ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        row.forEach { key ->
+                            when (key) {
+                                "" -> Spacer(modifier = Modifier.size(72.dp))
+                                "DEL" -> Surface(
+                                    shape = CircleShape,
+                                    color = colors.surface,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            if (enteredPin.isNotEmpty()) {
+                                                enteredPin = enteredPin.dropLast(1)
+                                            }
                                         }
+                                        .testTag("pin_backspace")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                                            contentDescription = tr("مسح", "Delete"),
+                                            tint = colors.textPrimary
+                                        )
                                     }
-                                    .testTag("pin_backspace")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                                        contentDescription = tr("مسح", "Delete"),
-                                        tint = colors.textPrimary
-                                    )
                                 }
-                            }
-                            else -> Surface(
-                                shape = CircleShape,
-                                color = colors.surface,
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(CircleShape)
-                                    .clickable { appendDigit(key) }
-                                    .testTag("pin_key_$key")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = key,
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.textPrimary
-                                    )
+                                else -> Surface(
+                                    shape = CircleShape,
+                                    color = colors.surface,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .clickable { appendDigit(key) }
+                                        .testTag("pin_key_$key")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = key,
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.textPrimary
+                                        )
+                                    }
                                 }
                             }
                         }

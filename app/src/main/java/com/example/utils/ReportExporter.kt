@@ -31,6 +31,8 @@ import com.example.data.local.AppFontOption
 import com.example.data.local.CompanySettings
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
+import com.example.data.local.LegalActionEntity
+import com.example.data.local.LegalActionEventEntity
 import com.example.data.local.OfferMediaHelper
 import com.example.data.local.PaymentCategory
 import com.example.data.local.PaymentEntity
@@ -39,6 +41,7 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.localization.localizedLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -86,12 +89,14 @@ object ReportExporter {
     private data class TableColumn(val header: String, val width: Float, val alignment: Layout.Alignment)
 
     private fun resolveReportFonts(context: Context, settings: CompanySettings): FontPair {
+        val option = AppFontOption.fromKey(settings.appFontKey)
         val base = runCatching {
-            when (AppFontOption.fromKey(settings.appFontKey)) {
+            when (option) {
                 AppFontOption.TAJAWAL -> ResourcesCompat.getFont(context, R.font.tajawal)
                 AppFontOption.ALMARAI -> ResourcesCompat.getFont(context, R.font.almarai)
                 AppFontOption.READEX_PRO -> ResourcesCompat.getFont(context, R.font.readex_pro)
                 AppFontOption.AMIRI -> ResourcesCompat.getFont(context, R.font.amiri)
+                AppFontOption.SAUDI -> ResourcesCompat.getFont(context, R.font.saudi)
                 AppFontOption.CUSTOM -> {
                     val file = File(settings.customFontPath)
                     if (settings.customFontPath.isNotBlank() && file.exists()) {
@@ -107,7 +112,18 @@ object ReportExporter {
             ResourcesCompat.getFont(context, R.font.cairo)
         }.getOrNull() ?: Typeface.DEFAULT
 
-        val bold = runCatching { Typeface.create(base, Typeface.BOLD) }.getOrDefault(base)
+        val bold = runCatching {
+            when (option) {
+                AppFontOption.TAJAWAL -> ResourcesCompat.getFont(context, R.font.tajawal_bold)
+                AppFontOption.ALMARAI -> ResourcesCompat.getFont(context, R.font.almarai_bold)
+                AppFontOption.READEX_PRO -> ResourcesCompat.getFont(context, R.font.readex_pro_bold)
+                AppFontOption.AMIRI -> ResourcesCompat.getFont(context, R.font.amiri_bold)
+                AppFontOption.SAUDI -> ResourcesCompat.getFont(context, R.font.saudi_bold)
+                AppFontOption.CAIRO -> ResourcesCompat.getFont(context, R.font.cairo_bold)
+                else -> Typeface.create(base, Typeface.BOLD)
+            }
+        }.getOrNull() ?: runCatching { Typeface.create(base, Typeface.BOLD) }.getOrDefault(base)
+
         return FontPair(regular = base, bold = bold)
     }
 
@@ -286,7 +302,8 @@ object ReportExporter {
         units: List<UnitEntity>,
         tenants: List<TenantEntity>,
         payments: List<PaymentEntity>,
-        expenses: List<ExpenseEntity> = emptyList()
+        expenses: List<ExpenseEntity> = emptyList(),
+        legalActions: List<LegalActionEntity> = emptyList()
     ): File = withContext(Dispatchers.IO) {
         Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
         val isRtl = settings.languageCode != "en"
@@ -663,6 +680,66 @@ object ReportExporter {
                             "Rent: ${Formatters.formatAmount(tenant.rentAmount, cur)} (${cycleLabel(tenant.cycleEnum, false)})  |  " +
                             "Brokerage: ${Formatters.formatAmount(tenant.brokerageFee, cur)}  |  " +
                             "Penalty: ${Formatters.formatAmount(tenant.earlyCancellationFee, cur)}"
+                    }
+                    val lineLayout = buildLayout(line, bodyPaint, CONTENT_WIDTH - 16f, isRtl)
+                    val rowH = lineLayout.height + 10f
+                    if (y + rowH > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                        startNewPage()
+                        y = MARGIN
+                    }
+                    if (idx % 2 == 1) {
+                        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + rowH, rowAltPaint)
+                    }
+                    canvas.drawLine(MARGIN, y + rowH, PAGE_WIDTH - MARGIN, y + rowH, dividerPaint)
+                    drawLayout(canvas, lineLayout, MARGIN + 8f, y + 5f)
+                    y += rowH
+                }
+            }
+
+            // 6. Legal Procedures Reference Section (Zero Debt Duplication)
+            if (legalActions.isNotEmpty()) {
+                y += 18f
+                val legalHeaderText = if (isRtl) {
+                    "سجل الإجراءات القانونية والمطالبات (${Formatters.formatCount(legalActions.size)}) — مرجعي دون تكرار للمديونية"
+                } else {
+                    "Legal Procedures & Claims (${Formatters.formatCount(legalActions.size)}) — Reference Only"
+                }
+                val legalHeaderLayout = buildLayout(legalHeaderText, sectionPaint, CONTENT_WIDTH, isRtl)
+                if (y + legalHeaderLayout.height + 45f > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                    startNewPage()
+                    y = MARGIN
+                }
+                drawLayout(canvas, legalHeaderLayout, MARGIN, y)
+                y += legalHeaderLayout.height + 8f
+
+                val tenantMap = tenants.associateBy { it.id }
+                legalActions.forEachIndexed { idx, action ->
+                    val tenantName = tenantMap[action.tenantId]?.fullName ?: "-"
+                    val loc = listOf(action.propertyNameSnapshot, action.unitNumberSnapshot)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" - ")
+                    val line = if (isRtl) {
+                        buildString {
+                            append(tenantName)
+                            append("  |  ").append(action.actionTypeEnum.localizedLabel("ar"))
+                            if (action.caseOrRequestNumber.isNotBlank()) append("  |  رقم: ").append(Formatters.formatDisplayDigits(action.caseOrRequestNumber))
+                            if (loc.isNotBlank()) append("  |  ").append(loc)
+                            if (action.financialPeriodLabel.isNotBlank()) append("  |  الفترة: ").append(action.financialPeriodLabel)
+                            append("  |  المطالبة: ").append(Formatters.formatAmount(action.claimedAmount, cur))
+                            append("  |  ").append(action.statusEnum.localizedLabel("ar"))
+                            append("  |  ").append(Formatters.formatDate(action.actionDateMillis))
+                        }
+                    } else {
+                        buildString {
+                            append(tenantName)
+                            append("  |  ").append(action.actionTypeEnum.localizedLabel("en"))
+                            if (action.caseOrRequestNumber.isNotBlank()) append("  |  Ref: ").append(Formatters.formatDisplayDigits(action.caseOrRequestNumber))
+                            if (loc.isNotBlank()) append("  |  ").append(loc)
+                            if (action.financialPeriodLabel.isNotBlank()) append("  |  Period: ").append(action.financialPeriodLabel)
+                            append("  |  Claim: ").append(Formatters.formatAmount(action.claimedAmount, cur))
+                            append("  |  ").append(action.statusEnum.localizedLabel("en"))
+                            append("  |  ").append(Formatters.formatDate(action.actionDateMillis))
+                        }
                     }
                     val lineLayout = buildLayout(line, bodyPaint, CONTENT_WIDTH - 16f, isRtl)
                     val rowH = lineLayout.height + 10f
@@ -1079,9 +1156,230 @@ object ReportExporter {
         }
     }
 
+    suspend fun generateLegalActionsPdf(
+        context: Context,
+        settings: CompanySettings,
+        properties: List<PropertyEntity>,
+        units: List<UnitEntity>,
+        tenants: List<TenantEntity>,
+        legalActions: List<LegalActionEntity>,
+        legalActionEvents: List<LegalActionEventEntity>,
+        targetTenant: TenantEntity? = null
+    ): File = withContext(Dispatchers.IO) {
+        Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
+        val isRtl = settings.languageCode != "en"
+        val lang = settings.languageCode
+        val fonts = resolveReportFonts(context, settings)
+        val pdfDocument = PdfDocument()
+
+        try {
+            var pageNumber = 1
+            var page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
+            var canvas = page.canvas
+            val reportDateStr = Formatters.formatDate(System.currentTimeMillis())
+            val cur = settings.currencySymbol
+
+            val emeraldPaint = Paint().apply {
+                color = Color.parseColor("#146342")
+                style = Paint.Style.FILL
+            }
+            val lightBgPaint = Paint().apply {
+                color = Color.parseColor("#ECFDF5")
+                style = Paint.Style.FILL
+            }
+            val cardBorderPaint = Paint().apply {
+                color = Color.parseColor("#CBD5E1")
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+            }
+            val dividerPaint = Paint().apply {
+                color = Color.parseColor("#E2E8F0")
+                strokeWidth = 1f
+            }
+
+            val titlePaint = makeTextPaint(Color.WHITE, 16f, fonts.bold)
+            val headerSubPaint = makeTextPaint(Color.parseColor("#D1FAE5"), 10f, fonts.regular)
+            val sectionPaint = makeTextPaint(Color.parseColor("#0F172A"), 12.5f, fonts.bold)
+            val bodyBoldPaint = makeTextPaint(Color.parseColor("#0F172A"), 10f, fonts.bold)
+            val bodyPaint = makeTextPaint(Color.parseColor("#1E293B"), 9.5f, fonts.regular)
+            val mutedPaint = makeTextPaint(Color.parseColor("#64748B"), 8.5f, fonts.regular)
+
+            fun startNewPage() {
+                drawPageFooter(canvas, pageNumber, settings.officeName, reportDateStr, isRtl, mutedPaint, dividerPaint)
+                pdfDocument.finishPage(page)
+                pageNumber++
+                page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
+                canvas = page.canvas
+            }
+
+            val officeTitle = settings.officeName.ifBlank { if (isRtl) "ملف الإجراءات القانونية" else "Legal Procedures Dossier" }
+            val subText = if (targetTenant != null) {
+                if (isRtl) "سجل الإجراءات القانونية للمستأجر: ${targetTenant.fullName}  •  $reportDateStr"
+                else "Legal Procedures Dossier: ${targetTenant.fullName}  •  $reportDateStr"
+            } else {
+                if (isRtl) "التقرير الشامل للإجراءات القانونية والمطالبات  •  $reportDateStr"
+                else "Comprehensive Legal Procedures & Claims Report  •  $reportDateStr"
+            }
+
+            val titleLayout = buildLayout(officeTitle, titlePaint, CONTENT_WIDTH - 28f, isRtl)
+            val subLayout = buildLayout(subText, headerSubPaint, CONTENT_WIDTH - 28f, isRtl)
+            val bannerH = maxOf(78f, titleLayout.height + subLayout.height + 34f)
+            canvas.drawRoundRect(RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + bannerH), 12f, 12f, emeraldPaint)
+            drawLayout(canvas, titleLayout, MARGIN + 14f, MARGIN + 14f)
+            drawLayout(canvas, subLayout, MARGIN + 14f, MARGIN + 18f + titleLayout.height)
+
+            var y = MARGIN + bannerH + 16f
+
+            val scopedActions = if (targetTenant != null) {
+                legalActions.filter { it.tenantId == targetTenant.id }
+            } else {
+                legalActions
+            }.sortedByDescending { it.actionDateMillis }
+
+            val activeCount = scopedActions.count { !it.isClosed }
+            val closedCount = scopedActions.count { it.isClosed }
+            val claimedSum = scopedActions.sumOf { it.claimedAmount }
+
+            val summaryLine1 = if (isRtl) {
+                "إجمالي الإجراءات: ${Formatters.formatCount(scopedActions.size)}  |  النشطة: ${Formatters.formatCount(activeCount)}  |  المغلقة: ${Formatters.formatCount(closedCount)}"
+            } else {
+                "Total Procedures: ${Formatters.formatCount(scopedActions.size)}  |  Active: ${Formatters.formatCount(activeCount)}  |  Closed: ${Formatters.formatCount(closedCount)}"
+            }
+            val summaryLine2 = if (isRtl) {
+                "إجمالي المطالبات المرتبطة: ${Formatters.formatAmount(claimedSum, cur)} (مرجعي ولا يُضاعف المديونية المالية)"
+            } else {
+                "Linked Claimed Total: ${Formatters.formatAmount(claimedSum, cur)} (Reference only — no double debt counting)"
+            }
+            val sL1 = buildLayout(summaryLine1, bodyBoldPaint, CONTENT_WIDTH - 20f, isRtl)
+            val sL2 = buildLayout(summaryLine2, mutedPaint, CONTENT_WIDTH - 20f, isRtl)
+            val boxH = sL1.height + sL2.height + 24f
+            canvas.drawRoundRect(RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + boxH), 8f, 8f, lightBgPaint)
+            canvas.drawRoundRect(RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + boxH), 8f, 8f, cardBorderPaint)
+            drawLayout(canvas, sL1, MARGIN + 10f, y + 10f)
+            drawLayout(canvas, sL2, MARGIN + 10f, y + 14f + sL1.height)
+            y += boxH + 16f
+
+            val tenantMap = tenants.associateBy { it.id }
+            val unitMap = units.associateBy { it.id }
+            val propMap = properties.associateBy { it.id }
+            val eventsByActionId = legalActionEvents.groupBy { it.legalActionId }
+
+            if (scopedActions.isEmpty()) {
+                val emptyLayout = buildLayout(
+                    if (isRtl) "لا توجد إجراءات قانونية مسجلة" else "No legal procedures recorded",
+                    mutedPaint,
+                    CONTENT_WIDTH,
+                    isRtl,
+                    Layout.Alignment.ALIGN_CENTER
+                )
+                drawLayout(canvas, emptyLayout, MARGIN, y + 12f)
+            } else {
+                scopedActions.forEachIndexed { idx, action ->
+                    val tenantName = tenantMap[action.tenantId]?.fullName ?: "-"
+                    val propName = action.propertyNameSnapshot.ifBlank { action.propertyId?.let { propMap[it]?.name }.orEmpty() }
+                    val unitNum = action.unitNumberSnapshot.ifBlank { action.unitId?.let { unitMap[it]?.unitNumber }.orEmpty() }
+                    val loc = listOf(propName, unitNum).filter { it.isNotBlank() }.joinToString(" - ")
+                    val headerText = "${Formatters.formatCount(idx + 1)}. ${action.title.ifBlank { action.actionTypeEnum.localizedLabel(lang) }} (${action.statusEnum.localizedLabel(lang)})"
+                    val headerLayout = buildLayout(headerText, sectionPaint, CONTENT_WIDTH - 16f, isRtl)
+
+                    val detailsText = buildString {
+                        if (isRtl) {
+                            append("المستأجر: ").append(tenantName)
+                            if (loc.isNotBlank()) append("  •  العقار/الوحدة: ").append(loc)
+                            if (action.ejarContractNumberSnapshot.isNotBlank()) append("  •  عقد إيجار: ").append(action.ejarContractNumberSnapshot)
+                            append("\nالنوع: ").append(action.actionTypeEnum.localizedLabel("ar"))
+                            if (action.caseOrRequestNumber.isNotBlank()) append("  •  رقم الطلب/القضية: ").append(Formatters.formatDisplayDigits(action.caseOrRequestNumber))
+                            if (action.authorityName.isNotBlank()) append("  •  الجهة المختصة: ").append(action.authorityName)
+                            append("\nالمبلغ المطالب به: ").append(Formatters.formatAmount(action.claimedAmount, cur))
+                            if (action.financialPeriodLabel.isNotBlank()) append("  •  الفترة المالية: ").append(action.financialPeriodLabel)
+                            append("\nتاريخ الإجراء: ").append(Formatters.formatDate(action.actionDateMillis))
+                            action.nextFollowUpDateMillis?.let { append("  •  المتابعة القادمة: ").append(Formatters.formatDate(it)) }
+                            action.closedAtMillis?.let { append("  •  الإغلاق: ").append(Formatters.formatDate(it)) }
+                            if (action.notes.isNotBlank()) append("\nملاحظات: ").append(action.notes)
+                        } else {
+                            append("Tenant: ").append(tenantName)
+                            if (loc.isNotBlank()) append("  •  Unit: ").append(loc)
+                            if (action.ejarContractNumberSnapshot.isNotBlank()) append("  •  Ejar #: ").append(action.ejarContractNumberSnapshot)
+                            append("\nType: ").append(action.actionTypeEnum.localizedLabel("en"))
+                            if (action.caseOrRequestNumber.isNotBlank()) append("  •  Case/Req #: ").append(Formatters.formatDisplayDigits(action.caseOrRequestNumber))
+                            if (action.authorityName.isNotBlank()) append("  •  Authority: ").append(action.authorityName)
+                            append("\nClaimed: ").append(Formatters.formatAmount(action.claimedAmount, cur))
+                            if (action.financialPeriodLabel.isNotBlank()) append("  •  Period: ").append(action.financialPeriodLabel)
+                            append("\nAction Date: ").append(Formatters.formatDate(action.actionDateMillis))
+                            action.nextFollowUpDateMillis?.let { append("  •  Follow-up: ").append(Formatters.formatDate(it)) }
+                            action.closedAtMillis?.let { append("  •  Closed: ").append(Formatters.formatDate(it)) }
+                            if (action.notes.isNotBlank()) append("\nNotes: ").append(action.notes)
+                        }
+                    }
+                    val detailsLayout = buildLayout(detailsText, bodyPaint, CONTENT_WIDTH - 20f, isRtl)
+
+                    val actionEvents = eventsByActionId[action.id].orEmpty().sortedBy { it.eventDateMillis }
+                    val neededH = headerLayout.height + detailsLayout.height + 32f
+                    if (y + neededH > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                        startNewPage()
+                        y = MARGIN
+                    }
+
+                    canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + headerLayout.height + detailsLayout.height + 16f, lightBgPaint)
+                    drawLayout(canvas, headerLayout, MARGIN + 8f, y + 6f)
+                    drawLayout(canvas, detailsLayout, MARGIN + 10f, y + 10f + headerLayout.height)
+                    y += headerLayout.height + detailsLayout.height + 20f
+
+                    if (actionEvents.isNotEmpty()) {
+                        val tlTitle = buildLayout(
+                            if (isRtl) "السجل الزمني للمراحل والنتائج (${Formatters.formatCount(actionEvents.size)}):"
+                            else "Chronological Stages & Outcomes (${Formatters.formatCount(actionEvents.size)}):",
+                            bodyBoldPaint,
+                            CONTENT_WIDTH - 16f,
+                            isRtl
+                        )
+                        if (y + tlTitle.height + 24f > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                            startNewPage()
+                            y = MARGIN
+                        }
+                        drawLayout(canvas, tlTitle, MARGIN + 8f, y)
+                        y += tlTitle.height + 4f
+
+                        actionEvents.forEach { ev ->
+                            val evText = buildString {
+                                append("• ").append(Formatters.formatDate(ev.eventDateMillis))
+                                append(" — ").append(ev.eventTitle)
+                                append(" [").append(ev.stageStatusEnum.localizedLabel(lang)).append("]")
+                                if (ev.resultSummary.isNotBlank()) append(" : ").append(ev.resultSummary)
+                                if (ev.notes.isNotBlank()) append(" (").append(ev.notes).append(")")
+                            }
+                            val evLayout = buildLayout(evText, mutedPaint, CONTENT_WIDTH - 24f, isRtl)
+                            if (y + evLayout.height + 10f > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                                startNewPage()
+                                y = MARGIN
+                            }
+                            drawLayout(canvas, evLayout, MARGIN + 14f, y)
+                            y += evLayout.height + 4f
+                        }
+                    }
+
+                    canvas.drawLine(MARGIN, y + 4f, PAGE_WIDTH - MARGIN, y + 4f, dividerPaint)
+                    y += 14f
+                }
+            }
+
+            drawPageFooter(canvas, pageNumber, settings.officeName, reportDateStr, isRtl, mutedPaint, dividerPaint)
+            pdfDocument.finishPage(page)
+
+            val suffix = targetTenant?.fullName?.take(20).orEmpty()
+            val file = createUniqueReportFile(context, "AqarPlus_Legal_Procedures", suffix = suffix, ext = "pdf")
+            FileOutputStream(file).use { out ->
+                pdfDocument.writeTo(out)
+            }
+            file
+        } finally {
+            pdfDocument.close()
+        }
+    }
+
     /**
-     * Generates a genuine OOXML (.xlsx) Excel workbook with 5 typed sheets:
-     * Summary, Payments, Tenants, Expenses, and Properties & Units.
+     * Generates a genuine OOXML (.xlsx) Excel workbook with typed sheets:
+     * Summary, Payments, Tenants, Expenses, Properties & Units, and Legal Procedures.
      */
     suspend fun generateExcelWorkbook(
         context: Context,
@@ -1090,7 +1388,9 @@ object ReportExporter {
         units: List<UnitEntity>,
         tenants: List<TenantEntity>,
         payments: List<PaymentEntity>,
-        expenses: List<ExpenseEntity> = emptyList()
+        expenses: List<ExpenseEntity> = emptyList(),
+        legalActions: List<LegalActionEntity> = emptyList(),
+        legalActionEvents: List<LegalActionEventEntity> = emptyList()
     ): File = withContext(Dispatchers.IO) {
         Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
         val isRtl = settings.languageCode != "en"
@@ -1308,13 +1608,80 @@ object ReportExporter {
             )
         }
 
+        // Sheet 6: Legal Procedures (Reference only - never duplicates debt in Summary)
+        val tenantMap = tenants.associateBy { it.id }
+        val eventsCountByActionId = legalActionEvents.groupingBy { it.legalActionId }.eachCount()
+        val legalHeaders = if (isRtl) {
+            listOf(
+                "المستأجر", "العقار", "الوحدة", "نوع الإجراء", "العنوان", "رقم الطلب / القضية",
+                "الجهة المختصة", "الفترة المالية", "المبلغ المطالب به", "تاريخ الإجراء",
+                "المتابعة القادمة", "الحالة", "عدد المراحل", "ملاحظات"
+            )
+        } else {
+            listOf(
+                "Tenant", "Property", "Unit", "Procedure Type", "Title", "Case / Req #",
+                "Authority", "Financial Period", "Claimed Amount", "Action Date",
+                "Next Follow-up", "Status", "Stages Count", "Notes"
+            )
+        }
+        val legalRows = mutableListOf<List<ExcelCell>>(legalHeaders.map { ExcelCell.Text(it, styleHeader) })
+        legalActions.forEachIndexed { idx, la ->
+            val st = if (idx % 2 == 0) styleBody else styleBodyAlt
+            val nt = if (idx % 2 == 0) styleNum else styleNumAlt
+            val itSt = if (idx % 2 == 0) styleInt else styleIntAlt
+            val tenantName = tenantMap[la.tenantId]?.fullName ?: "-"
+            val propName = la.propertyNameSnapshot.ifBlank { la.propertyId?.let { propMap[it]?.name } ?: "-" }
+            legalRows.add(
+                listOf(
+                    ExcelCell.Text(tenantName, st),
+                    ExcelCell.Text(propName, st),
+                    ExcelCell.Text(la.unitNumberSnapshot.ifBlank { "-" }, st),
+                    ExcelCell.Text(la.actionTypeEnum.localizedLabel(settings.languageCode), st),
+                    ExcelCell.Text(la.title, st),
+                    ExcelCell.Text(la.caseOrRequestNumber, st),
+                    ExcelCell.Text(la.authorityName, st),
+                    ExcelCell.Text(la.financialPeriodLabel, st),
+                    ExcelCell.Number(la.claimedAmount, nt),
+                    ExcelCell.Text(Formatters.formatDate(la.actionDateMillis), st),
+                    ExcelCell.Text(la.nextFollowUpDateMillis?.let { Formatters.formatDate(it) } ?: "-", st),
+                    ExcelCell.Text(la.statusEnum.localizedLabel(settings.languageCode), st),
+                    ExcelCell.Integer(eventsCountByActionId[la.id] ?: 0, itSt),
+                    ExcelCell.Text(la.notes, st)
+                )
+            )
+        }
+        if (legalActions.isNotEmpty()) {
+            legalRows.add(
+                listOf(
+                    ExcelCell.Text(
+                        if (isRtl) "إجمالي المطالبات (مرجعي - غير مكرر)" else "Total Claims (Reference Only)",
+                        styleTotalLabel
+                    ),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Number(legalActions.sumOf { it.claimedAmount }, styleTotalNum),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel),
+                    ExcelCell.Text("", styleTotalLabel)
+                )
+            )
+        }
+
         val sheetNames = if (isRtl) {
             listOf(
                 "الملخص المالي",
                 "السندات والمدفوعات",
                 "المستأجرين والرسوم",
                 "الصيانات والمصاريف",
-                "العقارات والوحدات"
+                "العقارات والوحدات",
+                "الإجراءات القانونية"
             )
         } else {
             listOf(
@@ -1322,21 +1689,23 @@ object ReportExporter {
                 "Receipts & Payments",
                 "Tenants & Leases",
                 "Maintenance & Expenses",
-                "Properties & Units"
+                "Properties & Units",
+                "Legal Procedures"
             )
         }
 
         ZipOutputStream(FileOutputStream(file)).use { zip ->
-            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml(5))
+            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml(6))
             writeZipEntry(zip, "_rels/.rels", rootRelsXml())
             writeZipEntry(zip, "xl/workbook.xml", workbookXml(sheetNames))
-            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(5))
+            writeZipEntry(zip, "xl/_rels/workbook.xml.rels", workbookRelsXml(6))
             writeZipEntry(zip, "xl/styles.xml", stylesXml(isRtl))
             writeZipEntry(zip, "xl/worksheets/sheet1.xml", worksheetXml(summaryRows, isRtl))
             writeZipEntry(zip, "xl/worksheets/sheet2.xml", worksheetXml(paymentRows, isRtl))
             writeZipEntry(zip, "xl/worksheets/sheet3.xml", worksheetXml(tenantRows, isRtl))
             writeZipEntry(zip, "xl/worksheets/sheet4.xml", worksheetXml(expenseRows, isRtl))
             writeZipEntry(zip, "xl/worksheets/sheet5.xml", worksheetXml(unitRows, isRtl))
+            writeZipEntry(zip, "xl/worksheets/sheet6.xml", worksheetXml(legalRows, isRtl))
         }
         file
     }
@@ -1857,8 +2226,9 @@ object ReportExporter {
     fun shareToGoogleDriveOrChooser(context: Context, file: File, title: String): Boolean {
         if (!file.exists() || file.length() == 0L) return false
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val mimeType = if (file.name.endsWith(".zip", ignoreCase = true)) "application/zip" else MIME_JSON
         val driveIntent = Intent(Intent.ACTION_SEND).apply {
-            type = MIME_JSON
+            type = mimeType
             setPackage("com.google.android.apps.docs")
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, title)
@@ -1871,7 +2241,7 @@ object ReportExporter {
             context.startActivity(driveIntent)
             true
         } catch (_: Exception) {
-            shareFile(context, file, MIME_JSON, title)
+            shareFile(context, file, mimeType, title)
         }
     }
 

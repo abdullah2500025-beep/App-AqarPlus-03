@@ -1,5 +1,6 @@
 package com.example.localization
 
+import com.example.data.local.AcType
 import com.example.data.local.AppFontOption
 import com.example.data.local.AppLanguageOption
 import com.example.data.local.CountryOption
@@ -9,6 +10,9 @@ import com.example.data.local.DateFormatOption
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.LeadStatus
+import com.example.data.local.LegalActionStatus
+import com.example.data.local.LegalActionType
+import com.example.data.local.LegalEventType
 import com.example.data.local.NotificationCategory
 import com.example.data.local.NumberFormatOption
 import com.example.data.local.PaymentCategory
@@ -20,6 +24,8 @@ import com.example.data.local.PropertyType
 import com.example.data.local.RentBasis
 import com.example.data.local.TaskCategory
 import com.example.data.local.TemplateCategory
+import com.example.data.local.TenantType
+import com.example.data.local.UnitNumberingStyle
 import com.example.data.local.UnitPersonRole
 import com.example.data.local.UnitStatus
 import com.example.data.local.UserRole
@@ -65,6 +71,7 @@ fun AppFontOption.localizedName(lang: String): String = when (this) {
     AppFontOption.ALMARAI -> lLang(lang, arabicName, "Almarai")
     AppFontOption.READEX_PRO -> lLang(lang, arabicName, "Readex Pro")
     AppFontOption.AMIRI -> lLang(lang, arabicName, "Amiri")
+    AppFontOption.SAUDI -> lLang(lang, arabicName, "Saudi Font (Saudi-Riyal)")
     AppFontOption.SYSTEM -> lLang(lang, arabicName, "System Default Font")
     AppFontOption.CUSTOM -> lLang(lang, arabicName, "Custom Font (External File)")
 }
@@ -75,6 +82,7 @@ fun AppFontOption.localizedDescription(lang: String): String = when (this) {
     AppFontOption.ALMARAI -> lLang(lang, description, "High-clarity interface font")
     AppFontOption.READEX_PRO -> lLang(lang, description, "Balanced font across Arabic and English")
     AppFontOption.AMIRI -> lLang(lang, description, "Classic Naskh-inspired serif font for contracts")
+    AppFontOption.SAUDI -> lLang(lang, description, "Official Saudi typeface with bundled Saudi-Riyal symbol font")
     AppFontOption.SYSTEM -> lLang(lang, description, "Use the device default typeface")
     AppFontOption.CUSTOM -> lLang(lang, description, "Use an imported TTF / OTF font file")
 }
@@ -131,10 +139,21 @@ fun CountryOption.localizedName(lang: String): String = if (lang == "en") {
 
 fun PropertyType.localizedLabel(lang: String): String = when (this) {
     PropertyType.APARTMENT_BUILDING -> lLang(lang, arabicLabel, "Apartment Building")
+    PropertyType.RESIDENTIAL_COMPLEX -> lLang(lang, arabicLabel, "Residential Complex")
     PropertyType.VILLA_COMPLEX -> lLang(lang, arabicLabel, "Villa Complex")
+    PropertyType.VILLA -> lLang(lang, arabicLabel, "Villa")
+    PropertyType.DUPLEX -> lLang(lang, arabicLabel, "Duplex")
+    PropertyType.RESIDENTIAL_TOWER -> lLang(lang, arabicLabel, "Residential Tower")
     PropertyType.COMMERCIAL -> lLang(lang, arabicLabel, "Commercial Building")
     PropertyType.MIXED -> lLang(lang, arabicLabel, "Mixed-Use Building")
+    PropertyType.WAREHOUSE -> lLang(lang, arabicLabel, "Warehouse / Showroom")
 }
+
+fun UnitNumberingStyle.localizedLabel(lang: String): String =
+    if (lang == "en") englishLabel else arabicLabel
+
+fun AcType.localizedLabel(lang: String): String =
+    if (lang == "en") englishLabel else arabicLabel
 
 fun UnitStatus.localizedLabel(lang: String): String = when (this) {
     UnitStatus.VACANT -> lLang(lang, arabicLabel, "Vacant")
@@ -150,11 +169,14 @@ fun RentBasis.localizedLabel(lang: String): String = when (this) {
 
 fun PaymentCycle.localizedLabel(lang: String): String = when (this) {
     PaymentCycle.MONTHLY -> lLang(lang, arabicLabel, "Monthly")
-    PaymentCycle.QUARTERLY -> lLang(lang, arabicLabel, "Quarterly (Every 3 Months)")
-    PaymentCycle.SEMI_ANNUALLY -> lLang(lang, arabicLabel, "Semi-Annual (Every 6 Months)")
+    PaymentCycle.QUARTERLY -> lLang(lang, arabicLabel, "Quarterly")
+    PaymentCycle.SEMI_ANNUALLY -> lLang(lang, arabicLabel, "Semi-Annual")
     PaymentCycle.ANNUALLY -> lLang(lang, arabicLabel, "Annual")
     PaymentCycle.CUSTOM -> lLang(lang, arabicLabel, "Custom Schedule")
 }
+
+fun TenantType.localizedLabel(lang: String): String =
+    if (lang == "en") englishLabel else arabicLabel
 
 fun PaymentCategory.localizedLabel(lang: String): String = when (this) {
     PaymentCategory.RENT -> lLang(lang, arabicLabel, "Rent")
@@ -248,4 +270,13 @@ fun NotificationCategory.localizedDescription(lang: String): String = when (this
 }
 
 fun UnitPersonRole.localizedLabel(lang: String): String =
+    if (lang == "en") englishLabel else arabicLabel
+
+fun LegalActionType.localizedLabel(lang: String): String =
+    if (lang == "en") englishLabel else arabicLabel
+
+fun LegalActionStatus.localizedLabel(lang: String): String =
+    if (lang == "en") englishLabel else arabicLabel
+
+fun LegalEventType.localizedLabel(lang: String): String =
     if (lang == "en") englishLabel else arabicLabel

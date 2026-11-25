@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -62,11 +63,40 @@ enum class AppFontOption(val key: String, val arabicName: String, val descriptio
     ALMARAI("ALMARAI", "المراعي (Almarai)", "خط واجهات عالية الوضوح والترتيب"),
     READEX_PRO("READEX_PRO", "ريدكس برو (Readex Pro)", "خط حديث متوازن بين العربي والإنجليزي"),
     AMIRI("AMIRI", "أميري (Amiri)", "خط كلاسيكي مستوحى من خط النسخ للعقود"),
+    SAUDI("SAUDI", "الخط السعودي (Saudi-Riyal)", "الخط السعودي الرسمي وخط رمز الريال السعودي الجديد (Saudi-Riyal)"),
     SYSTEM("SYSTEM", "خط النظام الافتراضي", "استخدام الخط الافتراضي للنظام"),
     CUSTOM("CUSTOM", "خط مخصص (ملف خارجي)", "استخدام ملف خط TTF / OTF مضاف من الجهاز");
 
     companion object {
-        fun fromKey(key: String): AppFontOption = entries.find { it.key == key } ?: CAIRO
+        fun fromKey(key: String): AppFontOption = when (key) {
+            "SAUDI_RIYAL" -> SAUDI
+            else -> entries.find { it.key == key } ?: CAIRO
+        }
+    }
+}
+
+const val MIN_APP_FONT_SCALE = 0.85f
+const val MAX_APP_FONT_SCALE = 1.30f
+const val DEFAULT_APP_FONT_SCALE = 1.0f
+
+fun normalizeAppFontScale(scale: Float): Float =
+    scale.takeIf { !it.isNaN() && !it.isInfinite() }
+        ?.coerceIn(MIN_APP_FONT_SCALE, MAX_APP_FONT_SCALE)
+        ?: DEFAULT_APP_FONT_SCALE
+
+enum class AppFontScaleOption(
+    val scale: Float,
+    val arabicLabel: String,
+    val englishLabel: String
+) {
+    SMALL(0.88f, "صغير", "Small"),
+    DEFAULT(1.00f, "افتراضي", "Default"),
+    MEDIUM_LARGE(1.12f, "متوسط كبير", "Large"),
+    EXTRA_LARGE(1.24f, "كبير جداً", "Extra Large");
+
+    companion object {
+        fun closestPreset(scale: Float): AppFontScaleOption =
+            entries.minByOrNull { kotlin.math.abs(it.scale - scale) } ?: DEFAULT
     }
 }
 
@@ -111,7 +141,7 @@ enum class DashboardQuickShortcut(
 }
 
 val AvailableCurrencies = listOf(
-    CurrencyOption("SAR", "ر.س", "ريال سعودي", listOf("ر.س", "﷼")),
+    CurrencyOption("SAR", "ر.س", "ريال سعودي", listOf("\u20C1", "ر.س", "﷼")),
     CurrencyOption("AED", "د.إ", "درهم إماراتي", listOf("د.إ")),
     CurrencyOption("KWD", "د.ك", "دينار كويتي", listOf("د.ك")),
     CurrencyOption("QAR", "ر.ق", "ريال قطري", listOf("ر.ق")),
@@ -183,7 +213,8 @@ data class CompanySettings(
     val rentReminderDaysBefore: Int = 3,
     val contractReminderDaysBefore: Int = 30,
     val reminderHourOfDay: Int = 9,
-    val dashboardQuickShortcuts: List<String> = DashboardQuickShortcut.DEFAULT_KEYS
+    val dashboardQuickShortcuts: List<String> = DashboardQuickShortcut.DEFAULT_KEYS,
+    val fontScale: Float = DEFAULT_APP_FONT_SCALE
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -226,6 +257,7 @@ class SettingsDataStore(private val context: Context) {
         val APP_FONT_KEY = stringPreferencesKey("app_font_key")
         val CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         val CUSTOM_FONT_NAME = stringPreferencesKey("custom_font_name")
+        val APP_FONT_SCALE = floatPreferencesKey("app_font_scale")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val NOTIFY_RENT_DUE = booleanPreferencesKey("notify_rent_due")
         val NOTIFY_CONTRACT_EXPIRY = booleanPreferencesKey("notify_contract_expiry")
@@ -287,7 +319,8 @@ class SettingsDataStore(private val context: Context) {
             rentReminderDaysBefore = (prefs[Keys.RENT_REMINDER_DAYS_BEFORE] ?: 3).coerceIn(0, 14),
             contractReminderDaysBefore = (prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] ?: 30).coerceIn(1, 90),
             reminderHourOfDay = (prefs[Keys.REMINDER_HOUR_OF_DAY] ?: 9).coerceIn(0, 23),
-            dashboardQuickShortcuts = DashboardQuickShortcut.parseStored(prefs[Keys.DASHBOARD_QUICK_SHORTCUTS])
+            dashboardQuickShortcuts = DashboardQuickShortcut.parseStored(prefs[Keys.DASHBOARD_QUICK_SHORTCUTS]),
+            fontScale = normalizeAppFontScale(prefs[Keys.APP_FONT_SCALE] ?: DEFAULT_APP_FONT_SCALE)
         )
     }
 
@@ -418,7 +451,10 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] = settings.reportShowExpensesSection
             prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = settings.reportShowContractsSection
             prefs[Keys.APP_FONT_KEY] = settings.appFontKey
-            if (settings.customFontName.isNotBlank()) prefs[Keys.CUSTOM_FONT_NAME] = settings.customFontName
+            prefs[Keys.APP_FONT_SCALE] = normalizeAppFontScale(settings.fontScale)
+            prefs[Keys.LOGO_PATH] = settings.logoPath
+            prefs[Keys.CUSTOM_FONT_PATH] = settings.customFontPath
+            prefs[Keys.CUSTOM_FONT_NAME] = settings.customFontName
             prefs[Keys.NOTIFICATIONS_ENABLED] = settings.notificationsEnabled
             prefs[Keys.NOTIFY_RENT_DUE] = settings.notifyRentDue
             prefs[Keys.NOTIFY_CONTRACT_EXPIRY] = settings.notifyContractExpiry
@@ -470,6 +506,13 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.APP_FONT_KEY] = appFontKey
             if (customFontPath != null) prefs[Keys.CUSTOM_FONT_PATH] = customFontPath
             if (customFontName != null) prefs[Keys.CUSTOM_FONT_NAME] = customFontName
+        }
+    }
+
+    suspend fun updateFontScale(fontScale: Float) {
+        val normalized = normalizeAppFontScale(fontScale)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.APP_FONT_SCALE] = normalized
         }
     }
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +46,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
@@ -60,8 +62,10 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.DoorFront
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.EventNote
@@ -69,6 +73,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -77,12 +82,21 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Business
+import androidx.compose.material.icons.rounded.Domain
+import androidx.compose.material.icons.rounded.HolidayVillage
+import androidx.compose.material.icons.rounded.HomeWork
+import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Today
+import androidx.compose.material.icons.rounded.Villa
+import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material.icons.rounded.WarningAmber
+import com.example.data.local.PropertyType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -130,6 +144,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -148,9 +163,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import java.io.File
 import kotlinx.coroutines.delay
 import com.example.R
@@ -212,6 +229,7 @@ object NavRoutes {
     const val FINANCIALS = "financials"
     const val MORE = "more"
     const val TENANTS = "tenants"
+    const val PROPERTY_DETAIL = "property_detail/{propertyId}"
     const val TENANT_DETAIL = "tenant_detail/{tenantId}"
     const val UNIT_DETAIL = "unit_detail/{unitId}"
     const val SETTINGS = "settings"
@@ -228,6 +246,7 @@ object NavRoutes {
     const val USER_ACCOUNT = "user_account"
     const val ABOUT_APP = "about_app"
 
+    fun propertyDetail(propertyId: Long) = "property_detail/$propertyId"
     fun tenantDetail(tenantId: Long) = "tenant_detail/$tenantId"
     fun unitDetail(unitId: Long) = "unit_detail/$unitId"
     fun marketing(tab: Int = 0) = "marketing?tab=$tab"
@@ -243,15 +262,7 @@ fun ResetOnRouteLeaveEffect(
     additionalLazyListStates: List<LazyListState> = emptyList(),
     onReset: () -> Unit = {}
 ) {
-    val latestReset by rememberUpdatedState(onReset)
-    LaunchedEffect(isRouteActive) {
-        if (!isRouteActive) {
-            latestReset()
-            listState?.scrollToItem(0)
-            additionalLazyListStates.forEach { it.scrollToItem(0) }
-            scrollStates.forEach { it.scrollTo(0) }
-        }
-    }
+    // Route-leave UI/scroll/state reset permanently disabled to preserve user scroll, filters, and screen state.
 }
 
 @Composable
@@ -310,6 +321,192 @@ fun EmeraldTopBar(
 }
 
 @Composable
+fun DetailTopBar(
+    title: String,
+    subtitle: String? = null,
+    statusBadgeText: String? = null,
+    onBack: () -> Unit,
+    onAddAction: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    addLabel: String = tr("إضافة", "Add"),
+    editLabel: String = tr("تعديل", "Edit"),
+    deleteLabel: String = tr("حذف", "Delete"),
+    onShare: (() -> Unit)? = null,
+    shareContentDescription: String = tr("مشاركة", "Share"),
+    titleTag: String = "detail_top_bar_title"
+) {
+    val colors = AppColors.current
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        color = colors.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("detail_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = tr("رجوع", "Back"),
+                        tint = colors.textPrimary
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .testTag(titleTag)
+                        )
+                        if (!statusBadgeText.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = colors.successBg,
+                                border = BorderStroke(1.dp, colors.successBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.successText)
+                                    )
+                                    Text(
+                                        text = statusBadgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.successText,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (onShare != null) {
+                    IconButton(
+                        onClick = onShare,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("detail_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = shareContentDescription,
+                            tint = colors.textMuted
+                        )
+                    }
+                }
+
+                if (onAddAction != null || onEdit != null || onDelete != null) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("detail_more_menu_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = tr("خيارات الملف", "Profile options"),
+                                tint = colors.textPrimary
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = colors.surface
+                        ) {
+                            if (onAddAction != null) {
+                                DropdownMenuItem(
+                                    text = { Text(addLabel, color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onAddAction()
+                                    },
+                                    modifier = Modifier.testTag("detail_menu_add")
+                                )
+                            }
+                            if (onEdit != null) {
+                                DropdownMenuItem(
+                                    text = { Text(editLabel, color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEdit()
+                                    },
+                                    modifier = Modifier.testTag("detail_menu_edit")
+                                )
+                            }
+                            if (onDelete != null) {
+                                DropdownMenuItem(
+                                    text = { Text(deleteLabel, color = colors.error, style = MaterialTheme.typography.bodyMedium) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.error)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDelete()
+                                    },
+                                    modifier = Modifier.testTag("detail_menu_delete")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.border, thickness = 1.dp)
+        }
+    }
+}
+
+@Composable
 fun BadgedTopBarIconButton(
     icon: ImageVector,
     contentDescription: String,
@@ -344,16 +541,18 @@ fun BadgedTopBarIconButton(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 6.dp, end = 6.dp)
-                    .size(18.dp)
+                    .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
                     .clip(CircleShape)
-                    .background(resolvedBadgeBg),
+                    .background(resolvedBadgeBg)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = if (badgeCount > 9) "9+" else badgeCount.toString(),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = badgeTextColor
+                    color = badgeTextColor,
+                    maxLines = 1
                 )
             }
         }
@@ -362,19 +561,15 @@ fun BadgedTopBarIconButton(
 
 val LocalBottomBarClearance = staticCompositionLocalOf { 0.dp }
 
-private data class NotchedBarPaths(
-    val fillPath: Path,
-    val topContourPath: Path
-)
-
-private fun buildNotchedBottomBarPaths(
+private fun buildFloatingNotchedBottomBarPath(
     width: Float,
     height: Float,
     topY: Float,
+    cornerRadius: Float,
     cradleCenterY: Float,
     cradleRadius: Float,
     shoulderSpan: Float
-): NotchedBarPaths {
+): Path {
     val cx = width / 2f
     val entryAngleDeg = 18.0
     val entryAngleRad = Math.toRadians(entryAngleDeg)
@@ -391,8 +586,22 @@ private fun buildNotchedBottomBarPaths(
     val handleTop = shoulderSpan * 0.56f
     val handleArc = cradleRadius * 0.20f
 
-    val topContour = Path().apply {
-        moveTo(0f, topY)
+    val safeRadius = cornerRadius
+        .coerceAtMost((xStart) * 0.8f)
+        .coerceAtMost((height - topY) * 0.48f)
+        .coerceAtLeast(0f)
+
+    return Path().apply {
+        // Start below top-left corner and trace top-left corner clockwise
+        moveTo(0f, topY + safeRadius)
+        arcTo(
+            rect = Rect(0f, topY, safeRadius * 2f, topY + safeRadius * 2f),
+            startAngleDegrees = 180f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false
+        )
+
+        // Left shoulder into sculpted center cradle
         lineTo(xStart, topY)
         cubicTo(
             xStart + handleTop,
@@ -421,17 +630,37 @@ private fun buildNotchedBottomBarPaths(
             xEnd,
             topY
         )
-        lineTo(width, topY)
-    }
 
-    val fillPath = Path().apply {
-        addPath(topContour)
-        lineTo(width, height)
-        lineTo(0f, height)
+        // Right shoulder into top-right corner
+        lineTo(width - safeRadius, topY)
+        arcTo(
+            rect = Rect(width - safeRadius * 2f, topY, width, topY + safeRadius * 2f),
+            startAngleDegrees = 270f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false
+        )
+
+        // Right edge into bottom-right corner
+        lineTo(width, height - safeRadius)
+        arcTo(
+            rect = Rect(width - safeRadius * 2f, height - safeRadius * 2f, width, height),
+            startAngleDegrees = 0f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false
+        )
+
+        // Bottom edge into bottom-left corner
+        lineTo(safeRadius, height)
+        arcTo(
+            rect = Rect(0f, height - safeRadius * 2f, safeRadius * 2f, height),
+            startAngleDegrees = 90f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false
+        )
+
+        // Left edge back to top-left corner start
         close()
     }
-
-    return NotchedBarPaths(fillPath = fillPath, topContourPath = topContour)
 }
 
 @Composable
@@ -447,144 +676,158 @@ fun EmeraldBottomBar(
     val cradleRadiusDp = 34.dp
     val cradleCenterOffset = 28.dp
     val shoulderSpanDp = 13.dp
+    // Match EmeraldShapes.large (16.dp) corner radius across all four corners
+    val cornerRadiusDp = 16.dp
 
     Box(
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, bottom = 5.dp)
     ) {
-        // Sculpted notched bar canvas covering bar area + bottom navigation insets
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val topY = topShoulderOffset.toPx()
-            val cradleCenterY = cradleCenterOffset.toPx()
-            val cradleRadius = cradleRadiusDp.toPx()
-            val shoulderSpan = shoulderSpanDp.toPx()
-            val paths = buildNotchedBottomBarPaths(
-                width = size.width,
-                height = size.height,
-                topY = topY,
-                cradleCenterY = cradleCenterY,
-                cradleRadius = cradleRadius,
-                shoulderSpan = shoulderSpan
-            )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("floating_bottom_bar_surface")
+        ) {
+            // Floating sculpted notched bar with uniform 16.dp rounded corners on all 4 corners
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val topY = topShoulderOffset.toPx()
+                val cornerRadius = cornerRadiusDp.toPx()
+                val cradleCenterY = cradleCenterOffset.toPx()
+                val cradleRadius = cradleRadiusDp.toPx()
+                val shoulderSpan = shoulderSpanDp.toPx()
+                val barPath = buildFloatingNotchedBottomBarPath(
+                    width = size.width,
+                    height = size.height,
+                    topY = topY,
+                    cornerRadius = cornerRadius,
+                    cradleCenterY = cradleCenterY,
+                    cradleRadius = cradleRadius,
+                    shoulderSpan = shoulderSpan
+                )
 
-            // Soft multi-pass shadow rim following the notched cradle contour
-            val shadowBase = colors.shadowColor
-            listOf(
-                10.dp to 0.022f,
-                6.dp to 0.032f,
-                3.dp to 0.045f,
-                1.5.dp to 0.055f
-            ).forEach { (strokeDp, alpha) ->
+                // Soft multi-pass floating shadow wrapping all four corners and the notched cradle
+                val shadowBase = colors.shadowColor
+                translate(top = 2.dp.toPx()) {
+                    listOf(
+                        12.dp to 0.022f,
+                        7.dp to 0.034f,
+                        3.5.dp to 0.048f,
+                        1.5.dp to 0.060f
+                    ).forEach { (strokeDp, alpha) ->
+                        drawPath(
+                            path = barPath,
+                            color = shadowBase.copy(alpha = alpha),
+                            style = Stroke(
+                                width = strokeDp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
+                    }
+                }
+
+                // Floating bar surface fill
                 drawPath(
-                    path = paths.topContourPath,
-                    color = shadowBase.copy(alpha = alpha),
+                    path = barPath,
+                    color = colors.surface
+                )
+
+                // Crisp 360-degree hairline border tracing all 4 rounded corners and cradle contour
+                drawPath(
+                    path = barPath,
+                    color = colors.border.copy(alpha = if (colors.isDark) 0.9f else 0.8f),
                     style = Stroke(
-                        width = strokeDp.toPx(),
+                        width = 1.dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
                 )
             }
 
-            // Main sculpted surface
-            drawPath(
-                path = paths.fillPath,
-                color = colors.surface
-            )
-
-            // Crisp hairline border tracing shoulders and cradle arc
-            drawPath(
-                path = paths.topContourPath,
-                color = colors.border.copy(alpha = if (colors.isDark) 0.9f else 0.75f),
-                style = Stroke(
-                    width = 1.dp.toPx(),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
+            // Bottom navigation items inside floating bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = topShoulderOffset)
+                    .height(64.dp)
+                    .padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BottomNavItem(
+                    label = if (isEn) "Home" else "الرئيسية",
+                    selected = currentRoute == NavRoutes.DASHBOARD,
+                    selectedIcon = Icons.Rounded.Dashboard,
+                    unselectedIcon = Icons.Outlined.Dashboard,
+                    testTag = "nav_dashboard",
+                    onClick = { onNavigate(NavRoutes.DASHBOARD) },
+                    modifier = Modifier.weight(1f)
                 )
-            )
-        }
-
-        // Bottom navigation items below top shoulder, respecting system navigation bar insets
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = topShoulderOffset)
-                .navigationBarsPadding()
-                .height(64.dp)
-                .padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BottomNavItem(
-                label = if (isEn) "Home" else "الرئيسية",
-                selected = currentRoute == NavRoutes.DASHBOARD,
-                selectedIcon = Icons.Rounded.Dashboard,
-                unselectedIcon = Icons.Outlined.Dashboard,
-                testTag = "nav_dashboard",
-                onClick = { onNavigate(NavRoutes.DASHBOARD) },
-                modifier = Modifier.weight(1f)
-            )
-            BottomNavItem(
-                label = if (isEn) "Properties" else "العقارات",
-                selected = currentRoute == NavRoutes.PROPERTIES,
-                selectedIcon = Icons.Rounded.Apartment,
-                unselectedIcon = Icons.Outlined.Apartment,
-                testTag = "nav_properties",
-                onClick = { onNavigate(NavRoutes.PROPERTIES) },
-                modifier = Modifier.weight(1f)
-            )
-
-            Spacer(modifier = Modifier.width(78.dp))
-
-            BottomNavItem(
-                label = if (isEn) "Financials" else "المالية",
-                selected = currentRoute == NavRoutes.FINANCIALS,
-                selectedIcon = Icons.Rounded.AccountBalanceWallet,
-                unselectedIcon = Icons.Outlined.AccountBalanceWallet,
-                testTag = "nav_financials",
-                onClick = { onNavigate(NavRoutes.FINANCIALS) },
-                modifier = Modifier.weight(1f)
-            )
-            BottomNavItem(
-                label = if (isEn) "More" else "المزيد",
-                selected = currentRoute == NavRoutes.MORE,
-                selectedIcon = Icons.Rounded.GridView,
-                unselectedIcon = Icons.Outlined.GridView,
-                testTag = "nav_more",
-                onClick = { onNavigate(NavRoutes.MORE) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // Floating Circular Quick-Add Button nestled symmetrically in the curved cradle
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .size(fabDiameter)
-                .shadow(
-                    elevation = 10.dp,
-                    shape = CircleShape,
-                    ambientColor = colors.primary.copy(alpha = 0.32f),
-                    spotColor = colors.primary.copy(alpha = 0.36f)
+                BottomNavItem(
+                    label = if (isEn) "Properties" else "العقارات",
+                    selected = currentRoute == NavRoutes.PROPERTIES,
+                    selectedIcon = Icons.Rounded.Apartment,
+                    unselectedIcon = Icons.Outlined.Apartment,
+                    testTag = "nav_properties",
+                    onClick = { onNavigate(NavRoutes.PROPERTIES) },
+                    modifier = Modifier.weight(1f)
                 )
-                .clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            colors.primary,
-                            lerp(colors.primary, colors.primaryDeep, 0.28f)
+
+                Spacer(modifier = Modifier.width(78.dp))
+
+                BottomNavItem(
+                    label = if (isEn) "Financials" else "المالية",
+                    selected = currentRoute == NavRoutes.FINANCIALS,
+                    selectedIcon = Icons.Rounded.AccountBalanceWallet,
+                    unselectedIcon = Icons.Outlined.AccountBalanceWallet,
+                    testTag = "nav_financials",
+                    onClick = { onNavigate(NavRoutes.FINANCIALS) },
+                    modifier = Modifier.weight(1f)
+                )
+                BottomNavItem(
+                    label = if (isEn) "More" else "المزيد",
+                    selected = currentRoute == NavRoutes.MORE,
+                    selectedIcon = Icons.Rounded.GridView,
+                    unselectedIcon = Icons.Outlined.GridView,
+                    testTag = "nav_more",
+                    onClick = { onNavigate(NavRoutes.MORE) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Floating Circular Quick-Add Button nestled symmetrically in the curved cradle
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .size(fabDiameter)
+                    .shadow(
+                        elevation = 10.dp,
+                        shape = CircleShape,
+                        ambientColor = colors.primary.copy(alpha = 0.32f),
+                        spotColor = colors.primary.copy(alpha = 0.36f)
+                    )
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                colors.primary,
+                                lerp(colors.primary, colors.primaryDeep, 0.28f)
+                            )
                         )
                     )
+                    .clickable(onClick = onCenterFabClick)
+                    .testTag("center_quick_add_fab"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = if (isEn) "Quick add" else "إضافة سريعة",
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(28.dp)
                 )
-                .clickable(onClick = onCenterFabClick)
-                .testTag("center_quick_add_fab"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = if (isEn) "Quick add" else "إضافة سريعة",
-                tint = colors.onPrimary,
-                modifier = Modifier.size(28.dp)
-            )
+            }
         }
     }
 }
@@ -642,9 +885,11 @@ fun StatusPill(
     text: String,
     containerColor: Color,
     contentColor: Color,
-    borderColor: Color? = null
+    borderColor: Color? = null,
+    modifier: Modifier = Modifier
 ) {
     Surface(
+        modifier = modifier,
         shape = RoundedCornerShape(999.dp),
         color = containerColor,
         border = borderColor?.let { BorderStroke(1.dp, it) }
@@ -655,7 +900,8 @@ fun StatusPill(
             fontWeight = FontWeight.Bold,
             color = contentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -735,6 +981,7 @@ fun EmeraldTextField(
     nextFocusRequester: FocusRequester? = null,
     singleLine: Boolean = true,
     readOnly: Boolean = false,
+    trailingIcon: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     testTag: String = ""
 ) {
@@ -829,6 +1076,7 @@ fun EmeraldTextField(
                     )
                 }
             },
+            trailingIcon = trailingIcon,
             singleLine = singleLine,
             readOnly = readOnly,
             keyboardOptions = KeyboardOptions(
@@ -904,13 +1152,15 @@ fun <T> EmeraldDropdownSelector(
         }
 
         Box {
+            val selectedBodyStyle = MaterialTheme.typography.bodyLarge
+            val menuBodyStyle = MaterialTheme.typography.bodyMedium
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = colors.fieldContainer,
                 border = BorderStroke(if (expanded) 1.5.dp else 1.dp, if (expanded) colors.primaryAccent else colors.inputBorder),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .heightIn(min = 52.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable { expanded = true }
                     .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier)
@@ -918,7 +1168,7 @@ fun <T> EmeraldDropdownSelector(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -935,9 +1185,16 @@ fun <T> EmeraldDropdownSelector(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                         }
+                        val selectedAnnotated = remember(selectedText, selectedBodyStyle.fontSize) {
+                            CurrencyDisplayHelper.buildAnnotatedTextWithSaudiRiyal(
+                                text = selectedText,
+                                baseFontSize = selectedBodyStyle.fontSize,
+                                symbolScale = 1.22f
+                            )
+                        }
                         Text(
-                            text = selectedText,
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = selectedAnnotated,
+                            style = selectedBodyStyle,
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -957,11 +1214,19 @@ fun <T> EmeraldDropdownSelector(
                 modifier = Modifier.background(colors.surface)
             ) {
                 options.forEach { item ->
+                    val labelText = optionLabel(item)
+                    val annotatedLabel = remember(labelText, menuBodyStyle.fontSize) {
+                        CurrencyDisplayHelper.buildAnnotatedTextWithSaudiRiyal(
+                            text = labelText,
+                            baseFontSize = menuBodyStyle.fontSize,
+                            symbolScale = 1.22f
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = optionLabel(item),
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = annotatedLabel,
+                                style = menuBodyStyle,
                                 color = colors.textPrimary
                             )
                         },
@@ -1370,16 +1635,10 @@ fun DashboardAlertsDrawerSheet(
     val isEn = lang == "en"
     val colors = AppColors.current
     val currency = uiState.settings.currencySymbol
-    val overduePayments = uiState.payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
-    val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
+    val overduePayments = remember(uiState.payments) { uiState.payments.filter { it.statusEnum == PaymentStatus.OVERDUE } }
+    val vacantUnits = remember(uiState.units) { uiState.units.filter { it.statusEnum == UnitStatus.VACANT } }
     val propMap = remember(uiState.properties) { uiState.properties.associateBy { it.id } }
     val drawerScrollState = rememberScrollState()
-
-    LaunchedEffect(isOpen) {
-        if (!isOpen) {
-            drawerScrollState.scrollTo(0)
-        }
-    }
 
     ModalDrawerSheet(
         drawerContainerColor = colors.surface,
@@ -1588,7 +1847,13 @@ fun DashboardAlertsDrawerSheet(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.amberBackground,
                         border = BorderStroke(1.dp, colors.amberBorder),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onCloseDrawer()
+                                onAssignTenantToUnit(unit)
+                            }
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -2663,7 +2928,8 @@ fun EmeraldDatePickerDialog(
                             Button(
                                 onClick = { onConfirm(selectedCal.timeInMillis) },
                                 shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                modifier = Modifier.testTag("date_picker_confirm_button")
                             ) {
                                 Text(tr("تأكيد", "Confirm"), color = colors.onPrimary)
                             }
@@ -2770,15 +3036,17 @@ fun ExportedFileActionSheet(
                 onClick = onSaveToDownloads,
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, colors.primaryAccent),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("export_sheet_save_button")
             ) {
                 Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isEn) "Save" else "حفظ بالتنزيلات",
+                    style = MaterialTheme.typography.labelLarge,
                     color = colors.primaryAccent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2788,15 +3056,17 @@ fun ExportedFileActionSheet(
                 onClick = onShareFile,
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, colors.primaryAccent),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("export_sheet_share_button")
             ) {
                 Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isEn) "Share" else "مشاركة",
+                    style = MaterialTheme.typography.labelLarge,
                     color = colors.primaryAccent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2809,34 +3079,40 @@ fun ExportedFileActionSheet(
                 onClick = onShareWhatsApp,
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, colors.border),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("export_sheet_whatsapp_button")
             ) {
                 WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isEn) "WhatsApp" else "واتساب",
+                    style = MaterialTheme.typography.labelLarge,
                     color = colors.textPrimary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             OutlinedButton(
                 onClick = onShareEmail,
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, colors.border),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("export_sheet_email_button")
             ) {
                 Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isEn) "Email" else "بريد إلكتروني",
+                    style = MaterialTheme.typography.labelLarge,
                     color = colors.textPrimary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -2857,6 +3133,18 @@ fun ExportedFileActionSheet(
     }
 }
 
+fun PropertyType.icon(): ImageVector = when (this) {
+    PropertyType.APARTMENT_BUILDING -> Icons.Rounded.Apartment
+    PropertyType.RESIDENTIAL_COMPLEX -> Icons.Rounded.Domain
+    PropertyType.VILLA_COMPLEX -> Icons.Rounded.HolidayVillage
+    PropertyType.VILLA -> Icons.Rounded.Villa
+    PropertyType.DUPLEX -> Icons.Rounded.HomeWork
+    PropertyType.RESIDENTIAL_TOWER -> Icons.Rounded.LocationCity
+    PropertyType.COMMERCIAL -> Icons.Rounded.Business
+    PropertyType.MIXED -> Icons.Rounded.Storefront
+    PropertyType.WAREHOUSE -> Icons.Rounded.Warehouse
+}
+
 @Composable
 fun PropertyAvatar(
     imagePath: String,
@@ -2865,10 +3153,20 @@ fun PropertyAvatar(
     size: Dp = 46.dp,
     cornerRadius: Dp = 12.dp,
     testTagPrefix: String = "",
+    propertyType: PropertyType = PropertyType.APARTMENT_BUILDING,
     modifier: Modifier = Modifier
 ) {
-    val imageFile = remember(imagePath) {
-        imagePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val targetSizePx = with(density) { size.roundToPx().coerceAtLeast(1) }
+    val imageRequest = remember(imagePath, targetSizePx, context) {
+        imagePath.takeIf { it.isNotBlank() }?.let { path ->
+            ImageRequest.Builder(context)
+                .data(File(path))
+                .size(targetSizePx, targetSizePx)
+                .crossfade(false)
+                .build()
+        }
     }
     var showFallbackIcon by remember(imagePath) { mutableStateOf(true) }
 
@@ -2880,15 +3178,15 @@ fun PropertyAvatar(
             .border(1.dp, accentColor.copy(alpha = 0.25f), RoundedCornerShape(cornerRadius)),
         contentAlignment = Alignment.Center
     ) {
-        if (imageFile == null || showFallbackIcon) {
+        if (imageRequest == null || showFallbackIcon) {
             Icon(
-                imageVector = Icons.Rounded.Apartment,
-                contentDescription = if (imageFile == null) contentDescription else null,
+                imageVector = propertyType.icon(),
+                contentDescription = if (imageRequest == null) contentDescription else null,
                 tint = accentColor,
                 modifier = Modifier
                     .size(size * 0.52f)
                     .then(
-                        if (imageFile == null && testTagPrefix.isNotBlank()) {
+                        if (imageRequest == null && testTagPrefix.isNotBlank()) {
                             Modifier.testTag("${testTagPrefix}_icon")
                         } else {
                             Modifier
@@ -2896,14 +3194,14 @@ fun PropertyAvatar(
                     )
             )
         }
-        if (imageFile != null) {
+        if (imageRequest != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (testTagPrefix.isNotBlank()) Modifier.testTag("${testTagPrefix}_image") else Modifier)
             ) {
                 AsyncImage(
-                    model = imageFile,
+                    model = imageRequest,
                     contentDescription = contentDescription,
                     contentScale = ContentScale.Crop,
                     onSuccess = { showFallbackIcon = false },

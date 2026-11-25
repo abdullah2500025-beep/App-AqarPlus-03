@@ -69,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,13 +127,6 @@ fun UserAccountScreen(
     val currentUser = uiState.userAccounts.find { it.isCurrent } ?: uiState.userAccounts.firstOrNull()
 
     val listState = rememberLazyListState()
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    ) {
-        showFormSheet = false
-        editingUser = null
-    }
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -437,7 +431,7 @@ fun AboutSupportScreen(
 
     var showRatingDialog by remember { mutableStateOf(false) }
     var showSuggestionDialog by remember { mutableStateOf(false) }
-    var showSupportFaq by remember { mutableStateOf(false) }
+    var showSupportFaq by rememberSaveable { mutableStateOf(false) }
     var infoModalType by remember { mutableStateOf<String?>(null) } // "ABOUT", "PRIVACY", "POLICY", "TERMS"
 
     // Quick verification code state for Wipe All Data & Accounts
@@ -448,19 +442,6 @@ fun AboutSupportScreen(
     var wipeCodeError by remember { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    ) {
-        showRatingDialog = false
-        showSuggestionDialog = false
-        showSupportFaq = false
-        infoModalType = null
-        showWipeStep1 = false
-        showWipeCodeDialog = false
-        enteredVerifyCode = ""
-        wipeCodeError = null
-    }
     LazyColumn(
         state = listState,
         modifier = Modifier

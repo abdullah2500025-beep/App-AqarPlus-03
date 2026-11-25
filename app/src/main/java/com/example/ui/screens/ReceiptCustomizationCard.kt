@@ -75,18 +75,6 @@ fun ReceiptAndReportCustomizationCard(
     var showReportExpenses by remember(settings.reportShowExpensesSection) { mutableStateOf(settings.reportShowExpensesSection) }
     var showReportContracts by remember(settings.reportShowContractsSection) { mutableStateOf(settings.reportShowContractsSection) }
 
-    ResetOnRouteLeaveEffect(isRouteActive = LocalRouteActive.current) {
-        templateStyle = settings.receiptTemplateStyle
-        showLogo = settings.receiptShowLogo
-        showTaxInfo = settings.receiptShowTaxInfo
-        showTenantPhone = settings.receiptShowTenantPhone
-        showUnitDetails = settings.receiptShowUnitDetails
-        showNotes = settings.receiptShowNotes
-        showReportSummary = settings.reportShowSummaryCards
-        showReportExpenses = settings.reportShowExpensesSection
-        showReportContracts = settings.reportShowContractsSection
-    }
-
     val styleOptions = listOf(
         "CLASSIC_EMERALD" to localizeReceiptCategoryStyleLabel("CLASSIC_EMERALD", lang),
         "MODERN_MINIMAL" to localizeReceiptCategoryStyleLabel("MODERN_MINIMAL", lang),

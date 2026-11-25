@@ -5,6 +5,7 @@ import com.example.data.local.ImportItemLogEntity
 import com.example.data.local.LeadAndTenantDedupHelper
 import com.example.data.local.LeaseGroupEntity
 import com.example.data.local.PaymentCycle
+import com.example.data.local.PaymentEntity
 import com.example.data.local.PropertyEntity
 import com.example.data.local.PropertyType
 import com.example.data.local.TaskEventEntity
@@ -41,6 +42,10 @@ object MicrosoftToDoParser {
         RegexOption.IGNORE_CASE
     )
     private val phoneRegex = Regex("""(?:\+|00)?\d[\d\s\-().]{6,16}\d""")
+    private val nonPhoneLabelAndNumberRegex = Regex(
+        """(?:رقم\s*(?:الهوية|هوية|الإقامة|الاقامة|العداد|عداد|الحساب|حساب(?:\s*(?:ال)?(?:كهرباء|مياه|ماء))?|المشترك|مشترك|الاشتراك|اشتراك|العقد|عقد(?:\s*إيجار|\s*ايجار)?|الفاتورة|الوحدة)|حساب\s*(?:ال)?(?:كهرباء|مياه|ماء)|هوية|إقامة|اقامة|حفيظة|جواز|عداد|ايبان|آيبان|مشترك|شقة|وحدة|فيلا|محل|مكتب|national\s*id|id\s*(?:no\.?|number)?|iqama|meter(?:\s*(?:no\.?|number))?|iban|account(?:\s*(?:no\.?|number))?|electricity\s*account|water\s*account|subscriber(?:\s*(?:no\.?|number))?|contract(?:\s*(?:no\.?|number))?|ejar(?:\s*(?:contract|no\.?|number))?)\s*[:\-]?\s*[A-Za-z\-]*\d[\d\s\-]{3,20}""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val rentKeywordRegex = Regex(
         """(?:إيجار|ايجار|الايجار|الإيجار|اجار|مبلغ\s*الإيجار|قيمة\s*الإيجار|القسط\s*الشهري|rent|monthly\s*rent|annual\s*rent)\s*[:\-]?\s*(\d{2,7}(?:[.,]\d{1,2})?)""",
@@ -50,8 +55,12 @@ object MicrosoftToDoParser {
         """(\d{2,7}(?:[.,]\d{1,2})?)\s*(?:ريال|ر\.س|رس|sar|sr|درهم|aed|دينار|kwd|usd|دولار|\$|€|£)""",
         RegexOption.IGNORE_CASE
     )
-    private val maintenanceKeywordRegex = Regex(
-        """(?:صيانة|إصلاح|اصلاح|تصليح|سباكة|كهرباء|تكييف|مكيف|مضخة|خزان|مصعد|دهان|تنظيف|نظافة|حراسة|فاتورة|فواتير|مشتريات|مصروف|مصاريف|repair|maintenance|plumbing|electrical|hvac|invoice|expense|utility|cleaning)""",
+    private val strongMaintenanceRegex = Regex(
+        """(?:صيانة|إصلاح|اصلاح|تصليح|عطل|أعطال|سباكة|كهرباء|تكييف|مكيف|مضخة|خزان|مصعد|فاتورة|فواتير|مشتريات|مصروف|مصاريف|repair|repairs|maintenance|plumbing|electrical|hvac|invoice|invoices|expense|expenses|utility|utilities)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val minorUpkeepRegex = Regex(
+        """(?:دهان|تنظيف|نظافة|حراسة|paint|painting|cleaning|security)""",
         RegexOption.IGNORE_CASE
     )
     private val vagueNumberQualifiers = listOf(
@@ -59,8 +68,9 @@ object MicrosoftToDoParser {
         "تسعيرة", "تقدير", "تقديري", "غير مؤكد", "approx", "approximately", "around", "estimate", "maybe"
     )
     private val nonFinanceIdPrefixes = listOf(
-        "هوية", "اقامة", "إقامة", "عداد", "ايبان", "حساب", "جوال", "هاتف", "واتساب", "عقد رقم",
-        "id", "iqama", "meter", "iban", "account", "phone", "mobile"
+        "هوية", "اقامة", "إقامة", "عداد", "ايبان", "حساب", "رقم حساب", "حساب كهرباء", "حساب مياه",
+        "مشترك", "اشتراك", "جوال", "هاتف", "واتساب", "عقد رقم",
+        "id", "iqama", "meter", "iban", "account", "subscriber", "phone", "mobile"
     )
     private val multiUnitRegex = Regex(
         """(?:شقة|شقق|وحدة|وحدات|محل|محلات|فيلا|فلل|مكتب|مكاتب|غرفة|غرف|دور|apt|apartment|unit|units|shop|villa|office)\s*(?:رقم|no\.?|#)?\s*(\d+(?:\s*(?:و|&|,|،|/|\+)\s*\d+)*)""",
@@ -96,7 +106,8 @@ object MicrosoftToDoParser {
         existingExpenses: List<ExpenseEntity> = emptyList(),
         existingTasks: List<TaskEventEntity> = emptyList(),
         existingLeaseGroups: List<LeaseGroupEntity> = emptyList(),
-        existingImportLogs: List<ImportItemLogEntity> = emptyList()
+        existingImportLogs: List<ImportItemLogEntity> = emptyList(),
+        existingPayments: List<PaymentEntity> = emptyList()
     ): MsToDoPreviewState {
         val logByKey = existingImportLogs.associateBy { it.sourceKey }
         val nonEmptyBundles = snapshot.lists.filter { it.tasks.isNotEmpty() }
@@ -110,19 +121,26 @@ object MicrosoftToDoParser {
                 existingExpenses = existingExpenses,
                 existingTasks = existingTasks,
                 existingLeaseGroups = existingLeaseGroups,
-                existingLogByKey = logByKey
+                existingLogByKey = logByKey,
+                existingPayments = existingPayments
             )
         }
 
         // Detect similar list names among fetched groups or against existing properties
         val enrichedGroups = annotateSimilarListWarnings(groups, existingProperties)
+        val unitSummaries = enrichedGroups.flatMap { it.unitSummaries }
+        val tasksAudit = MsToDoContextualAggregator.buildActiveTasksCountAudit(enrichedGroups)
+        val reviewQueue = enrichedGroups.flatMap { it.reviewItems }.distinctBy { it.id }
 
         return MsToDoPreviewState(
             accountEmail = snapshot.user.email,
             accountName = snapshot.user.displayName,
             propertyGroups = enrichedGroups,
             totalRawLists = snapshot.lists.size,
-            totalRawTasks = snapshot.totalTasksCount
+            totalRawTasks = snapshot.totalTasksCount,
+            contextualUnitSummaries = unitSummaries,
+            tasksCountAudit = tasksAudit,
+            reviewQueue = reviewQueue
         )
     }
 
@@ -134,14 +152,30 @@ object MicrosoftToDoParser {
         existingExpenses: List<ExpenseEntity> = emptyList(),
         existingTasks: List<TaskEventEntity> = emptyList(),
         existingLeaseGroups: List<LeaseGroupEntity> = emptyList(),
-        existingLogByKey: Map<String, ImportItemLogEntity> = emptyMap()
+        existingLogByKey: Map<String, ImportItemLogEntity> = emptyMap(),
+        existingPayments: List<PaymentEntity> = emptyList()
     ): DraftPropertyGroup {
         val rawListName = bundle.list.displayName.trim().ifBlank { "قائمة بدون عنوان" }
-        val normPropName = LeadAndTenantDedupHelper.normalizeArabicComparable(rawListName)
+        val initialClassification = classifyList(bundle)
+
+        // الخطوة 1 و2: تحليل اسم القائمة لتحديد العقار والوحدة الموروثة (إن وُجدت)
+        val listContext = MsToDoContextualAggregator.analyzeListName(
+            rawListName = rawListName,
+            listClassification = initialClassification,
+            tasks = bundle.tasks
+        )
+        val resolvedPropertyTitle = if (listContext.isSingleUnitList && listContext.parsedPropertyName.isNotBlank()) {
+            listContext.parsedPropertyName
+        } else {
+            rawListName
+        }
+        val normPropName = LeadAndTenantDedupHelper.normalizeArabicComparable(resolvedPropertyTitle)
+        val normRawListName = LeadAndTenantDedupHelper.normalizeArabicComparable(rawListName)
         val matchedProperty = existingProperties.find { it.sourceListId == bundle.list.id }
             ?: existingProperties.find {
-                normPropName.isNotBlank() &&
-                    LeadAndTenantDedupHelper.normalizeArabicComparable(it.name) == normPropName
+                val n = LeadAndTenantDedupHelper.normalizeArabicComparable(it.name)
+                (normPropName.isNotBlank() && n == normPropName) ||
+                    (normRawListName.isNotBlank() && n == normRawListName)
             }
 
         val unitsForMatchedProp = if (matchedProperty != null) {
@@ -150,9 +184,12 @@ object MicrosoftToDoParser {
             emptyList()
         }
 
-        val initialClassification = classifyList(bundle)
-        val items = bundle.tasks.map { task ->
-            parseTask(
+        // الخطوة 3 و4 و5: تحليل كل مهمة وملاحظاتها ومرفقاتها ضمن سياق القائمة
+        val seenTaskSignatures = mutableSetOf<String>()
+        val seenReviewIds = mutableSetOf<String>()
+        val taskReviewItems = mutableListOf<ReviewDataItem>()
+        val enrichedItems = bundle.tasks.map { task ->
+            val baseItem = parseTask(
                 task = task,
                 listClassification = initialClassification,
                 existingUnitsInProperty = unitsForMatchedProp,
@@ -160,18 +197,39 @@ object MicrosoftToDoParser {
                 existingExpenses = existingExpenses,
                 existingTasks = existingTasks,
                 existingLeaseGroups = existingLeaseGroups,
-                existingLogByKey = existingLogByKey
+                existingLogByKey = existingLogByKey,
+                existingPayments = existingPayments,
+                listContext = listContext
             )
+            val lifecycle = MsToDoContextualAggregator.resolveTaskLifecycleState(task, seenTaskSignatures)
+            val (enriched, reviews) = MsToDoContextualAggregator.enrichTaskContextually(
+                rawTask = task,
+                draftItem = baseItem,
+                listContext = listContext,
+                lifecycleState = lifecycle,
+                seenGroupReviewIds = seenReviewIds
+            )
+            taskReviewItems.addAll(reviews)
+            enriched
         }
 
         // Refine NEEDS_REVIEW list classification if multiple items clearly describe units/rents
         val listClassification = if (initialClassification == MsListClassification.NEEDS_REVIEW &&
-            items.count { it.recordKind == MsTaskRecordKind.UNIT_RENT_RECORD } >= 1
+            enrichedItems.count { it.recordKind == MsTaskRecordKind.UNIT_RENT_RECORD } >= 1
         ) {
             MsListClassification.PROPERTY
         } else {
             initialClassification
         }
+
+        // الخطوة 6 و7 و8: تجميع ملخص السياق الموحد وعزل البيانات الغامضة/المتعارضة
+        val (unitSummaries, groupReviews, finalItems) = MsToDoContextualAggregator.buildGroupContextualSummary(
+            bundle = bundle,
+            propertyName = resolvedPropertyTitle,
+            listContext = listContext,
+            items = enrichedItems,
+            taskReviewItems = taskReviewItems
+        )
 
         val listHash = computeListContentHash(bundle.list, listClassification)
         val propKey = "list:${bundle.list.id}"
@@ -179,11 +237,7 @@ object MicrosoftToDoParser {
 
         val (propSyncAction, propManualConflict) = when {
             !listClassification.createsPropertyRecord -> {
-                val action = if (listClassification == MsListClassification.NEEDS_REVIEW) {
-                    SyncItemAction.CREATE_NEW
-                } else {
-                    SyncItemAction.CREATE_NEW
-                }
+                val action = SyncItemAction.CREATE_NEW
                 action to false
             }
             prevPropLog != null && prevPropLog.contentHash == listHash && matchedProperty != null -> {
@@ -208,8 +262,8 @@ object MicrosoftToDoParser {
 
         return DraftPropertyGroup(
             sourceListId = bundle.list.id,
-            propertyName = rawListName,
-            propertyType = inferPropertyType(rawListName),
+            propertyName = resolvedPropertyTitle,
+            propertyType = inferPropertyType(resolvedPropertyTitle),
             listClassification = listClassification,
             matchedExistingPropertyId = matchedProperty?.id,
             matchedExistingPropertyName = matchedProperty?.name,
@@ -218,7 +272,10 @@ object MicrosoftToDoParser {
             isLocalManuallyEditedConflict = propManualConflict,
             listContentHash = listHash,
             includeInImport = true,
-            items = items
+            items = finalItems,
+            listContext = listContext,
+            unitSummaries = unitSummaries,
+            reviewItems = groupReviews
         )
     }
 
@@ -293,14 +350,27 @@ object MicrosoftToDoParser {
         existingExpenses: List<ExpenseEntity> = emptyList(),
         existingTasks: List<TaskEventEntity> = emptyList(),
         existingLeaseGroups: List<LeaseGroupEntity> = emptyList(),
-        existingLogByKey: Map<String, ImportItemLogEntity> = emptyMap()
+        existingLogByKey: Map<String, ImportItemLogEntity> = emptyMap(),
+        existingPayments: List<PaymentEntity> = emptyList(),
+        listContext: ContextualInferenceMetadata? = null
     ): DraftTaskLeaseItem {
         val titleLatin = Formatters.toLatinDigits(task.title).trim()
         val bodyLatin = Formatters.toLatinDigits(task.bodyContent).trim()
         val combinedText = "$titleLatin\n$bodyLatin"
         val normCombined = LeadAndTenantDedupHelper.normalizeArabicComparable(combinedText)
 
-        val unitNumbers = extractUnitNumbers(titleLatin, bodyLatin)
+        val explicitUnitNumbers = extractUnitNumbers(titleLatin, bodyLatin)
+        val canInheritListUnit = explicitUnitNumbers.isEmpty() &&
+            listContext != null &&
+            listContext.isSingleUnitList &&
+            !listContext.isMultiUnitBuildingList &&
+            listContext.parsedUnitName.isNotBlank() &&
+            !looksLikePureNoteOrInfo(titleLatin, bodyLatin)
+        val unitNumbers = if (canInheritListUnit) {
+            listOf(listContext!!.parsedUnitName)
+        } else {
+            explicitUnitNumbers
+        }
         val (confirmedRent, currencyCode) = extractConfirmedRentAndCurrency(titleLatin, bodyLatin)
         val paymentCycle = extractPaymentCycle(combinedText, task)
         val (dueDay, dueMonth, explicitDateMillis) = extractDueSchedule(combinedText, task)
@@ -310,18 +380,43 @@ object MicrosoftToDoParser {
         val dueDateMillis = explicitDateMillis ?: parseIsoDateMillis(task.dueDateIso)
         val isOverdue = checkIsOverdue(combinedText, dueDateMillis, hasPaymentProof)
 
-        val isMaintText = looksLikeMaintenanceOrExpense(combinedText, listClassification)
-        val expenseAmount = if (isMaintText) extractConfirmedExpenseAmount(combinedText) else null
-        val isAttachmentOnlyText = looksLikeAttachmentOnly(titleLatin, bodyLatin, task.attachments.isNotEmpty())
         val isReminderActionText = looksLikeActionTaskOrReminder(titleLatin, bodyLatin, dueDateMillis != null || remHour != null)
-        val isVagueEstimate = hasVagueNumberQualifier(normCombined)
-
-        val people = extractPeople(
-            body = bodyLatin,
-            title = titleLatin,
-            allowTitleDashFallback = unitNumbers.isNotEmpty() || confirmedRent != null,
-            existingTenants = existingTenants
+        val hasExplicitExpenseKeyword = Regex(
+            """(?:فاتورة|فواتير|مصروف|مصاريف|مشتريات|تكلفة|سداد\s*صيانة|invoice|expense|cost|receipt)""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(combinedText)
+        val confirmedExpenseCandidate = if (
+            listClassification == MsListClassification.MAINTENANCE_AND_EXPENSES ||
+            strongMaintenanceRegex.containsMatchIn(combinedText) ||
+            hasExplicitExpenseKeyword
+        ) {
+            extractConfirmedExpenseAmount(combinedText)
+        } else null
+        val isMaintText = looksLikeMaintenanceOrExpense(
+            combinedText = combinedText,
+            listClassification = listClassification,
+            isReminderActionText = isReminderActionText,
+            confirmedExpenseAmount = confirmedExpenseCandidate
         )
+        val expenseAmount = if (isMaintText) confirmedExpenseCandidate else null
+        val isAttachmentOnlyText = looksLikeAttachmentOnly(titleLatin, bodyLatin, task.attachments.isNotEmpty())
+        val isVagueEstimate = hasVagueNumberQualifier(normCombined)
+        val isActionCallbackInGeneralList = listClassification == MsListClassification.GENERAL_TASKS &&
+            isReminderActionText &&
+            confirmedRent == null &&
+            unitNumbers.isEmpty() &&
+            !hasExplicitNamedRoleLine(bodyLatin)
+
+        val people = if (isActionCallbackInGeneralList) {
+            emptyList()
+        } else {
+            extractPeople(
+                body = bodyLatin,
+                title = titleLatin,
+                allowTitleDashFallback = unitNumbers.isNotEmpty() || confirmedRent != null,
+                existingTenants = existingTenants
+            )
+        }
         val attachments = extractAttachments(task)
         val extraLinks = extractNonWhatsappDocumentLinks(bodyLatin, task.linkedResources)
 
@@ -346,14 +441,23 @@ object MicrosoftToDoParser {
 
         // Determine MsTaskRecordKind accurately — never misclassify tasks, notes, contacts, or maintenance as leased units
         val recordKind: MsTaskRecordKind = when {
+            isVagueEstimate && !hasConfirmedLease -> MsTaskRecordKind.NEEDS_REVIEW
             isMaintText && !hasConfirmedLease -> MsTaskRecordKind.MAINTENANCE_EXPENSE
             isAttachmentOnlyText && unitNumbers.isEmpty() && confirmedRent == null -> MsTaskRecordKind.ATTACHMENT_ONLY
-            unitNumbers.isNotEmpty() && (confirmedRent != null || hasLeaseKeywordEvidence) && !isVagueEstimate ->
+            unitNumbers.isNotEmpty() && (confirmedRent != null || hasLeaseKeywordEvidence) ->
                 MsTaskRecordKind.UNIT_RENT_RECORD
-            listClassification.createsPropertyRecord && unitNumbers.isNotEmpty() && people.isNotEmpty() &&
-                people.none { it.role == UnitPersonRole.OWNER || it.role == UnitPersonRole.CONTACT_PERSON } &&
-                confirmedRent != null ->
-                MsTaskRecordKind.UNIT_RENT_RECORD
+            looksLikePureNoteOrInfo(titleLatin, bodyLatin) &&
+                unitNumbers.isEmpty() &&
+                confirmedRent == null &&
+                people.none { it.role != UnitPersonRole.CONTACT_PERSON || it.primaryPhone.isNotBlank() } ->
+                MsTaskRecordKind.NOTE_OR_INFO
+            isActionCallbackInGeneralList -> {
+                if (isTooAmbiguousToAutoClassify(titleLatin, bodyLatin, task)) {
+                    MsTaskRecordKind.NEEDS_REVIEW
+                } else {
+                    MsTaskRecordKind.TASK_REMINDER
+                }
+            }
             people.isNotEmpty() && confirmedRent == null && !isMaintText ->
                 MsTaskRecordKind.PERSON_CONTACT
             listClassification == MsListClassification.GENERAL_TASKS || isReminderActionText -> {
@@ -364,7 +468,7 @@ object MicrosoftToDoParser {
                 }
             }
             looksLikePureNoteOrInfo(titleLatin, bodyLatin) -> MsTaskRecordKind.NOTE_OR_INFO
-            isVagueEstimate || (unitNumbers.isEmpty() && confirmedRent == null && people.isEmpty() && attachments.isEmpty()) ->
+            unitNumbers.isEmpty() && confirmedRent == null && people.isEmpty() && attachments.isEmpty() ->
                 MsTaskRecordKind.NEEDS_REVIEW
             else -> MsTaskRecordKind.NEEDS_REVIEW
         }
@@ -413,7 +517,8 @@ object MicrosoftToDoParser {
         }
 
         val isNeedsReview = recordKind == MsTaskRecordKind.NEEDS_REVIEW ||
-            (recordKind == MsTaskRecordKind.UNIT_RENT_RECORD && reasonsAr.isNotEmpty())
+            (recordKind == MsTaskRecordKind.UNIT_RENT_RECORD &&
+                (unitNumbers.isEmpty() || confirmedRent == null || confirmedRent <= 0.0 || people.isEmpty()))
 
         val taskHash = computeTaskContentHash(task)
         val taskKey = "task:${task.listId}:${task.id}"
@@ -432,27 +537,36 @@ object MicrosoftToDoParser {
                 (expenseAmount != null && kotlin.math.abs(it.amount - expenseAmount) < 0.01 &&
                     LeadAndTenantDedupHelper.normalizeArabicComparable(it.title) == LeadAndTenantDedupHelper.normalizeArabicComparable(task.title))
         }
+        val matchedUnitByIdsList = matchedUnitIds.values.mapNotNull { id ->
+            existingUnitsInProperty.find { it.id == id }
+        }
+        val matchedPayment = existingPayments.find {
+            it.sourceTaskId == task.id && it.sourceListId == task.listId
+        }
         val matchedManualTenant = people.mapNotNull { p ->
             p.matchedExistingTenantId?.let { id -> existingTenants.find { it.id == id } }
         }.firstOrNull()
 
-        val anyManuallyEdited = listOfNotNull(
+        val anyManuallyEdited = (listOfNotNull(
             matchedLease?.isManuallyEdited,
             matchedUnitByTask?.isManuallyEdited,
             matchedTaskEvent?.isManuallyEdited,
             matchedExpense?.isManuallyEdited,
+            matchedPayment?.isManuallyEdited,
             matchedManualTenant?.isManuallyEdited
-        ).any { it }
+        ) + matchedUnitByIdsList.map { it.isManuallyEdited }).any { it }
 
         val anyMatchedExisting = matchedLease != null ||
             matchedUnitByTask != null ||
             matchedUnitIds.isNotEmpty() ||
             matchedTaskEvent != null ||
             matchedExpense != null ||
+            matchedPayment != null ||
             people.any { it.matchedExistingTenantId != null }
 
         val (syncAction, isManualConflict, isUnchanged) = when {
-            prevLog != null && prevLog.contentHash == taskHash && (prevLog.status == "IMPORTED" || prevLog.status == "UPDATED") ->
+            prevLog != null && prevLog.contentHash == taskHash &&
+                (prevLog.status == "IMPORTED" || prevLog.status == "UPDATED" || prevLog.status == "SKIPPED") ->
                 Triple(SyncItemAction.SKIP_UNCHANGED_DUPLICATE, false, true)
             prevLog != null && prevLog.contentHash.isNotBlank() && prevLog.contentHash != taskHash -> {
                 if (anyManuallyEdited) {
@@ -467,7 +581,7 @@ object MicrosoftToDoParser {
 
         val (conflictTargetId, conflictTargetLabel, conflictAr, conflictEn) = when {
             isManualConflict -> Quad(
-                matchedLease?.id ?: matchedUnitByTask?.id ?: matchedExpense?.id ?: matchedTaskEvent?.id ?: matchedManualTenant?.id,
+                matchedLease?.id ?: matchedUnitByTask?.id ?: matchedExpense?.id ?: matchedPayment?.id ?: matchedTaskEvent?.id ?: matchedManualTenant?.id,
                 task.title,
                 "تم تعديل هذا السجل محلياً في عقار بلس وتغيّر أيضاً في Microsoft To Do؛ لم يتم الكتابة فوق تعديلاتك تلقائياً.",
                 "Modified locally in Aqar Plus and also updated in Microsoft To Do; local edits are protected until you choose."
@@ -495,6 +609,7 @@ object MicrosoftToDoParser {
             recordKind = recordKind,
             // CRITICAL: NEVER invent a unit name from title.take(24) or "وحدة 1"
             unitNumbers = unitNumbers,
+            inheritedUnitFromList = canInheritListUnit,
             rentAmount = if (recordKind == MsTaskRecordKind.UNIT_RENT_RECORD && !isVagueEstimate) confirmedRent else null,
             currencyCode = currencyCode,
             paymentCycle = paymentCycle,
@@ -666,8 +781,15 @@ object MicrosoftToDoParser {
             }
         }
 
-        if (!looksLikeMaintenanceOrExpense(cleaned, MsListClassification.PROPERTY)) {
-            val currMatch = currencyNumberRegex.find(cleaned)
+        val nonRentFeeLineRegex = Regex(
+            """(?:تأمين|التأمين|تامين|سعي|وساطة|عمولة|إلغاء|الغاء|جزائي|مديونية|متأخرات|ذمة|deposit|brokerage|commission|cancellation|penalty|debt|arrears)""",
+            RegexOption.IGNORE_CASE
+        )
+        val rentSafeText = cleaned.lines()
+            .filterNot { nonRentFeeLineRegex.containsMatchIn(it) }
+            .joinToString("\n")
+        if (!looksLikeMaintenanceOrExpense(rentSafeText, MsListClassification.PROPERTY, isReminderActionText = false, confirmedExpenseAmount = null)) {
+            val currMatch = currencyNumberRegex.find(rentSafeText)
             if (currMatch != null) {
                 val parsed = currMatch.groupValues[1].replace(",", "").toDoubleOrNull()
                 if (parsed != null && parsed in 10.0..50_000_000.0 && !looksLikePhoneOrIdDigits(currMatch.groupValues[1])) {
@@ -703,10 +825,22 @@ object MicrosoftToDoParser {
 
     private fun looksLikeMaintenanceOrExpense(
         combinedText: String,
-        listClassification: MsListClassification
+        listClassification: MsListClassification,
+        isReminderActionText: Boolean,
+        confirmedExpenseAmount: Double?
     ): Boolean {
-        if (maintenanceKeywordRegex.containsMatchIn(combinedText)) return true
-        return listClassification == MsListClassification.MAINTENANCE_AND_EXPENSES
+        if (listClassification == MsListClassification.MAINTENANCE_AND_EXPENSES) return true
+        if (strongMaintenanceRegex.containsMatchIn(combinedText)) {
+            if (listClassification == MsListClassification.GENERAL_TASKS && isReminderActionText && confirmedExpenseAmount == null) {
+                val hasRepairOrBill = Regex("""(?:صيانة|تصليح|إصلاح|اصلاح|عطل|فاتورة|فواتير|مصروف|مصاريف|سباكة|repair|invoice|expense|maintenance)""", RegexOption.IGNORE_CASE).containsMatchIn(combinedText)
+                return hasRepairOrBill
+            }
+            return true
+        }
+        if (minorUpkeepRegex.containsMatchIn(combinedText)) {
+            return confirmedExpenseAmount != null && confirmedExpenseAmount > 0.0
+        }
+        return false
     }
 
     private fun looksLikeAttachmentOnly(title: String, body: String, hasAttachments: Boolean): Boolean {
@@ -881,12 +1015,7 @@ object MicrosoftToDoParser {
     }
 
     private fun hasExplicitPaymentProof(text: String): Boolean {
-        val lower = text.lowercase()
-        val proofKeywords = listOf(
-            "تم السداد", "تم الدفع", "مدفوع", "مسدد", "تم التحصيل",
-            "تم تحويل الإيجار", "تم تحويل الايجار", "paid in full", "payment received", "settled"
-        )
-        return proofKeywords.any { lower.contains(it) }
+        return MsToDoContextualAggregator.hasPositivePaymentProof(text)
     }
 
     private fun checkIsOverdue(text: String, dueDateMillis: Long?, hasPaymentProof: Boolean): Boolean {
@@ -912,8 +1041,16 @@ object MicrosoftToDoParser {
         existingTenants: List<TenantEntity> = emptyList()
     ): List<DraftPersonItem> {
         val results = mutableListOf<DraftPersonItem>()
+        val normTitle = LeadAndTenantDedupHelper.normalizeArabicComparable(title)
+        val titleHasColonRole = title.contains(":") &&
+            hasExplicitRoleKeyword(title.lowercase()) &&
+            listOf(
+                "ملاحظه", "عرض سعر", "اتصال", "تذكير", "متابعه",
+                "note", "estimate", "call", "remind", "follow up"
+            ).none { normTitle.startsWith(it) }
+
         val rawLines = buildList {
-            if (hasExplicitRoleKeyword(title.lowercase())) add(title)
+            if (titleHasColonRole) add(title)
             addAll(
                 body.lines()
                     .flatMap {
@@ -931,20 +1068,48 @@ object MicrosoftToDoParser {
 
         val nonPersonLinePrefixes = listOf(
             "تاريخ الاستحقاق", "الاستحقاق", "تذكير", "الإيجار", "الايجار", "إيجار",
-            "الدورة", "دورة الدفع", "ملاحظة", "ملاحظات", "عقد إيجار", "المرفق", "ملف",
-            "due date", "reminder", "rent", "cycle", "notes"
+            "الدورة", "دورة الدفع", "ملاحظة", "ملاحظات", "عقد إيجار", "رقم عقد", "رقم العقد", "المرفق", "ملف",
+            "رقم هوية", "رقم الهوية", "رقم العداد", "عداد", "رقم حساب", "حساب كهرباء", "حساب الكهرباء",
+            "حساب مياه", "حساب المياه", "رقم المشترك", "اشتراك رقم",
+            "due date", "reminder", "rent", "cycle", "notes", "meter", "id number", "ejar", "contract",
+            "electricity account", "water account", "subscriber"
         )
 
         var idx = 0
         for (line in rawLines) {
             val lower = line.lowercase()
             val waMatch = waLinkRegex.find(line)?.value.orEmpty()
-            val rawPhone = phoneRegex.find(urlRegex.replace(line, " "))?.value.orEmpty()
-                .ifBlank { extractPhoneFromWhatsappUrl(waMatch) }
+            val phoneSearchLine = ejarRegex.replace(
+                nonPhoneLabelAndNumberRegex.replace(urlRegex.replace(line, " "), " "),
+                " "
+            )
+            val candidatePhoneRaw = phoneRegex.find(phoneSearchLine)?.value.orEmpty()
+            val candidateDigits = candidatePhoneRaw.filter { it.isDigit() }
+            val hasExplicitPhoneKeyword = Regex(
+                """(?:جوال|هاتف|موبايل|تلفون|واتساب|اتصال|phone|mobile|tel|whatsapp)""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(lower)
+            val hasRoleMarker = hasExplicitRoleKeyword(lower)
+            val isLikelySaudiIdNotPhone = candidateDigits.length == 10 &&
+                (candidateDigits.startsWith("1") || candidateDigits.startsWith("2")) &&
+                !hasExplicitPhoneKeyword
+            val isBareNonPhoneNumber = candidatePhoneRaw.isNotBlank() &&
+                !hasExplicitPhoneKeyword &&
+                waMatch.isBlank() &&
+                (line.trim().all { it.isDigit() } ||
+                    (!hasRoleMarker && !(candidatePhoneRaw.trim().startsWith("+") ||
+                        candidatePhoneRaw.trim().startsWith("00") ||
+                        candidateDigits.startsWith("05") ||
+                        candidateDigits.startsWith("966"))))
+            val rawPhone = if (isLikelySaudiIdNotPhone || isBareNonPhoneNumber) {
+                ""
+            } else {
+                candidatePhoneRaw
+            }.ifBlank { extractPhoneFromWhatsappUrl(waMatch) }
+
             val normalizedPhone = LeadAndTenantDedupHelper.normalizePhoneKey(rawPhone)
             val inferredRole = inferPersonRole(lower, results.isEmpty())
 
-            val hasRoleMarker = hasExplicitRoleKeyword(lower)
             val isMetadataLine = nonPersonLinePrefixes.any { lower.startsWith(it) || lower.startsWith("- $it") }
             if (isMetadataLine && !hasRoleMarker && normalizedPhone.isBlank() && waMatch.isBlank()) {
                 continue
@@ -953,27 +1118,55 @@ object MicrosoftToDoParser {
                 continue
             }
 
-            val cleanName = cleanPersonName(line, rawPhone, waMatch)
-            if (cleanName.isBlank() && normalizedPhone.isBlank() && waMatch.isBlank()) continue
+            val cleanName = cleanPersonName(nonPhoneLabelAndNumberRegex.replace(line, " "), rawPhone, waMatch)
+            val usableCleanName = if (isNonPersonFragment(cleanName)) "" else cleanName
+            if (usableCleanName.isBlank() && normalizedPhone.isBlank() && waMatch.isBlank()) continue
 
-            val displayName = cleanName.ifBlank {
+            val displayName = usableCleanName.ifBlank {
                 if (normalizedPhone.isNotBlank()) normalizedPhone else "جهة تواصل ${idx + 1}"
             }
 
             val matchedTenant = findMatchingTenant(displayName, normalizedPhone, existingTenants)
             val finalRole = inferredRole ?: if (results.isEmpty()) UnitPersonRole.CONTACT_PERSON else UnitPersonRole.ADDITIONAL_PERSON
 
+            val normDisplayPersonKey = normalizePersonMatchKey(displayName)
             val existingIdx = results.indexOfFirst { existing ->
-                (normalizedPhone.isNotBlank() && existing.primaryPhone == normalizedPhone) ||
-                    LeadAndTenantDedupHelper.normalizeNameKey(existing.fullName) ==
-                    LeadAndTenantDedupHelper.normalizeNameKey(displayName)
+                val samePhone = normalizedPhone.isNotBlank() && existing.primaryPhone == normalizedPhone
+                val phonesCompatible = existing.primaryPhone.isBlank() ||
+                    normalizedPhone.isBlank() ||
+                    existing.primaryPhone == normalizedPhone
+                val sameName = phonesCompatible &&
+                    normDisplayPersonKey.isNotBlank() &&
+                    normalizePersonMatchKey(existing.fullName) == normDisplayPersonKey
+                samePhone || sameName
             }
             if (existingIdx >= 0) {
                 val prev = results[existingIdx]
+                val mergedNotes = listOf(prev.notes, line)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("\n")
+                val upgradedFullName = if (
+                    usableCleanName.isNotBlank() &&
+                    (prev.fullName == prev.primaryPhone || prev.fullName.startsWith("جهة تواصل"))
+                ) {
+                    displayName
+                } else {
+                    prev.fullName
+                }
+                val upgradedRole = when {
+                    !hasRoleMarker -> prev.role
+                    prev.role == UnitPersonRole.CONTRACT_HOLDER -> prev.role
+                    finalRole == UnitPersonRole.CONTRACT_HOLDER -> finalRole
+                    prev.role == UnitPersonRole.TENANT && finalRole == UnitPersonRole.CONTACT_PERSON -> prev.role
+                    else -> finalRole
+                }
                 results[existingIdx] = prev.copy(
+                    fullName = upgradedFullName,
                     primaryPhone = prev.primaryPhone.ifBlank { normalizedPhone },
                     whatsappLink = prev.whatsappLink.ifBlank { waMatch },
-                    role = if (hasRoleMarker) finalRole else prev.role,
+                    role = upgradedRole,
+                    notes = mergedNotes,
                     isPrimaryContact = prev.isPrimaryContact || finalRole == UnitPersonRole.CONTRACT_HOLDER
                 )
             } else {
@@ -1005,6 +1198,9 @@ object MicrosoftToDoParser {
             val cleanedTail = cleanPersonName(tail, "", "")
             val normTail = LeadAndTenantDedupHelper.normalizeArabicComparable(cleanedTail)
             if (cleanedTail.length >= 2 &&
+                !isNonPersonFragment(cleanedTail) &&
+                !looksLikeActionTaskOrReminder(cleanedTail, "", false) &&
+                !looksLikeMaintenanceOrExpense(cleanedTail, MsListClassification.GENERAL_TASKS, false, null) &&
                 !normTail.contains("ايجار") &&
                 !normTail.contains("ريال") &&
                 !normTail.contains("صيانه") &&
@@ -1038,6 +1234,12 @@ object MicrosoftToDoParser {
         return results
     }
 
+    private fun hasExplicitNamedRoleLine(body: String): Boolean =
+        body.lines().any { line ->
+            val trimmed = line.trim()
+            trimmed.contains(":") && hasExplicitRoleKeyword(trimmed.lowercase())
+        }
+
     private fun hasExplicitRoleKeyword(lower: String): Boolean {
         val keywords = listOf(
             "حامل العقد", "صاحب العقد", "العقد باسم", "المستأجر", "مستأجر",
@@ -1066,26 +1268,53 @@ object MicrosoftToDoParser {
         else -> null
     }
 
+    private fun normalizePersonMatchKey(name: String): String =
+        LeadAndTenantDedupHelper.normalizeNameKey(name)
+            .replace(Regex("""(?<=^|\s)عبد\s+"""), "عبد")
+
     private fun cleanPersonName(line: String, rawPhone: String, waLink: String): String {
         var text = line
         if (waLink.isNotBlank()) text = text.replace(waLink, " ")
         text = urlRegex.replace(text, " ")
         if (rawPhone.isNotBlank()) text = text.replace(rawPhone, " ")
 
+        // إزالة المقاطع المالية أو التعاقدية الملحقة بالاسم بعد الفواصل (- أو |) دون التأثير على الأسماء المركبة
+        val trailingMetadataAfterDashRegex = Regex(
+            """\s*[-–—|]\s*(?:إيجار|ايجار|الإيجار|الايجار|دفع(?:ة|ه)?|تأمين|التأمين|تامين|سعي|وساطة|عمولة|مديونية|متأخرات|ذمة|رسوم|غرامة|عقد|إخلاء|اخلاء|مغادر|غادر|ربع\s*سنوي|نصف\s*سنوي|شهري|سنوي|يومي|ريال|ر\.س|درهم|دولار|شقة|وحدة|فيلا|محل|مكتب|غرفة|غير\s*مسدد|مسدد|متأخر|rent|lease|ejar|deposit|brokerage|commission|fee|arrears|debt|sar|aed|usd|monthly|quarterly|yearly|unit|apt|suite|paid|unpaid|overdue|\d+(?:[.,]\d+)?\s*(?:ريال|ر\.س|درهم|دولار|sar|aed|usd|%)?\s*$).*$""",
+            RegexOption.IGNORE_CASE
+        )
+        text = trailingMetadataAfterDashRegex.replace(text, " ")
+
         val labelsToStrip = listOf(
+            "المستأجر السابق", "مستأجر سابق", "المستأجر الحالي", "مستأجر حالي",
             "حامل العقد", "صاحب العقد", "العقد باسم", "المستأجر", "مستأجر",
             "المالك", "مالك", "مدير السكن", "مشرف السكن", "مسؤول الدفع", "الدافع", "ساكن", "مقيم",
             "جهة تواصل", "للتواصل", "تواصل", "واتساب", "جوال", "هاتف", "رقم",
-            "شخص إضافي", "باسم", "contract holder", "tenant", "owner", "landlord", "residence manager",
+            "شخص إضافي", "باسم", "السابق", "الحالي", "سابقاً", "سابقا",
+            "former tenant", "previous tenant", "current tenant", "active tenant",
+            "contract holder", "tenant", "owner", "landlord", "residence manager",
             "payment manager", "resident", "contact person", "contact", "whatsapp", "phone"
         )
         for (lbl in labelsToStrip.sortedByDescending { it.length }) {
             text = text.replace(Regex("""(?i)\b${Regex.escape(lbl)}\b|${Regex.escape(lbl)}"""), " ")
         }
         return text
+            .replace(Regex("""\(\s*\)|\[\s*]"""), " ")
             .replace(Regex("""^[\s\-•*:()\[\]،,]+|[\s\-•*:()\[\]،,]+$"""), "")
             .replace(Regex("""\s{2,}"""), " ")
             .trim()
+    }
+
+    private fun isNonPersonFragment(candidate: String): Boolean {
+        val norm = LeadAndTenantDedupHelper.normalizeArabicComparable(candidate)
+        if (norm.isBlank()) return true
+        val junkTokens = listOf(
+            "ملاحظه", "رقم هويه", "عداد", "عرض سعر", "اتصال ب", "تواصل مع",
+            "حول الموعد", "للموقع", "للاحتفاظ", "الاستحقاق", "تاريخ الاستحقاق",
+            "مراجعه", "مراجعه السعر", "بدون مبلغ", "السعر", "لاحقا",
+            "note", "call", "follow up", "meter", "estimate", "review", "price", "pending"
+        )
+        return junkTokens.any { norm == it || norm.startsWith("$it ") }
     }
 
     private fun extractPhoneFromWhatsappUrl(url: String): String {
@@ -1109,6 +1338,7 @@ object MicrosoftToDoParser {
                     DraftAttachmentCategory.CONTRACT
                 else -> DraftAttachmentCategory.GENERAL
             }
+            val inspection = AttachmentTextExtractor.inspectInlineBase64Attachment(att, task.listId, task.id)
             DraftAttachmentItem(
                 sourceListId = task.listId,
                 sourceTaskId = task.id,
@@ -1119,7 +1349,15 @@ object MicrosoftToDoParser {
                 category = cat,
                 isReferenceAttachment = att.isReferenceAttachment,
                 externalUrl = att.sourceUrl,
-                contentBytesBase64 = att.contentBytesBase64
+                contentBytesBase64 = att.contentBytesBase64,
+                actualMimeType = inspection?.actualMimeType.orEmpty(),
+                detectedFormat = inspection?.actualFormat,
+                extensionMismatch = inspection?.extensionMismatch ?: false,
+                extractionStatus = inspection?.status ?: AttachmentExtractionStatus.NOT_RUN,
+                extractedText = inspection?.extractedText.orEmpty(),
+                extractionFailureReason = inspection?.failureReasonAr.orEmpty(),
+                needsOcr = inspection?.needsOcr ?: false,
+                sha256 = inspection?.sha256.orEmpty()
             )
         }
     }
@@ -1187,11 +1425,17 @@ object MicrosoftToDoParser {
             append(task.status).append('|')
             append(task.importance).append('|')
             append(task.dueDateIso).append('|')
+            append(task.completedDateTimeIso).append('|')
             append(task.reminderDateTimeIso).append('|')
             append(task.recurrencePatternType).append('|')
             append(task.recurrenceInterval).append('|')
             append(task.recurrenceDayOfMonth ?: "").append('|')
             append(task.recurrenceMonth ?: "").append('|')
+            append(task.recurrenceRangeType).append('|')
+            append(task.recurrenceStartDate).append('|')
+            append(task.recurrenceEndDate).append('|')
+            append(task.recurrenceNumberOfOccurrences ?: "").append('|')
+            append(task.categories.sorted().joinToString(",")).append('|')
             task.attachments.sortedBy { it.id }.forEach { a ->
                 append(a.id).append(':').append(a.name).append(':').append(a.size).append(';')
             }

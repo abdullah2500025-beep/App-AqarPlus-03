@@ -9,26 +9,32 @@ fun tr(ar: String, en: String): String = if (LocalAppLanguage.current == "en") e
 fun formatFloorDisplay(rawFloor: String, languageCode: String): String {
     if (languageCode != "en") return rawFloor
     val trimmed = rawFloor.trim()
-    return when (trimmed) {
-        "الأرضي", "أرضي" -> "Ground"
-        "أرضي + أول" -> "Ground + 1st"
-        "الأول" -> "1st"
-        "الثاني" -> "2nd"
-        "الثالث" -> "3rd"
-        "الرابع" -> "4th"
-        "الخامس" -> "5th"
-        "السادس" -> "6th"
-        "السابع" -> "7th"
-        "الثامن" -> "8th"
-        "التاسع" -> "9th"
-        "العاشر" -> "10th"
-        else -> {
-            if (trimmed.startsWith("الدور ")) {
-                "Floor ${trimmed.removePrefix("الدور ").trim()}"
-            } else {
-                trimmed
-            }
+    val lower = trimmed.lowercase()
+    return when {
+        trimmed in setOf("الأرضي", "أرضي") || lower == "ground" || lower == "g" -> "Ground"
+        trimmed == "أرضي + أول" -> "Ground + 1st"
+        trimmed == "الأول" -> "1st"
+        trimmed == "الثاني" -> "2nd"
+        trimmed == "الثالث" -> "3rd"
+        trimmed == "الرابع" -> "4th"
+        trimmed == "الخامس" -> "5th"
+        trimmed == "السادس" -> "6th"
+        trimmed == "السابع" -> "7th"
+        trimmed == "الثامن" -> "8th"
+        trimmed == "التاسع" -> "9th"
+        trimmed == "العاشر" -> "10th"
+        lower.contains("قبو") || lower.contains("بدروم") || lower.contains("سرداب") || lower.contains("basement") -> {
+            val digits = trimmed.filter { it.isDigit() }
+            if (digits.isNotEmpty()) "Basement $digits" else "Basement"
         }
+        lower.contains("ميزانين") || lower.contains("mezzanine") -> {
+            val digits = trimmed.filter { it.isDigit() }
+            if (digits.isNotEmpty()) "Mezzanine $digits" else "Mezzanine"
+        }
+        lower.contains("ملحق") || lower.contains("annex") -> "Annex"
+        lower.contains("سطح") || lower.contains("روف") || lower.contains("roof") -> "Roof"
+        trimmed.startsWith("الدور ") -> "Floor ${trimmed.removePrefix("الدور ").trim()}"
+        else -> trimmed
     }
 }
 

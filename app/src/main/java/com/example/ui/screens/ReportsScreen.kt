@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.TableChart
@@ -53,6 +55,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ExpenseCategory
+import com.example.data.local.LegalActionStatus
+import com.example.data.local.LegalActionType
 import com.example.data.local.PaymentStatus
 import com.example.data.local.UnitStatus
 import com.example.ui.MainUiState
@@ -71,18 +75,14 @@ fun ReportsScreen(
     onExportPdf: (viaWhatsApp: Boolean, viaEmail: Boolean) -> Unit,
     onExportContractsPdf: (viaWhatsApp: Boolean, viaEmail: Boolean) -> Unit,
     onExportExcel: (viaWhatsApp: Boolean) -> Unit,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onExportLegalPdf: (viaWhatsApp: Boolean, viaEmail: Boolean) -> Unit = { _, _ -> }
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
     val metrics = uiState.metrics
     val currency = uiState.settings.currencySymbol
     val listState = rememberLazyListState()
-
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    )
 
     val totalBilled = metrics.totalCollected + metrics.totalPending + metrics.totalOverdue
     val collectionRatio = if (totalBilled > 0) (metrics.totalCollected / totalBilled).toFloat().coerceIn(0f, 1f) else 0f
@@ -386,6 +386,53 @@ fun ReportsScreen(
             }
         }
 
+        // 5B. Legal Procedures Summary (Reference Only - No Double Debt)
+        item {
+            val activeLegal = uiState.legalActions.filter { !it.isClosed }
+            val closedLegal = uiState.legalActions.filter { it.isClosed }
+            val enforcementOrEviction = activeLegal.count {
+                it.actionTypeEnum == LegalActionType.ENFORCEMENT_REQUEST ||
+                    it.actionTypeEnum == LegalActionType.EVICTION_PROCEDURE ||
+                    it.statusEnum == LegalActionStatus.ENFORCEMENT_ACTIVE
+            }
+            val activeClaimedTotal = activeLegal.sumOf { it.claimedAmount }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reports_legal_summary_card")
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Gavel, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(tr("الإجراءات القانونية والمطالبات", "Legal Procedures & Claims"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    }
+                    ReportRow(tr("إجمالي الإجراءات المسجلة", "Total Recorded Procedures"), Formatters.formatCount(uiState.legalActions.size), colors.textPrimary)
+                    ReportRow(tr("الإجراءات السارية", "Active Procedures"), Formatters.formatCount(activeLegal.size), if (activeLegal.isNotEmpty()) colors.amberText else colors.textMuted)
+                    ReportRow(tr("طلبات التنفيذ والإخلاء النشطة", "Active Enforcement / Eviction"), Formatters.formatCount(enforcementOrEviction), if (enforcementOrEviction > 0) colors.error else colors.textMuted)
+                    ReportRow(tr("الإجراءات المغلقة / المنتهية", "Closed / Resolved Procedures"), Formatters.formatCount(closedLegal.size), colors.successText)
+                    HorizontalDivider(color = colors.border)
+                    ReportRow(
+                        tr("إجمالي المطالبات المرتبطة (مرجعي)", "Total Linked Claims (Ref)"),
+                        Formatters.formatAmount(activeClaimedTotal, currency),
+                        colors.primaryAccent,
+                        bold = true
+                    )
+                    Text(
+                        text = tr(
+                            "تنويه: المطالبات القانونية بيانات مرجعية مرتبطة بالمستحقات ولا تُجمع مجدداً ضمن صافي الدخل أو المديونيات.",
+                            "Note: Legal claim amounts are reference-linked to existing dues and are never double-counted in financial totals."
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted
+                    )
+                }
+            }
+        }
+
         // 6. Export Actions (Financial PDF, Contracts Summary PDF, Excel, WhatsApp, Email)
         item {
             Surface(
@@ -406,27 +453,31 @@ fun ReportsScreen(
                         }
                     }
 
+                    val twoColPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+
                     // Financial Statement PDF
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { onExportPdf(false, false) },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                            modifier = Modifier.weight(1f).testTag("reports_export_pdf")
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_export_pdf")
                         ) {
                             Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(tr("تقرير مالي PDF", "Financial PDF"), color = colors.onPrimary, maxLines = 1)
+                            Text(tr("تقرير مالي PDF", "Financial PDF"), style = MaterialTheme.typography.labelLarge, color = colors.onPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = { onExportContractsPdf(false, false) },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.primaryAccent),
-                            modifier = Modifier.weight(1f).testTag("reports_export_contracts_pdf")
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_export_contracts_pdf")
                         ) {
                             Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(tr("ملخص العقود PDF", "Contracts PDF"), color = colors.primaryAccent, maxLines = 1)
+                            Text(tr("ملخص العقود PDF", "Contracts PDF"), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -436,21 +487,23 @@ fun ReportsScreen(
                             onClick = { onExportPdf(true, false) },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f)
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("واتساب المالي", "WhatsApp Financial"), color = colors.textPrimary, maxLines = 1)
+                            Text(tr("واتساب المالي", "WhatsApp Financial"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = { onExportPdf(false, true) },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f).testTag("reports_email_pdf")
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_email_pdf")
                         ) {
                             Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("إيميل المالي", "Email Financial"), color = colors.textPrimary, maxLines = 1)
+                            Text(tr("إيميل المالي", "Email Financial"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -459,21 +512,23 @@ fun ReportsScreen(
                             onClick = { onExportContractsPdf(true, false) },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f)
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             WhatsAppIcon(contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("واتساب العقود", "WhatsApp Contracts"), color = colors.textPrimary, maxLines = 1)
+                            Text(tr("واتساب العقود", "WhatsApp Contracts"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = { onExportContractsPdf(false, true) },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f).testTag("reports_email_contracts_pdf")
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_email_contracts_pdf")
                         ) {
                             Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("إيميل العقود", "Email Contracts"), color = colors.textPrimary, maxLines = 1)
+                            Text(tr("إيميل العقود", "Email Contracts"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -482,21 +537,48 @@ fun ReportsScreen(
                             onClick = { onExportExcel(false) },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f).testTag("reports_export_excel")
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_export_excel")
                         ) {
                             Icon(Icons.Rounded.TableChart, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(tr("ملف Excel", "Excel File"), color = colors.textPrimary)
+                            Text(tr("ملف Excel", "Excel File"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = { onExportExcel(true) },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f)
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("واتساب Excel", "WhatsApp Excel"), color = colors.textPrimary)
+                            Text(tr("واتساب Excel", "WhatsApp Excel"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onExportLegalPdf(false, false) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_export_legal_pdf")
+                        ) {
+                            Icon(Icons.Rounded.Gavel, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(tr("ملف الإجراءات PDF", "Legal Dossier PDF"), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { onExportLegalPdf(true, false) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.border),
+                            contentPadding = twoColPadding,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(tr("واتساب القانوني", "WhatsApp Legal"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

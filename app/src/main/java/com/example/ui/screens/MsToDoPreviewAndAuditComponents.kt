@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -66,6 +66,7 @@ import com.example.data.local.PaymentCycle
 import com.example.data.local.UnitPersonRole
 import com.example.localization.localizedLabel
 import com.example.localization.tr
+import com.example.migration.mstodo.ActiveTasksCountAudit
 import com.example.migration.mstodo.ConflictResolutionChoice
 import com.example.migration.mstodo.DraftPropertyGroup
 import com.example.migration.mstodo.DraftTaskLeaseItem
@@ -75,7 +76,9 @@ import com.example.migration.mstodo.MsListClassification
 import com.example.migration.mstodo.MsTaskRecordKind
 import com.example.migration.mstodo.MsToDoDiagnosticEntry
 import com.example.migration.mstodo.MsToDoUiState
+import com.example.migration.mstodo.ReviewDataItem
 import com.example.migration.mstodo.SyncItemAction
+import com.example.migration.mstodo.UnitContextualSummary
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.StatusPill
 import com.example.ui.components.emeraldFilterChipBorder
@@ -85,6 +88,13 @@ import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 
 internal fun ltr(text: String): String = "\u2066$text\u2069"
+
+internal fun arCount(count: Int, singular: String, dual: String, plural: String): String = when {
+    count == 1 -> "${ltr("1")} $singular"
+    count == 2 -> "${ltr("2")} $dual"
+    count in 3..10 -> "${ltr(count.toString())} $plural"
+    else -> "${ltr(count.toString())} $singular"
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -151,9 +161,9 @@ internal fun PreviewStageContent(
                             )
                             StatusPill(
                                 text = if (isEn) {
-                                    "${preview.suggestedPropertiesAndUnitsCount} Suggested (${preview.suggestedPropertiesCount}P/${preview.totalUnitsCount}U)"
+                                    "${preview.suggestedPropertiesAndUnitsCount} Suggested (${preview.suggestedPropertiesCount} Properties / ${preview.totalUnitsCount} Units)"
                                 } else {
-                                    "العقارات والوحدات المقترحة: ${ltr("${preview.suggestedPropertiesCount} عقار / ${preview.totalUnitsCount} وحدة")}"
+                                    "المقترح: ${arCount(preview.suggestedPropertiesCount, "عقار", "عقاران", "عقارات")} / ${arCount(preview.totalUnitsCount, "وحدة", "وحدتان", "وحدات")}"
                                 },
                                 containerColor = colors.surfaceSubtle,
                                 contentColor = colors.textPrimary
@@ -281,13 +291,13 @@ internal fun PreviewStageContent(
                                     )
                                     IconButton(
                                         onClick = { editingPropName = group },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             Icons.Rounded.Edit,
                                             contentDescription = tr("تعديل اسم القائمة", "Edit list name"),
                                             tint = colors.primaryAccent,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -328,7 +338,11 @@ internal fun PreviewStageContent(
                                         }
                                     }
                                     Text(
-                                        text = if (isEn) "${group.items.size} items" else "${ltr(group.items.size.toString())} عناصر",
+                                        text = if (isEn) {
+                                            if (group.items.size == 1) "1 item" else "${group.items.size} items"
+                                        } else {
+                                            arCount(group.items.size, "عنصر", "عنصران", "عناصر")
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = colors.textMuted
                                     )
@@ -412,6 +426,30 @@ internal fun PreviewStageContent(
                             }
                         }
                     }
+                }
+            }
+
+            if (preview.tasksCountAudit.totalTasks > 0) {
+                item(key = "phase3_tasks_audit") {
+                    ActiveTasksAuditPreviewCard(audit = preview.tasksCountAudit, isEn = isEn)
+                }
+            }
+
+            if (preview.contextualUnitSummaries.isNotEmpty()) {
+                item(key = "phase3_unit_contextual_summaries") {
+                    ContextualUnitSummariesCard(
+                        summaries = preview.contextualUnitSummaries,
+                        lang = lang
+                    )
+                }
+            }
+
+            if (preview.reviewQueue.isNotEmpty()) {
+                item(key = "phase3_review_queue") {
+                    ReviewQueuePreviewCard(
+                        items = preview.reviewQueue,
+                        isEn = isEn
+                    )
                 }
             }
         }
@@ -525,6 +563,291 @@ internal fun PreviewStageContent(
                 TextButton(onClick = { editingTask = null }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveTasksAuditPreviewCard(
+    audit: ActiveTasksCountAudit,
+    isEn: Boolean
+) {
+    val colors = AppColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ms_todo_tasks_audit_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Shield, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                Text(
+                    text = tr("تدقيق عدد وحالة المهام قبل الحفظ", "Tasks Count & Temporal State Audit"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusPill(
+                    text = if (isEn) "Total: ${audit.totalTasks}" else "الإجمالي: ${ltr(audit.totalTasks.toString())}",
+                    containerColor = colors.surfaceSubtle,
+                    contentColor = colors.textPrimary
+                )
+                StatusPill(
+                    text = if (isEn) "Completed: ${audit.completedTasks}" else "مكتملة: ${ltr(audit.completedTasks.toString())}",
+                    containerColor = colors.surfaceSubtle,
+                    contentColor = colors.textPrimary
+                )
+                StatusPill(
+                    text = if (isEn) "Open/Incomplete: ${audit.incompleteTasks}" else "غير مكتملة: ${ltr(audit.incompleteTasks.toString())}",
+                    containerColor = colors.surfaceSubtle,
+                    contentColor = colors.textPrimary
+                )
+                StatusPill(
+                    text = if (isEn) "Completed Scheduled: ${audit.completedWithDueDateCount}" else "مهمة مكتملة بموعد: ${ltr(audit.completedWithDueDateCount.toString())}",
+                    containerColor = colors.surfaceSubtle,
+                    contentColor = colors.primaryAccent
+                )
+                if (audit.overdueUnpaidCount > 0) {
+                    StatusPill(
+                        text = if (isEn) "Overdue / Unpaid: ${audit.overdueUnpaidCount}" else "متأخرة / غير مسددة: ${ltr(audit.overdueUnpaidCount.toString())}",
+                        containerColor = colors.amberBackground,
+                        contentColor = colors.amberText,
+                        borderColor = colors.amberBorder
+                    )
+                }
+                if (audit.upcomingCount > 0) {
+                    StatusPill(
+                        text = if (isEn) "Upcoming: ${audit.upcomingCount}" else "قادمة: ${ltr(audit.upcomingCount.toString())}",
+                        containerColor = colors.successBg,
+                        contentColor = colors.successText,
+                        borderColor = colors.successBorder
+                    )
+                }
+                if (audit.completedGeneralCount > 0) {
+                    StatusPill(
+                        text = if (isEn) "Completed General: ${audit.completedGeneralCount}" else "مكتملة عامة: ${ltr(audit.completedGeneralCount.toString())}",
+                        containerColor = colors.surfaceSubtle,
+                        contentColor = colors.textMuted
+                    )
+                }
+                if (audit.openNotesOrFollowUpsCount > 0) {
+                    StatusPill(
+                        text = if (isEn) "Open Notes: ${audit.openNotesOrFollowUpsCount}" else "ملاحظات مفتوحة: ${ltr(audit.openNotesOrFollowUpsCount.toString())}",
+                        containerColor = colors.surfaceSubtle,
+                        contentColor = colors.textMuted
+                    )
+                }
+                if (audit.cancelledCount > 0 || audit.duplicateCount > 0) {
+                    StatusPill(
+                        text = if (isEn) "Excluded (Cancelled/Dup): ${audit.cancelledCount + audit.duplicateCount}" else "مستبعد (ملغاة/مكررة): ${ltr((audit.cancelledCount + audit.duplicateCount).toString())}",
+                        containerColor = colors.surfaceSubtle,
+                        contentColor = colors.textMuted
+                    )
+                }
+            }
+            if (audit.completedScheduledNonPaymentCount > 0) {
+                Text(
+                    text = if (isEn) {
+                        "${audit.completedScheduledNonPaymentCount} completed tasks with due dates have no payment proof and were NOT marked as paid rent."
+                    } else {
+                        "${ltr(audit.completedScheduledNonPaymentCount.toString())} مهمة مكتملة بموعد استحقاق لا تحمل دليل دفع، ولم تُحوّل تلقائياً إلى دفعة مدفوعة."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ContextualUnitSummariesCard(
+    summaries: List<UnitContextualSummary>,
+    lang: String
+) {
+    val colors = AppColors.current
+    val isEn = lang == "en"
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ms_todo_contextual_unit_summary")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = tr("ملخص السياق الموحد للوحدات", "Unified Unit Contextual Summary"),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+            summaries.forEach { summary ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.canvasBg,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "${summary.propertyName} • ${summary.unitLabel}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (summary.isInheritedFromListName) {
+                                StatusPill(
+                                    text = tr("موروثة من القائمة", "From list name"),
+                                    containerColor = colors.surfaceSubtle,
+                                    contentColor = colors.primaryAccent
+                                )
+                            }
+                        }
+                        if (summary.currentTenants.isNotEmpty()) {
+                            Text(
+                                text = (if (isEn) "Current tenant: " else "المستأجر الحالي: ") +
+                                    summary.currentTenants.joinToString("، ") { it.person.fullName },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary
+                            )
+                        }
+                        if (summary.formerTenants.isNotEmpty()) {
+                            Text(
+                                text = (if (isEn) "Former tenant: " else "المستأجر السابق: ") +
+                                    summary.formerTenants.joinToString("، ") { it.person.fullName },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                        }
+                        if (summary.associatedRoles.isNotEmpty()) {
+                            Text(
+                                text = (if (isEn) "Associated roles: " else "أدوار مرتبطة: ") +
+                                    summary.associatedRoles.joinToString("، ") {
+                                        "${it.person.fullName} (${it.person.role.localizedLabel(lang)})"
+                                    },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                        }
+                        if (summary.confirmedRentAmount != null && summary.confirmedRentAmount > 0.0) {
+                            Text(
+                                text = (if (isEn) "Rent: " else "الإيجار: ") +
+                                    "${ltr(Formatters.formatNumber(summary.confirmedRentAmount))} ${summary.currencyCode} (${summary.paymentCycle.localizedLabel(lang)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.primaryAccent
+                            )
+                        }
+                        if (summary.utilities.isNotEmpty()) {
+                            Text(
+                                text = summary.utilities.joinToString(" • ") {
+                                    "${it.fieldType.localizedLabel(lang)}: ${ltr(it.value)}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary
+                            )
+                        }
+                        if (summary.obligations.isNotEmpty()) {
+                            Text(
+                                text = summary.obligations.joinToString(" • ") { ob ->
+                                    val amtTxt = ob.amount?.let { " ${ltr(Formatters.formatNumber(it))} ${ob.currencyCode}" } ?: ""
+                                    val paidTag = if (ob.isPaid) {
+                                        if (isEn) " (Paid)" else " (مسدد)"
+                                    } else {
+                                        if (isEn) " (Unpaid/Unconfirmed)" else " (بدون دليل دفع)"
+                                    }
+                                    "${ob.kind.localizedLabel(lang)}$amtTxt$paidTag"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                        }
+                        if (summary.recurrenceCycles.isNotEmpty()) {
+                            summary.recurrenceCycles.forEach { rec ->
+                                Text(
+                                    text = if (isEn) rec.summaryEn else rec.summaryAr,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
+                        if (summary.attachmentSources.isNotEmpty()) {
+                            Text(
+                                text = (if (isEn) "Attachments: " else "المرفقات: ") +
+                                    summary.attachmentSources.joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewQueuePreviewCard(
+    items: List<ReviewDataItem>,
+    isEn: Boolean
+) {
+    val colors = AppColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.amberBackground,
+        border = BorderStroke(1.dp, colors.amberBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ms_todo_review_queue_section")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(18.dp))
+                Text(
+                    text = tr("بيانات تحتاج مراجعة (${ltr(items.size.toString())})", "Data Needing Review (${items.size})"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.amberText
+                )
+            }
+            items.forEach { item ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val scopeLabel = listOf(item.propertyName, item.unitLabel).filter { it.isNotBlank() }.joinToString(" • ")
+                    if (scopeLabel.isNotBlank()) {
+                        Text(
+                            text = scopeLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                    }
+                    Text(
+                        text = if (isEn) item.reasonEn else item.reasonAr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.amberText
+                    )
+                    if (item.sourceLabel.isNotBlank()) {
+                        Text(
+                            text = if (isEn) "Source: ${item.sourceLabel}" else "المصدر: ${item.sourceLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
+                    HorizontalDivider(color = colors.amberBorder.copy(alpha = 0.4f))
+                }
+            }
+        }
     }
 }
 
@@ -861,23 +1184,23 @@ internal fun ReportStageContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        StatusPill(if (isEn) "${report.importedProperties} Properties" else "${ltr(report.importedProperties.toString())} عقارات", colors.surface, colors.textPrimary)
-                        StatusPill(if (isEn) "${report.importedUnits} Units" else "${ltr(report.importedUnits.toString())} وحدات", colors.surface, colors.textPrimary)
-                        StatusPill(if (isEn) "${report.importedTenants} People" else "${ltr(report.importedTenants.toString())} أشخاص", colors.surface, colors.textPrimary)
-                        StatusPill(if (isEn) "${report.importedLeaseGroups} Leases" else "${ltr(report.importedLeaseGroups.toString())} مجموعات إيجار", colors.surface, colors.textPrimary)
-                        StatusPill(if (isEn) "${report.importedPayments} Schedules" else "${ltr(report.importedPayments.toString())} دفعات", colors.surface, colors.textPrimary)
+                        StatusPill(if (isEn) "${report.importedProperties} Properties" else arCount(report.importedProperties, "عقار", "عقاران", "عقارات"), colors.surface, colors.textPrimary)
+                        StatusPill(if (isEn) "${report.importedUnits} Units" else arCount(report.importedUnits, "وحدة", "وحدتان", "وحدات"), colors.surface, colors.textPrimary)
+                        StatusPill(if (isEn) "${report.importedTenants} People" else arCount(report.importedTenants, "شخص", "شخصان", "أشخاص"), colors.surface, colors.textPrimary)
+                        StatusPill(if (isEn) "${report.importedLeaseGroups} Leases" else arCount(report.importedLeaseGroups, "مجموعة إيجار", "مجموعتا إيجار", "مجموعات إيجار"), colors.surface, colors.textPrimary)
+                        StatusPill(if (isEn) "${report.importedPayments} Payments" else arCount(report.importedPayments, "دفعة", "دفعتان", "دفعات"), colors.surface, colors.textPrimary)
                         if (report.importedExpenses > 0) {
-                            StatusPill(if (isEn) "${report.importedExpenses} Expenses" else "${ltr(report.importedExpenses.toString())} مصروفات", colors.surface, colors.textPrimary)
+                            StatusPill(if (isEn) "${report.importedExpenses} Expenses" else arCount(report.importedExpenses, "مصروف", "مصروفان", "مصروفات"), colors.surface, colors.textPrimary)
                         }
                         if (report.importedTasks > 0) {
-                            StatusPill(if (isEn) "${report.importedTasks} Tasks" else "${ltr(report.importedTasks.toString())} مهام", colors.surface, colors.textPrimary)
+                            StatusPill(if (isEn) "${report.importedTasks} Tasks" else arCount(report.importedTasks, "مهمة", "مهمتان", "مهام"), colors.surface, colors.textPrimary)
                         }
-                        StatusPill(if (isEn) "${report.importedAttachments} Attachments" else "${ltr(report.importedAttachments.toString())} مرفقات", colors.surface, colors.textPrimary)
+                        StatusPill(if (isEn) "${report.importedAttachments} Attachments" else arCount(report.importedAttachments, "مرفق", "مرفقان", "مرفقات"), colors.surface, colors.textPrimary)
                         if (report.updatedRecords > 0) {
                             StatusPill(if (isEn) "${report.updatedRecords} Updated" else "${ltr(report.updatedRecords.toString())} محدثة", colors.surface, colors.primaryAccent)
                         }
                         if (report.skippedDuplicates > 0) {
-                            StatusPill(if (isEn) "${report.skippedDuplicates} Skipped" else "${ltr(report.skippedDuplicates.toString())} مكررات متخطاة", colors.surface, colors.textMuted)
+                            StatusPill(if (isEn) "${report.skippedDuplicates} Skipped" else "${ltr(report.skippedDuplicates.toString())} متخطاة", colors.surface, colors.textMuted)
                         }
                         if (report.needsReviewCount > 0) {
                             StatusPill(if (isEn) "${report.needsReviewCount} Needs Review" else "${ltr(report.needsReviewCount.toString())} قيد المراجعة", colors.amberBackground, colors.amberText)
@@ -987,9 +1310,9 @@ internal fun ExistingAuditDialog(
                             )
                             Text(
                                 text = if (isEn) {
-                                    "Original: ${audit.originalPropertiesCount}P / ${audit.originalUnitsCount}U / ${audit.originalTenantsCount}T\nImported: ${audit.importedPropertiesCount}P / ${audit.importedUnitsCount}U / ${audit.importedTenantsCount}T"
+                                    "Original: ${audit.originalPropertiesCount} Properties / ${audit.originalUnitsCount} Units / ${audit.originalTenantsCount} People\nImported: ${audit.importedPropertiesCount} Properties / ${audit.importedUnitsCount} Units / ${audit.importedTenantsCount} People"
                                 } else {
-                                    "أصلية: ${ltr("${audit.originalPropertiesCount} عقار / ${audit.originalUnitsCount} وحدة / ${audit.originalTenantsCount} شخص")}\nمستوردة: ${ltr("${audit.importedPropertiesCount} عقار / ${audit.importedUnitsCount} وحدة / ${audit.importedTenantsCount} شخص")}"
+                                    "أصلية: ${arCount(audit.originalPropertiesCount, "عقار", "عقاران", "عقارات")} / ${arCount(audit.originalUnitsCount, "وحدة", "وحدتان", "وحدات")} / ${arCount(audit.originalTenantsCount, "شخص", "شخصان", "أشخاص")}\nمستوردة: ${arCount(audit.importedPropertiesCount, "عقار", "عقاران", "عقارات")} / ${arCount(audit.importedUnitsCount, "وحدة", "وحدتان", "وحدات")} / ${arCount(audit.importedTenantsCount, "شخص", "شخصان", "أشخاص")}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textMuted
@@ -1059,7 +1382,7 @@ internal fun ExistingAuditDialog(
                                         .fillMaxWidth()
                                         .testTag("ms_todo_approve_merge_${group.groupKey}")
                                 ) {
-                                    Icon(Icons.Rounded.MergeType, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.MergeType, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         tr("اعتماد الدمج اليدوي وتنظيف التكرار", "Approve Merge & Remove Duplicate"),

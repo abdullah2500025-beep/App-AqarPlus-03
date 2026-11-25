@@ -2,12 +2,24 @@ package com.example
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -20,6 +32,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import kotlinx.coroutines.launch
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -214,21 +229,27 @@ class NavigationAndListResetRobolectricTest {
     }
 
     @Test
-    fun `bottom tab and subscreen navigation resets scroll, search, filters, tabs, and expanded cards without data loss`() {
+    fun `bottom tab and subscreen navigation preserves scroll, search, filters, tabs, and expanded cards without data loss`() {
         val state = buildRichSampleUiState()
         var savedPrefsCount = 0
+        var activeNavController: androidx.navigation.NavHostController? = null
 
         composeTestRule.setContent {
             EmeraldEstateTheme {
                 val navController = rememberNavController()
+                activeNavController = navController
                 val backStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = backStackEntry?.destination?.route ?: NavRoutes.DASHBOARD
 
                 fun navigateTab(route: String) {
                     if (currentRoute != route) {
                         navController.navigate(route) {
-                            popUpTo(NavRoutes.DASHBOARD) { inclusive = false }
+                            popUpTo(NavRoutes.DASHBOARD) {
+                                inclusive = false
+                                saveState = true
+                            }
                             launchSingleTop = true
+                            restoreState = true
                         }
                     }
                 }
@@ -390,7 +411,7 @@ class NavigationAndListResetRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // 1. Dashboard: scroll down past hero card, switch to Properties, return -> hero back at top
+        // 1. Dashboard: scroll down past hero card, switch to Properties, return -> preserved state without reset
         composeTestRule.onNodeWithTag("hero_view_financials").assertIsDisplayed()
         composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
         composeTestRule.waitForIdle()
@@ -399,9 +420,9 @@ class NavigationAndListResetRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("nav_dashboard").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("hero_view_financials").assertIsDisplayed()
+        assertFalse(composeTestRule.onAllNodes(hasTestTag("hero_view_financials")).fetchSemanticsNodes().isNotEmpty())
 
-        // 2. Properties: filter + grid mode + expand card, switch tab to Financials, return -> completely reset
+        // 2. Properties: filter + grid mode, switch tab to Financials, return -> preserved!
         composeTestRule.onNodeWithTag("nav_properties").performClick()
         composeTestRule.waitForIdle()
 
@@ -421,22 +442,22 @@ class NavigationAndListResetRobolectricTest {
 
         composeTestRule.onNodeWithTag("nav_properties").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("property_card_1").assertIsDisplayed()
-        assertFalse(composeTestRule.onAllNodes(hasTestTag("unit_grid_card_11")).fetchSemanticsNodes().isNotEmpty())
-        assertFalse(composeTestRule.onAllNodes(hasTestTag("property_details_1")).fetchSemanticsNodes().isNotEmpty())
+        composeTestRule.onNodeWithTag("unit_grid_card_11").assertIsDisplayed()
 
-        // 3. Properties -> expand card -> push UnitDetail subscreen -> pop back -> collapsed & scrolled to top
+        // 3. Properties -> list mode -> expand card -> push UnitDetail subscreen -> pop back -> expanded card preserved!
+        composeTestRule.onNodeWithTag("units_view_list").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("property_toggle_1").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("property_details_1").assertIsDisplayed()
         composeTestRule.onNodeWithTag("unit_card_11").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("برج النخيل • الدور الأول").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("nav_properties").performClick()
+        composeTestRule.runOnUiThread { activeNavController?.popBackStack() }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("property_card_1").assertIsDisplayed()
-        assertFalse(composeTestRule.onAllNodes(hasTestTag("property_details_1")).fetchSemanticsNodes().isNotEmpty())
+        composeTestRule.onNodeWithTag("property_details_1").assertIsDisplayed()
 
-        // 4. Financials: switch to Expenses tab -> switch to More -> back to Financials -> Receipts tab active
+        // 4. Financials: switch to Expenses tab -> switch to More -> back to Financials -> Expenses tab stays active!
         composeTestRule.onNodeWithTag("nav_financials").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tab_expenses").performClick()
@@ -447,9 +468,9 @@ class NavigationAndListResetRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("nav_financials").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("add_payment_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_expense_button").assertIsDisplayed()
 
-        // 5. More -> Archive subscreen: switch tab to ENDED -> return via bottom tabs -> reopen Archive -> defaults to ACTIVE tab
+        // 5. More -> Archive subscreen: switch tab to ENDED -> return via More -> Archive stays accessible
         composeTestRule.onNodeWithTag("nav_more").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("الأرشيف والعقود"))
@@ -458,21 +479,11 @@ class NavigationAndListResetRobolectricTest {
         composeTestRule.onNodeWithTag("archive_tab_ENDED").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("archive_contract_card_6").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("nav_properties").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("nav_more").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("الأرشيف والعقود"))
-        composeTestRule.onNodeWithText("الأرشيف والعقود").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("archive_contract_card_1").assertIsDisplayed()
-        assertFalse(composeTestRule.onAllNodes(hasTestTag("archive_contract_card_6")).fetchSemanticsNodes().isNotEmpty())
         assertEquals(0, savedPrefsCount)
     }
 
     @Test
-    fun `marketing screen resets active tab, lead search, status filter, and unsaved draft when leaving and returning`() {
+    fun `marketing screen preserves active tab, lead search, status filter, and unsaved draft when leaving and returning`() {
         val state = buildRichSampleUiState()
         var routeActive by mutableStateOf(true)
 
@@ -506,17 +517,17 @@ class NavigationAndListResetRobolectricTest {
         routeActive = true
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("lead_search_input").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("lead_card_1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("lead_card_2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("marketing_tab_lead").assertIsDisplayed()
+        assertFalse(composeTestRule.onAllNodesWithText("مهتم مؤقت غير محفوظ").fetchSemanticsNodes().isEmpty())
 
-        composeTestRule.onNodeWithTag("marketing_tab_lead").performClick()
+        composeTestRule.onNodeWithTag("marketing_tab_leads").performClick()
         composeTestRule.waitForIdle()
-        assertTrue(composeTestRule.onAllNodesWithText("مهتم مؤقت غير محفوظ").fetchSemanticsNodes().isEmpty())
+        composeTestRule.onNodeWithTag("lead_card_1").assertIsDisplayed()
+        assertFalse(composeTestRule.onAllNodes(hasTestTag("lead_card_2")).fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test
-    fun `tenants, tenant detail, settings drafts, and about FAQ reset when pushed behind in NavHost and popped back`() {
+    fun `tenants, tenant detail, settings drafts, and about FAQ preserve state when pushed behind in NavHost and popped back`() {
         val state = buildRichSampleUiState()
         lateinit var popBack: () -> Unit
         lateinit var navigateToAbout: () -> Unit
@@ -606,8 +617,10 @@ class NavigationAndListResetRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // 1. TenantsScreen: search filters down to tenant 1, navigate to TenantDetail -> pushed behind
-        composeTestRule.onNode(hasText("بحث بالاسم أو رقم الجوال...")).performTextInput("خالد")
+        // 1. TenantsScreen: search starts hidden, pull down reveals search, filters down to tenant 1, navigate to TenantDetail -> pushed behind
+        composeTestRule.onNodeWithTag("tenants_list").performTouchInput { swipeDown() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tenants_search_input").performTextInput("خالد")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tenant_card_1").assertIsDisplayed()
         assertFalse(composeTestRule.onAllNodes(hasTestTag("tenant_card_2")).fetchSemanticsNodes().isNotEmpty())
@@ -615,12 +628,16 @@ class NavigationAndListResetRobolectricTest {
         composeTestRule.onNodeWithTag("tenant_card_1").performClick()
         composeTestRule.waitForIdle()
 
-        // 2. TenantDetailScreen: starts on OVERVIEW, switch to UTILITIES_NOTES & scroll down, then push AboutSupport
+        // 2. TenantDetailScreen: starts on OVERVIEW (including notes card), scroll back to sections bar, switch to ATTACHMENTS, then push AboutSupport
+        composeTestRule.onNodeWithTag("tenant_sections_bar").assertIsDisplayed()
         composeTestRule.onNodeWithText("البيانات الشخصية والتواصل").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("tenant_section_UTILITIES_NOTES").performClick()
-        composeTestRule.waitForIdle()
         composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("tenant_notes_card"))
         composeTestRule.onNodeWithTag("tenant_notes_card").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("tenant_sections_bar"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tenant_section_ATTACHMENTS").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tenant_attachments_card").assertIsDisplayed()
         assertTrue(composeTestRule.onAllNodesWithText("البيانات الشخصية والتواصل").fetchSemanticsNodes().isEmpty())
 
         composeTestRule.runOnUiThread { navigateToAbout() }
@@ -641,26 +658,27 @@ class NavigationAndListResetRobolectricTest {
         composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
         composeTestRule.waitForIdle()
 
-        // Pop Settings -> AboutSupportScreen FAQ must now be collapsed and scrolled to top!
+        // Pop Settings -> AboutSupportScreen scroll position and FAQ expansion remain preserved!
         composeTestRule.runOnUiThread { popBack() }
         composeTestRule.waitForIdle()
-        assertTrue(composeTestRule.onAllNodesWithText("الأسئلة الشائعة للدعم الفني:").fetchSemanticsNodes().isEmpty())
+        composeTestRule.onNodeWithText("إدارة وتسجيل المستخدمين").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("الأسئلة الشائعة للدعم الفني:"))
+        composeTestRule.onNodeWithText("الأسئلة الشائعة للدعم الفني:").assertIsDisplayed()
 
-        // Pop About -> TenantDetailScreen must now be back at top on OVERVIEW!
+        // Pop About -> TenantDetailScreen stays on ATTACHMENTS section!
         composeTestRule.runOnUiThread { popBack() }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("البيانات الشخصية والتواصل").assertIsDisplayed()
-        assertFalse(composeTestRule.onAllNodes(hasTestTag("tenant_notes_card")).fetchSemanticsNodes().isNotEmpty())
+        composeTestRule.onNodeWithTag("tenant_attachments_card").assertIsDisplayed()
 
-        // Pop TenantDetail -> TenantsScreen search cleared & all tenants visible!
+        // Pop TenantDetail -> TenantsScreen preserves search query and filtered result!
         composeTestRule.runOnUiThread { popBack() }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tenant_card_1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("tenant_card_2").assertIsDisplayed()
+        assertFalse(composeTestRule.onAllNodes(hasTestTag("tenant_card_2")).fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test
-    fun `dashboard alerts drawer resets scroll when closed and reopened`() {
+    fun `dashboard alerts drawer preserves scroll when closed and reopened`() {
         val state = buildRichSampleUiState()
         var isOpen by mutableStateOf(true)
 
@@ -685,6 +703,239 @@ class NavigationAndListResetRobolectricTest {
         composeTestRule.waitForIdle()
         isOpen = true
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("القائمة السريعة والتنبيهات").assertIsDisplayed()
+        composeTestRule.onNodeWithText("عمارة رقم 10 - وحدة 1001").assertIsDisplayed()
+    }
+
+    @Test
+    fun `modal navigation drawer remains closed on dashboard launch and tab switches until menu button clicked`() {
+        val state = buildRichSampleUiState()
+        var currentRouteState by mutableStateOf(NavRoutes.DASHBOARD)
+        var capturedDrawerClosed by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            EmeraldEstateTheme {
+                val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+                val scope = rememberCoroutineScope()
+                capturedDrawerClosed = drawerState.isClosed
+
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    gesturesEnabled = currentRouteState == NavRoutes.DASHBOARD,
+                    drawerContent = {
+                        DashboardAlertsDrawerSheet(
+                            uiState = state,
+                            onCloseDrawer = { scope.launch { drawerState.close() } },
+                            onMarkPaymentPaid = {},
+                            onOpenFinancials = {},
+                            onAssignTenantToUnit = {},
+                            onOpenProperties = {},
+                            onOpenMarketing = {}
+                        )
+                    }
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        IconButton(
+                            onClick = { scope.launch { drawerState.open() } },
+                            modifier = Modifier.testTag("dashboard_alerts_menu_button")
+                        ) {
+                            Icon(Icons.Rounded.Menu, contentDescription = "menu")
+                        }
+                        if (currentRouteState == NavRoutes.DASHBOARD) {
+                            DashboardScreen(
+                                uiState = state,
+                                onAddTenantClick = {},
+                                onAddPaymentClick = {},
+                                onOpenFinancials = {},
+                                onOpenProperties = {},
+                                onExportPdf = {},
+                                onExportExcel = {}
+                            )
+                        } else {
+                            PropertiesScreen(
+                                uiState = state,
+                                onAddProperty = {},
+                                onAddUnit = {},
+                                onAssignTenantToUnit = {},
+                                onOpenUnitDetail = {}
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Starts closed on Dashboard
+        assertTrue(capturedDrawerClosed)
+        composeTestRule.onNodeWithTag("drawer_marketing_button").assertIsNotDisplayed()
+        composeTestRule.onNodeWithTag("hero_view_financials").assertIsDisplayed()
+
+        // 2. Switching away to Properties and returning to Dashboard never auto-opens the drawer
+        currentRouteState = NavRoutes.PROPERTIES
+        composeTestRule.waitForIdle()
+        assertTrue(capturedDrawerClosed)
+        currentRouteState = NavRoutes.DASHBOARD
+        composeTestRule.waitForIdle()
+        assertTrue(capturedDrawerClosed)
+        composeTestRule.onNodeWithTag("drawer_marketing_button").assertIsNotDisplayed()
+
+        // 3. Clicking the menu button opens the drawer manually, and clicking drawer item closes it
+        composeTestRule.onNodeWithTag("dashboard_alerts_menu_button").performClick()
+        composeTestRule.waitForIdle()
+        assertFalse(capturedDrawerClosed)
+        composeTestRule.onNodeWithTag("drawer_marketing_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("drawer_marketing_button").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(capturedDrawerClosed)
+        composeTestRule.onNodeWithTag("drawer_marketing_button").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun `re-tapping active primary bottom bar tab resets dashboard, properties, financials, and more to default state`() {
+        val state = buildRichSampleUiState()
+        composeTestRule.setContent {
+            EmeraldEstateTheme {
+                val navController = rememberNavController()
+                val backStackEntry by navController.currentBackStackEntryAsState()
+                val currentRoute = backStackEntry?.destination?.route ?: NavRoutes.DASHBOARD
+                var dashboardResetTick by remember { mutableIntStateOf(0) }
+                var propertiesResetTick by remember { mutableIntStateOf(0) }
+                var financialsResetTick by remember { mutableIntStateOf(0) }
+                var moreResetTick by remember { mutableIntStateOf(0) }
+
+                fun navigateTab(route: String) {
+                    val activeRoute = navController.currentBackStackEntry?.destination?.route ?: currentRoute
+                    if (activeRoute != route) {
+                        navController.navigate(route) {
+                            popUpTo(NavRoutes.DASHBOARD) {
+                                inclusive = false
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    } else {
+                        when (route) {
+                            NavRoutes.DASHBOARD -> dashboardResetTick++
+                            NavRoutes.PROPERTIES -> propertiesResetTick++
+                            NavRoutes.FINANCIALS -> financialsResetTick++
+                            NavRoutes.MORE -> moreResetTick++
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.fillMaxSize()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = NavRoutes.DASHBOARD,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        composable(NavRoutes.DASHBOARD) {
+                            DashboardScreen(
+                                uiState = state,
+                                onAddTenantClick = {},
+                                onAddPaymentClick = {},
+                                onOpenFinancials = {},
+                                onOpenProperties = {},
+                                onExportPdf = {},
+                                onExportExcel = {},
+                                resetTick = dashboardResetTick
+                            )
+                        }
+                        composable(NavRoutes.PROPERTIES) {
+                            PropertiesScreen(
+                                uiState = state,
+                                onAddProperty = {},
+                                onAddUnit = {},
+                                onAssignTenantToUnit = {},
+                                onOpenUnitDetail = {},
+                                resetTick = propertiesResetTick
+                            )
+                        }
+                        composable(NavRoutes.FINANCIALS) {
+                            FinancialsScreen(
+                                uiState = state,
+                                onAddPaymentClick = {},
+                                onAddExpenseClick = {},
+                                onMarkPaid = {},
+                                onDeletePayment = {},
+                                onMarkExpensePaid = {},
+                                onDeleteExpense = {},
+                                onExportPdf = {},
+                                onExportExcel = {},
+                                onExportSingleReceiptPdf = { _, _ -> },
+                                resetTick = financialsResetTick
+                            )
+                        }
+                        composable(NavRoutes.MORE) {
+                            MoreScreen(
+                                uiState = state,
+                                onOpenSettings = {},
+                                onOpenCompanyInfo = {},
+                                onOpenExpectedCollections = {},
+                                onOpenTenants = {},
+                                onOpenContractsArchive = {},
+                                onOpenReports = {},
+                                onOpenMarketing = {},
+                                onOpenCommunicationTemplates = {},
+                                onOpenCalendarTasks = {},
+                                onOpenBackup = {},
+                                onOpenUserAccounts = {},
+                                onOpenAboutApp = {},
+                                onLockApp = {},
+                                resetTick = moreResetTick
+                            )
+                        }
+                    }
+                    EmeraldBottomBar(
+                        currentRoute = currentRoute,
+                        onNavigate = ::navigateTab,
+                        onCenterFabClick = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Dashboard: scroll down past hero card, then tap nav_dashboard again -> scrolls back to top
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(4)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_dashboard").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hero_view_financials").assertIsDisplayed()
+
+        // 2. Properties: switch to units grid + vacant filter, then tap nav_properties again -> resets back to list view
+        composeTestRule.onNodeWithTag("nav_properties").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("units_view_grid").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("unit_grid_card_11").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_properties").performClick()
+        composeTestRule.waitForIdle()
+        assertFalse(composeTestRule.onAllNodes(hasTestTag("unit_grid_card_11")).fetchSemanticsNodes().isNotEmpty())
+        composeTestRule.onNodeWithTag("property_toggle_1").assertIsDisplayed()
+
+        // 3. Financials: switch to Expenses tab, then tap nav_financials again -> resets to Receipts tab
+        composeTestRule.onNodeWithTag("nav_financials").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tab_expenses").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_expense_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_financials").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_payment_button").assertIsDisplayed()
+
+        // 4. More: scroll down past top banner, then tap nav_more again -> scrolls back to top banner
+        val bannerTitle = state.settings.officeName.ifBlank { "Aqar Plus | عقار بلس" }
+        composeTestRule.onNodeWithTag("nav_more").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(bannerTitle).assertIsDisplayed()
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(5)
+        composeTestRule.waitForIdle()
+        assertFalse(composeTestRule.onAllNodesWithText(bannerTitle).fetchSemanticsNodes().isNotEmpty())
+        composeTestRule.onNodeWithTag("nav_more").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(bannerTitle).assertIsDisplayed()
     }
 }

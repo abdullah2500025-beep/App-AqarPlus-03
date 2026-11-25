@@ -33,6 +33,7 @@ import com.example.forms.DraftApprovalResult
 import com.example.forms.DraftManager
 import com.example.forms.DraftUpsertRequest
 import com.example.localization.localizedLabel
+import com.example.notifications.NotificationPlanner
 import com.example.utils.BackupManager
 import com.example.utils.BackupSnapshot
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +133,9 @@ class PropertyRepository(
     private val scheduledInstallmentDao = database.scheduledInstallmentDao()
     private val paymentCollectionDao = database.paymentCollectionDao()
     private val contractScheduleAuditDao = database.contractScheduleAuditDao()
+    private val legalActionDao = database.legalActionDao()
+    private val legalActionEventDao = database.legalActionEventDao()
+    private val receiptSeq = AtomicInteger(0)
 
     @VisibleForTesting
     internal var midRestoreFailureHook: (() -> Unit)? = null
@@ -159,12 +163,16 @@ class PropertyRepository(
     val scheduledInstallments: Flow<List<ScheduledInstallmentEntity>> = scheduledInstallmentDao.getAllInstallments()
     val paymentCollectionTransactions: Flow<List<PaymentCollectionTransactionEntity>> = paymentCollectionDao.getAllCollections()
     val contractScheduleAuditLogs: Flow<List<ContractScheduleAuditLogEntity>> = contractScheduleAuditDao.getAllAuditLogs()
+    val legalActions: Flow<List<LegalActionEntity>> = legalActionDao.getAllLegalActions()
+    val legalActionEvents: Flow<List<LegalActionEventEntity>> = legalActionEventDao.getAllEvents()
     val companySettings: Flow<CompanySettings> = settingsDataStore.settingsFlow
 
     suspend fun getPaymentSchedulesOnce(): List<PaymentScheduleEntity> = paymentScheduleDao.getAllSchedulesOnce()
     suspend fun getScheduledInstallmentsOnce(): List<ScheduledInstallmentEntity> = scheduledInstallmentDao.getAllInstallmentsOnce()
     suspend fun getPaymentCollectionTransactionsOnce(): List<PaymentCollectionTransactionEntity> = paymentCollectionDao.getAllCollectionsOnce()
     suspend fun getContractScheduleAuditLogsOnce(): List<ContractScheduleAuditLogEntity> = contractScheduleAuditDao.getAllAuditLogsOnce()
+    suspend fun getLegalActionsOnce(): List<LegalActionEntity> = legalActionDao.getAllLegalActionsOnce()
+    suspend fun getLegalActionEventsOnce(): List<LegalActionEventEntity> = legalActionEventDao.getAllEventsOnce()
 
     private class DraftAlreadyApprovedException(val convertedEntityId: Long?) : RuntimeException()
 
@@ -292,9 +300,23 @@ class PropertyRepository(
         defaultRentBasis: RentBasis = RentBasis.ANNUAL
     ): PropertySaveResult {
         return database.withTransaction {
+            val cleanCity = property.city.trim()
+            val cleanDistrict = property.district.trim()
+            val resolvedLocation = PropertyEntity.composeLocation(
+                city = cleanCity,
+                district = cleanDistrict,
+                fallbackLocation = property.location
+            )
+            val (resolvedCity, resolvedDistrict) = if (cleanCity.isNotBlank() || cleanDistrict.isNotBlank()) {
+                cleanCity to cleanDistrict
+            } else {
+                PropertyEntity.splitLocation(resolvedLocation)
+            }
             val normalizedProperty = property.copy(
                 name = property.name.trim(),
-                location = property.location.trim(),
+                location = resolvedLocation,
+                city = resolvedCity,
+                district = resolvedDistrict,
                 floorsCount = property.floorsCount.coerceIn(1, 200),
                 expectedUnitsCount = property.expectedUnitsCount.coerceIn(1, 2000)
             )
@@ -320,7 +342,8 @@ class PropertyRepository(
 
             var generatedCount = 0
             if (autoGenerateUnits) {
-                val existingNumbers = unitDao.getUnitsForPropertyOnce(savedPropId).map { it.unitNumber }
+                val existingUnits = unitDao.getUnitsForPropertyOnce(savedPropId)
+                val existingNumbers = existingUnits.map { it.unitNumber }
                 val newUnits = UnitNumberingHelper.generateOrganizedUnits(
                     propertyId = savedPropId,
                     propertyType = normalizedProperty.typeEnum,
@@ -328,7 +351,10 @@ class PropertyRepository(
                     targetTotalUnits = normalizedProperty.expectedUnitsCount,
                     existingUnitNumbers = existingNumbers,
                     defaultRentAmount = defaultRentAmount,
-                    defaultRentBasis = defaultRentBasis
+                    defaultRentBasis = defaultRentBasis,
+                    numberingStyle = normalizedProperty.numberingStyleEnum,
+                    floorUnitCounts = normalizedProperty.parsedFloorUnitCounts(),
+                    existingUnits = existingUnits
                 )
                 if (newUnits.isNotEmpty()) {
                     unitDao.insertUnits(newUnits)
@@ -412,7 +438,10 @@ class PropertyRepository(
         tenant: TenantEntity,
         customItems: List<CustomScheduleDraft>,
         generateInitialSchedulePayments: Boolean,
-        languageCode: String = "ar"
+        languageCode: String = "ar",
+        firstDueDateMillis: Long? = null,
+        responsiblePersons: List<ResponsiblePersonDraft> = emptyList(),
+        syncResponsiblePersons: Boolean = false
     ): TenantSaveResult {
         return database.withTransaction {
             val existingTenants = tenantDao.getAllTenantsOnce()
@@ -422,7 +451,8 @@ class PropertyRepository(
                 nationalIdNumber = tenant.nationalIdNumber,
                 existingTenants = existingTenants,
                 excludeTenantId = tenant.id,
-                languageCode = languageCode
+                languageCode = languageCode,
+                additionalPhones = tenant.allPhones
             )
             if (duplicate != null) {
                 TenantSaveResult.DuplicateTenant(duplicate.first, duplicate.second)
@@ -431,7 +461,10 @@ class PropertyRepository(
                     tenant = tenant,
                     customItems = customItems,
                     generateInitialSchedulePayments = generateInitialSchedulePayments,
-                    languageCode = languageCode
+                    languageCode = languageCode,
+                    firstDueDateMillis = firstDueDateMillis,
+                    responsiblePersons = responsiblePersons,
+                    syncResponsiblePersons = syncResponsiblePersons
                 )
                 TenantSaveResult.Success(savedId)
             }
@@ -442,25 +475,43 @@ class PropertyRepository(
         tenant: TenantEntity,
         customItems: List<CustomScheduleDraft>,
         generateInitialSchedulePayments: Boolean,
-        languageCode: String = "ar"
+        languageCode: String = "ar",
+        firstDueDateMillis: Long? = null,
+        responsiblePersons: List<ResponsiblePersonDraft> = emptyList(),
+        syncResponsiblePersons: Boolean = false
     ): Long {
         return database.withTransaction {
             val previousTenant = if (tenant.id != 0L) tenantDao.getTenantById(tenant.id) else null
-            val requestedUnit = tenant.unitId?.let { unitDao.getUnitById(it) }
-            val resolvedUnitId = if (
-                requestedUnit != null &&
-                requestedUnit.statusEnum == UnitStatus.NOT_ELIGIBLE &&
-                previousTenant?.unitId != requestedUnit.id
-            ) {
-                null
-            } else {
-                tenant.unitId
-            }
-            val effectiveTenant = if (resolvedUnitId == tenant.unitId) {
-                tenant
-            } else {
-                tenant.copy(unitId = null)
-            }
+            val previousUnitIds = previousTenant?.allUnitIds.orEmpty().toSet()
+
+            val resolvedUnitIds = tenant.allUnitIds.filter { uid ->
+                val unit = unitDao.getUnitById(uid)
+                unit != null && (unit.statusEnum != UnitStatus.NOT_ELIGIBLE || uid in previousUnitIds)
+            }.distinct()
+
+            val primaryUnitId = resolvedUnitIds.firstOrNull()
+            val primaryUnit = primaryUnitId?.let { unitDao.getUnitById(it) }
+            val resolvedPropId = tenant.propertyId ?: primaryUnit?.propertyId
+            val normalizedLinkedUnits = resolvedUnitIds.joinToString(",")
+            val normalizedExtraPhones = tenant.extraPhones
+            val effectiveSecondaryPhone = normalizedExtraPhones.firstOrNull().orEmpty()
+            val normalizedIdDocs = tenant.allIdDocumentPaths
+            val normalizedContractDocs = tenant.allContractDocuments
+            val normalizedCommercialRegDocs = tenant.commercialRegistrationDocuments
+
+            val effectiveTenant = tenant.copy(
+                unitId = primaryUnitId,
+                propertyId = resolvedPropId,
+                secondaryPhone = effectiveSecondaryPhone,
+                additionalPhonesJoined = normalizedExtraPhones.joinToString("||"),
+                linkedUnitIdsJoined = normalizedLinkedUnits,
+                idDocumentPath = normalizedIdDocs.firstOrNull().orEmpty(),
+                idDocumentPathsJoined = normalizedIdDocs.joinToString(";;"),
+                contractDocumentPath = normalizedContractDocs.firstOrNull()?.first.orEmpty(),
+                contractDocumentMime = normalizedContractDocs.firstOrNull()?.second.orEmpty(),
+                contractDocumentPathsJoined = normalizedContractDocs.joinToString(";;") { "${it.first}|${it.second}" },
+                commercialRegistrationPathsJoined = normalizedCommercialRegDocs.joinToString(";;") { "${it.first}|${it.second}" }
+            )
 
             val provenanceTenant = if (previousTenant != null && previousTenant.sourceSystem == "MICROSOFT_TODO") {
                 effectiveTenant.copy(
@@ -476,13 +527,6 @@ class PropertyRepository(
                 effectiveTenant
             }
 
-            if (previousTenant?.unitId != null && (previousTenant.unitId != provenanceTenant.unitId || !provenanceTenant.isActive)) {
-                val prevUnit = unitDao.getUnitById(previousTenant.unitId)
-                if (prevUnit != null && prevUnit.statusEnum == UnitStatus.OCCUPIED) {
-                    unitDao.updateUnitStatus(previousTenant.unitId, UnitStatus.VACANT.name)
-                }
-            }
-
             val savedId = if (provenanceTenant.id == 0L) {
                 tenantDao.insertTenant(provenanceTenant)
             } else {
@@ -490,18 +534,96 @@ class PropertyRepository(
                 provenanceTenant.id
             }
 
-            if (effectiveTenant.unitId != null && effectiveTenant.isActive) {
-                val target = unitDao.getUnitById(effectiveTenant.unitId)
-                if (target != null && target.statusEnum != UnitStatus.NOT_ELIGIBLE) {
-                    unitDao.updateUnitStatus(effectiveTenant.unitId, UnitStatus.OCCUPIED.name)
+            val otherActiveUnitIds = tenantDao.getAllTenantsOnce()
+                .asSequence()
+                .filter { it.id != savedId && it.isActive }
+                .flatMap { it.allUnitIds.asSequence() }
+                .toSet()
+
+            val newActiveUnitIds = if (provenanceTenant.isActive) resolvedUnitIds.toSet() else emptySet()
+            for (prevUid in previousUnitIds) {
+                if (prevUid !in newActiveUnitIds && prevUid !in otherActiveUnitIds) {
+                    val prevUnit = unitDao.getUnitById(prevUid)
+                    if (prevUnit != null && prevUnit.statusEnum == UnitStatus.OCCUPIED) {
+                        unitDao.updateUnitStatus(prevUid, UnitStatus.VACANT.name)
+                    }
+                }
+            }
+
+            if (provenanceTenant.isActive) {
+                for (uid in resolvedUnitIds) {
+                    val target = unitDao.getUnitById(uid)
+                    if (target != null && target.statusEnum != UnitStatus.NOT_ELIGIBLE) {
+                        unitDao.updateUnitStatus(uid, UnitStatus.OCCUPIED.name)
+                    }
+                }
+            }
+
+            val multiUnitGroupSourceKey = "TENANT_GROUP_$savedId"
+            val existingMultiGroup = leaseGroupDao.getBySourceKey("LOCAL_MULTI_UNIT", multiUnitGroupSourceKey)
+            if (resolvedUnitIds.size > 1) {
+                val unitNumbersTitle = resolvedUnitIds.mapNotNull { unitDao.getUnitById(it)?.unitNumber }.joinToString("، ")
+                val groupId = if (existingMultiGroup != null) {
+                    leaseGroupDao.updateLeaseGroup(
+                        existingMultiGroup.copy(
+                            propertyId = resolvedPropId,
+                            title = "${provenanceTenant.fullName} ($unitNumbersTitle)",
+                            rentAmount = provenanceTenant.rentAmount,
+                            paymentCycle = provenanceTenant.paymentCycle,
+                            isManuallyEdited = true
+                        )
+                    )
+                    existingMultiGroup.id
+                } else {
+                    leaseGroupDao.insertLeaseGroup(
+                        LeaseGroupEntity(
+                            propertyId = resolvedPropId,
+                            title = "${provenanceTenant.fullName} ($unitNumbersTitle)",
+                            rentAmount = provenanceTenant.rentAmount,
+                            paymentCycle = provenanceTenant.paymentCycle,
+                            sourceSystem = "LOCAL_MULTI_UNIT",
+                            sourceKey = multiUnitGroupSourceKey,
+                            isManuallyEdited = true
+                        )
+                    )
+                }
+                leaseGroupDao.deleteCrossRefsForGroup(groupId)
+                leaseGroupDao.insertCrossRefs(
+                    resolvedUnitIds.map { uid -> LeaseGroupUnitCrossRef(leaseGroupId = groupId, unitId = uid) }
+                )
+            } else if (existingMultiGroup != null) {
+                leaseGroupDao.deleteCrossRefsForGroup(existingMultiGroup.id)
+                leaseGroupDao.deleteLeaseGroup(existingMultiGroup)
+            }
+
+            if (syncResponsiblePersons) {
+                personUnitRoleDao.deleteSecondaryRolesForTenant(savedId)
+                val cleanedRoles = responsiblePersons
+                    .filter { it.name.isNotBlank() || it.phone.isNotBlank() }
+                    .mapIndexed { idx, draft ->
+                        PersonUnitRoleEntity(
+                            tenantId = savedId,
+                            unitId = primaryUnitId,
+                            role = draft.role.name,
+                            isPrimaryContact = false,
+                            phoneOverride = draft.phone.trim(),
+                            notes = draft.notes.trim(),
+                            sourceSystem = "LOCAL_TENANT_FORM",
+                            sourceKey = "TENANT_${savedId}_ROLE_${idx}_${UUID.randomUUID()}",
+                            personName = draft.name.trim()
+                        )
+                    }
+                if (cleanedRoles.isNotEmpty()) {
+                    personUnitRoleDao.insertRoles(cleanedRoles)
                 }
             }
 
             customScheduleDao.deleteForTenant(savedId)
             val isEn = languageCode == "en"
-            if (tenant.cycleEnum == PaymentCycle.CUSTOM && customItems.isNotEmpty()) {
+            val sortedCustomItems = customItems.sortedBy { it.dueDateMillis }
+            if (tenant.cycleEnum == PaymentCycle.CUSTOM && sortedCustomItems.isNotEmpty()) {
                 customScheduleDao.insertAll(
-                    customItems.map {
+                    sortedCustomItems.map {
                         CustomScheduleItemEntity(
                             tenantId = savedId,
                             dueDateMillis = it.dueDateMillis,
@@ -513,97 +635,202 @@ class PropertyRepository(
             }
 
             if (generateInitialSchedulePayments) {
-                val unit = tenant.unitId?.let { unitDao.getUnitById(it) }
-                val propName = ""
-                val unitNum = unit?.unitNumber ?: ""
-                val now = System.currentTimeMillis()
-                val newPayments = mutableListOf<PaymentEntity>()
-
-                if (tenant.id == 0L) {
-                    if (tenant.brokerageFee > 0.0) {
-                        newPayments.add(
-                            PaymentEntity(
-                                receiptNumber = generateReceiptNumber("FEE"),
-                                tenantId = savedId,
-                                tenantNameSnapshot = tenant.fullName,
-                                propertyId = tenant.propertyId,
-                                propertyNameSnapshot = propName,
-                                unitId = tenant.unitId,
-                                unitNumberSnapshot = unitNum,
-                                category = PaymentCategory.BROKERAGE_FEE.name,
-                                amount = tenant.brokerageFee,
-                                dueDateMillis = tenant.leaseStartMillis,
-                                status = PaymentStatus.PENDING.name,
-                                notes = if (isEn) "Contract brokerage commission fee" else "عمولة السعي / الوساطة للعقد"
-                            )
-                        )
-                    }
-
-                    if (tenant.cycleEnum == PaymentCycle.CUSTOM && customItems.isNotEmpty()) {
-                        customItems.forEachIndexed { idx, item ->
-                            val status = if (item.dueDateMillis < now - DAY_MILLIS) {
-                                PaymentStatus.OVERDUE.name
-                            } else {
-                                PaymentStatus.PENDING.name
-                            }
-                            newPayments.add(
-                                PaymentEntity(
-                                    receiptNumber = generateReceiptNumber("SCH-${idx + 1}"),
-                                    tenantId = savedId,
-                                    tenantNameSnapshot = tenant.fullName,
-                                    propertyId = tenant.propertyId,
-                                    propertyNameSnapshot = propName,
-                                    unitId = tenant.unitId,
-                                    unitNumberSnapshot = unitNum,
-                                    category = PaymentCategory.RENT.name,
-                                    amount = item.amount,
-                                    dueDateMillis = item.dueDateMillis,
-                                    status = status,
-                                    notes = item.label
-                                )
-                            )
-                        }
-                    } else if (tenant.rentAmount > 0.0) {
-                        newPayments.add(
-                            PaymentEntity(
-                                receiptNumber = generateReceiptNumber("RNT"),
-                                tenantId = savedId,
-                                tenantNameSnapshot = tenant.fullName,
-                                propertyId = tenant.propertyId,
-                                propertyNameSnapshot = propName,
-                                unitId = tenant.unitId,
-                                unitNumberSnapshot = unitNum,
-                                category = PaymentCategory.RENT.name,
-                                amount = tenant.rentAmount,
-                                dueDateMillis = tenant.leaseStartMillis,
-                                status = PaymentStatus.PENDING.name,
-                                notes = if (isEn) {
-                                    "Rent payment (${tenant.cycleEnum.localizedLabel("en")})"
-                                } else {
-                                    "دفعة إيجار (${tenant.cycleEnum.arabicLabel})"
-                                }
-                            )
-                        )
-                    }
-                }
-
-                if (newPayments.isNotEmpty()) {
-                    paymentDao.insertPayments(newPayments)
-                }
-
-                if (tenant.id == 0L) {
-                    syncNewContractScheduleLockedFromDrafts(
-                        tenant = provenanceTenant.copy(id = savedId),
-                        unit = unit,
-                        property = provenanceTenant.propertyId?.let { propertyDao.getPropertyById(it) },
-                        customItems = customItems,
-                        languageCode = languageCode
-                    )
-                }
+                val unit = provenanceTenant.unitId?.let { unitDao.getUnitById(it) }
+                val property = (provenanceTenant.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
+                syncTenantPaymentsAndScheduleLocked(
+                    savedTenant = provenanceTenant.copy(id = savedId),
+                    unit = unit,
+                    property = property,
+                    customItems = sortedCustomItems,
+                    firstDueDateMillis = firstDueDateMillis,
+                    languageCode = languageCode,
+                    replaceUnpaidExisting = (tenant.id != 0L)
+                )
             }
 
             savedId
         }
+    }
+
+    suspend fun addResponsiblePersonForTenant(
+        tenantId: Long,
+        unitId: Long?,
+        draft: ResponsiblePersonDraft
+    ): Long {
+        if (draft.name.isBlank() && draft.phone.isBlank()) return 0L
+        return personUnitRoleDao.insertRole(
+            PersonUnitRoleEntity(
+                tenantId = tenantId,
+                unitId = unitId,
+                role = draft.role.name,
+                isPrimaryContact = false,
+                phoneOverride = draft.phone.trim(),
+                notes = draft.notes.trim(),
+                sourceSystem = "LOCAL_TENANT_FORM",
+                sourceKey = "TENANT_${tenantId}_ROLE_${UUID.randomUUID()}",
+                personName = draft.name.trim()
+            )
+        )
+    }
+
+    suspend fun deletePersonUnitRole(role: PersonUnitRoleEntity) {
+        personUnitRoleDao.deleteRole(role)
+    }
+
+    // --- Legal Actions & Chronological Timeline Events ---
+    suspend fun saveLegalAction(
+        action: LegalActionEntity,
+        initialEventTitle: String? = null,
+        initialEventNotes: String = "",
+        languageCode: String = "ar"
+    ): Long {
+        return database.withTransaction {
+            val now = System.currentTimeMillis()
+            val isEn = languageCode == "en"
+            val tenant = tenantDao.getTenantById(action.tenantId)
+            val resolvedUnitId = action.unitId ?: tenant?.unitId
+            val unit = resolvedUnitId?.let { unitDao.getUnitById(it) }
+            val resolvedPropertyId = action.propertyId ?: unit?.propertyId ?: tenant?.propertyId
+            val property = resolvedPropertyId?.let { propertyDao.getPropertyById(it) }
+
+            val existing = if (action.id != 0L) legalActionDao.getByIdOnce(action.id) else null
+            val statusEnum = action.statusEnum
+            val resolvedClosedAt = if (statusEnum.isClosedState) {
+                action.closedAtMillis ?: now
+            } else {
+                null
+            }
+
+            val normalized = action.copy(
+                propertyId = resolvedPropertyId,
+                unitId = resolvedUnitId,
+                ejarContractNumberSnapshot = action.ejarContractNumberSnapshot.ifBlank {
+                    tenant?.ejarContractNumber.orEmpty()
+                }.trim(),
+                unitNumberSnapshot = action.unitNumberSnapshot.ifBlank {
+                    unit?.unitNumber.orEmpty()
+                }.trim(),
+                propertyNameSnapshot = action.propertyNameSnapshot.ifBlank {
+                    property?.name.orEmpty()
+                }.trim(),
+                title = action.title.trim().ifBlank {
+                    action.actionTypeEnum.localizedLabel(languageCode)
+                },
+                caseOrRequestNumber = action.caseOrRequestNumber.trim(),
+                authorityName = action.authorityName.trim(),
+                financialPeriodLabel = action.financialPeriodLabel.trim(),
+                claimedAmount = action.claimedAmount.coerceAtLeast(0.0),
+                linkedInstallmentIdsJoined = action.linkedInstallmentIds.joinToString(","),
+                linkedPaymentIdsJoined = action.linkedPaymentIds.joinToString(","),
+                closedAtMillis = resolvedClosedAt,
+                notes = action.notes.trim(),
+                createdAt = existing?.createdAt ?: action.createdAt,
+                updatedAt = now
+            )
+
+            if (existing == null || normalized.id == 0L) {
+                val insertedId = legalActionDao.insertLegalAction(normalized)
+                val firstTitle = initialEventTitle?.takeIf { it.isNotBlank() }
+                    ?: if (isEn) {
+                        "Opened: ${normalized.title}"
+                    } else {
+                        "فتح إجراء: ${normalized.title}"
+                    }
+                legalActionEventDao.insertEvent(
+                    LegalActionEventEntity(
+                        legalActionId = insertedId,
+                        tenantId = normalized.tenantId,
+                        eventType = LegalEventType.CREATED.name,
+                        eventTitle = firstTitle,
+                        stageStatus = normalized.status,
+                        resultSummary = statusEnum.localizedLabel(languageCode),
+                        eventDateMillis = normalized.actionDateMillis,
+                        nextFollowUpDateMillis = normalized.nextFollowUpDateMillis,
+                        notes = initialEventNotes.ifBlank { normalized.notes },
+                        attachmentsJoined = normalized.attachmentsJoined,
+                        createdAt = now
+                    )
+                )
+                insertedId
+            } else {
+                legalActionDao.updateLegalAction(normalized)
+                if (existing.status != normalized.status ||
+                    existing.nextFollowUpDateMillis != normalized.nextFollowUpDateMillis
+                ) {
+                    val transitionTitle = if (isEn) {
+                        "Updated to ${statusEnum.localizedLabel("en")}"
+                    } else {
+                        "تحديث الحالة إلى: ${statusEnum.localizedLabel("ar")}"
+                    }
+                    legalActionEventDao.insertEvent(
+                        LegalActionEventEntity(
+                            legalActionId = normalized.id,
+                            tenantId = normalized.tenantId,
+                            eventType = if (statusEnum.isClosedState) LegalEventType.CLOSED.name else LegalEventType.STAGE_UPDATE.name,
+                            eventTitle = transitionTitle,
+                            stageStatus = normalized.status,
+                            resultSummary = normalized.caseOrRequestNumber.takeIf { it.isNotBlank() }
+                                ?.let { if (isEn) "Ref #$it" else "مرجع رقم $it" }
+                                ?: statusEnum.localizedLabel(languageCode),
+                            eventDateMillis = now,
+                            nextFollowUpDateMillis = normalized.nextFollowUpDateMillis,
+                            notes = normalized.notes,
+                            createdAt = now
+                        )
+                    )
+                }
+                normalized.id
+            }
+        }
+    }
+
+    suspend fun addLegalActionTimelineEvent(
+        event: LegalActionEventEntity,
+        updateParentStatus: Boolean = true
+    ): Long {
+        return database.withTransaction {
+            val now = System.currentTimeMillis()
+            val normalizedEvent = event.copy(
+                eventTitle = event.eventTitle.trim(),
+                resultSummary = event.resultSummary.trim(),
+                notes = event.notes.trim(),
+                createdAt = if (event.id == 0L) now else event.createdAt
+            )
+            val savedId = if (normalizedEvent.id == 0L) {
+                legalActionEventDao.insertEvent(normalizedEvent)
+            } else {
+                legalActionEventDao.updateEvent(normalizedEvent)
+                normalizedEvent.id
+            }
+
+            if (updateParentStatus) {
+                legalActionDao.getByIdOnce(normalizedEvent.legalActionId)?.let { parent ->
+                    val newStatus = normalizedEvent.stageStatusEnum
+                    val closedMillis = if (newStatus.isClosedState) {
+                        parent.closedAtMillis ?: normalizedEvent.eventDateMillis
+                    } else {
+                        null
+                    }
+                    legalActionDao.updateLegalAction(
+                        parent.copy(
+                            status = newStatus.name,
+                            nextFollowUpDateMillis = normalizedEvent.nextFollowUpDateMillis ?: parent.nextFollowUpDateMillis,
+                            closedAtMillis = closedMillis,
+                            updatedAt = now
+                        )
+                    )
+                }
+            }
+            savedId
+        }
+    }
+
+    suspend fun deleteLegalAction(action: LegalActionEntity) {
+        legalActionDao.deleteLegalAction(action)
+    }
+
+    suspend fun deleteLegalActionEvent(event: LegalActionEventEntity) {
+        legalActionEventDao.deleteEvent(event)
     }
 
     suspend fun renewTenantContract(tenant: TenantEntity, newEndMillis: Long, newRentAmount: Double) {
@@ -617,7 +844,7 @@ class PropertyRepository(
                 isManuallyEdited = tenant.isManuallyEdited || tenant.sourceSystem == "MICROSOFT_TODO"
             )
             tenantDao.updateTenant(updated)
-            tenant.unitId?.let { unitId ->
+            tenant.allUnitIds.forEach { unitId ->
                 val target = unitDao.getUnitById(unitId)
                 if (target != null && target.statusEnum != UnitStatus.NOT_ELIGIBLE) {
                     unitDao.updateUnitStatus(unitId, UnitStatus.OCCUPIED.name)
@@ -635,6 +862,7 @@ class PropertyRepository(
                     existingInstallments = existingInstallments.map { it.toDomain() },
                     newLeaseEndMillis = newEndMillis,
                     newRentAmountHalalas = MoneyHalala.toHalalas(newRentAmount),
+                    effectiveFromDate = RiyadhDate.fromEpochMillis(targetSchedule.leaseEndMillis),
                     reason = "Contract renewed via AqarPlus",
                     tenantNameSnapshot = updated.fullName,
                     propertyNameSnapshot = prop?.name ?: "",
@@ -682,11 +910,22 @@ class PropertyRepository(
 
     suspend fun deleteTenant(tenant: TenantEntity) {
         database.withTransaction {
-            tenant.unitId?.let { unitId ->
-                val unit = unitDao.getUnitById(unitId)
-                if (unit != null && unit.statusEnum == UnitStatus.OCCUPIED) {
-                    unitDao.updateUnitStatus(unitId, UnitStatus.VACANT.name)
+            val otherActiveUnitIds = tenantDao.getAllTenantsOnce()
+                .asSequence()
+                .filter { it.id != tenant.id && it.isActive }
+                .flatMap { it.allUnitIds.asSequence() }
+                .toSet()
+            tenant.allUnitIds.forEach { unitId ->
+                if (unitId !in otherActiveUnitIds) {
+                    val unit = unitDao.getUnitById(unitId)
+                    if (unit != null && unit.statusEnum == UnitStatus.OCCUPIED) {
+                        unitDao.updateUnitStatus(unitId, UnitStatus.VACANT.name)
+                    }
                 }
+            }
+            leaseGroupDao.getBySourceKey("LOCAL_MULTI_UNIT", "TENANT_GROUP_${tenant.id}")?.let { group ->
+                leaseGroupDao.deleteCrossRefsForGroup(group.id)
+                leaseGroupDao.deleteLeaseGroup(group)
             }
             tenantDao.deleteTenant(tenant)
         }
@@ -700,10 +939,17 @@ class PropertyRepository(
     ) {
         val isEn = languageCode == "en"
         database.withTransaction {
-            tenant.unitId?.let { unitId ->
-                val unit = unitDao.getUnitById(unitId)
-                if (unit != null && unit.statusEnum == UnitStatus.OCCUPIED) {
-                    unitDao.updateUnitStatus(unitId, UnitStatus.VACANT.name)
+            val otherActiveUnitIds = tenantDao.getAllTenantsOnce()
+                .asSequence()
+                .filter { it.id != tenant.id && it.isActive }
+                .flatMap { it.allUnitIds.asSequence() }
+                .toSet()
+            tenant.allUnitIds.forEach { unitId ->
+                if (unitId !in otherActiveUnitIds) {
+                    val unit = unitDao.getUnitById(unitId)
+                    if (unit != null && unit.statusEnum == UnitStatus.OCCUPIED) {
+                        unitDao.updateUnitStatus(unitId, UnitStatus.VACANT.name)
+                    }
                 }
             }
             tenantDao.updateTenant(
@@ -1243,19 +1489,280 @@ class PropertyRepository(
         return updatedSchedule
     }
 
+    private fun resolveUnpaidPaymentStatus(
+        dueDateMillis: Long,
+        referenceMillis: Long = System.currentTimeMillis()
+    ): PaymentStatus {
+        val localPast = NotificationPlanner.startOfDay(dueDateMillis) < NotificationPlanner.startOfDay(referenceMillis)
+        return if (localPast) PaymentStatus.OVERDUE else PaymentStatus.PENDING
+    }
+
+    private suspend fun syncTenantPaymentsAndScheduleLocked(
+        savedTenant: TenantEntity,
+        unit: UnitEntity?,
+        property: PropertyEntity?,
+        customItems: List<CustomScheduleDraft>,
+        firstDueDateMillis: Long?,
+        languageCode: String,
+        replaceUnpaidExisting: Boolean
+    ) {
+        val isEn = languageCode == "en"
+        val now = System.currentTimeMillis()
+        val propName = property?.name ?: ""
+        val unitNum = if (savedTenant.allUnitIds.size > 1) {
+            savedTenant.allUnitIds.mapNotNull { unitDao.getUnitById(it)?.unitNumber }.joinToString("، ")
+        } else {
+            unit?.unitNumber ?: ""
+        }
+        val sortedCustomItems = customItems.sortedBy { it.dueDateMillis }
+        val existingPaid = if (replaceUnpaidExisting) {
+            paymentDao.getAllPaymentsOnce().filter { it.tenantId == savedTenant.id && it.statusEnum == PaymentStatus.PAID }
+        } else {
+            emptyList()
+        }
+        val matchedPaidIds = mutableSetOf<Long>()
+        fun isAlreadyCoveredByPaid(category: String, dueMillis: Long): Boolean {
+            val targetDay = RiyadhDate.fromEpochMillis(dueMillis)
+            val match = existingPaid.firstOrNull { p ->
+                p.id !in matchedPaidIds &&
+                    p.category == category &&
+                    RiyadhDate.fromEpochMillis(p.dueDateMillis) == targetDay
+            } ?: return false
+            matchedPaidIds.add(match.id)
+            return true
+        }
+
+        if (replaceUnpaidExisting) {
+            paymentDao.deleteUnpaidForTenant(savedTenant.id)
+        }
+
+        val newPayments = mutableListOf<PaymentEntity>()
+        if (savedTenant.brokerageFee > 0.0 && !isAlreadyCoveredByPaid(PaymentCategory.BROKERAGE_FEE.name, savedTenant.leaseStartMillis)) {
+            newPayments.add(
+                PaymentEntity(
+                    receiptNumber = generateReceiptNumber("FEE"),
+                    tenantId = savedTenant.id,
+                    tenantNameSnapshot = savedTenant.fullName,
+                    propertyId = savedTenant.propertyId ?: unit?.propertyId,
+                    propertyNameSnapshot = propName,
+                    unitId = savedTenant.unitId,
+                    unitNumberSnapshot = unitNum,
+                    category = PaymentCategory.BROKERAGE_FEE.name,
+                    amount = savedTenant.brokerageFee,
+                    dueDateMillis = savedTenant.leaseStartMillis,
+                    status = resolveUnpaidPaymentStatus(savedTenant.leaseStartMillis, now).name,
+                    notes = if (isEn) "Contract brokerage commission fee" else "عمولة السعي / الوساطة للعقد"
+                )
+            )
+        }
+
+        if (savedTenant.cycleEnum == PaymentCycle.CUSTOM && sortedCustomItems.isNotEmpty()) {
+            sortedCustomItems.forEachIndexed { idx, item ->
+                if (!isAlreadyCoveredByPaid(PaymentCategory.RENT.name, item.dueDateMillis)) {
+                    newPayments.add(
+                        PaymentEntity(
+                            receiptNumber = generateReceiptNumber("SCH-${idx + 1}"),
+                            tenantId = savedTenant.id,
+                            tenantNameSnapshot = savedTenant.fullName,
+                            propertyId = savedTenant.propertyId ?: unit?.propertyId,
+                            propertyNameSnapshot = propName,
+                            unitId = savedTenant.unitId,
+                            unitNumberSnapshot = unitNum,
+                            category = PaymentCategory.RENT.name,
+                            amount = item.amount,
+                            dueDateMillis = item.dueDateMillis,
+                            status = resolveUnpaidPaymentStatus(item.dueDateMillis, now).name,
+                            notes = item.label.ifBlank { if (isEn) "Scheduled Payment" else "دفعة مجدولة" }
+                        )
+                    )
+                }
+            }
+        } else if (savedTenant.rentAmount > 0.0) {
+            val effectiveFirstDueMillis = firstDueDateMillis ?: savedTenant.leaseStartMillis
+            val previewPlan = InstallmentScheduleGenerator.generate(
+                ScheduleGenerationRequest(
+                    scheduleKey = "TENANT_${savedTenant.id}",
+                    tenantId = savedTenant.id,
+                    propertyId = savedTenant.propertyId ?: unit?.propertyId,
+                    unitId = savedTenant.unitId,
+                    tenantNameSnapshot = savedTenant.fullName,
+                    propertyNameSnapshot = propName,
+                    unitNumberSnapshot = unitNum,
+                    leaseStartMillis = savedTenant.leaseStartMillis,
+                    leaseEndMillis = savedTenant.leaseEndMillis,
+                    cycle = savedTenant.cycleEnum,
+                    amountHalalas = MoneyHalala.toHalalas(savedTenant.rentAmount),
+                    amountMode = ScheduleAmountMode.PER_INSTALLMENT,
+                    partialFinalPolicy = PartialFinalInstallmentPolicy.INCLUDE_FULL_PERIOD,
+                    firstDueDateMillis = effectiveFirstDueMillis,
+                    allowHistoricalDates = true,
+                    languageCode = languageCode
+                )
+            )
+            val rentInstallments = previewPlan.installments.filter { it.category == PaymentCategory.RENT }
+            if (rentInstallments.isNotEmpty()) {
+                rentInstallments.forEachIndexed { idx, inst ->
+                    val slotDueMillis = if (idx == 0) {
+                        effectiveFirstDueMillis
+                    } else {
+                        inst.dueDate.toStartOfDayMillis() + 12 * 3_600_000L
+                    }
+                    if (!isAlreadyCoveredByPaid(PaymentCategory.RENT.name, slotDueMillis)) {
+                        newPayments.add(
+                            PaymentEntity(
+                                receiptNumber = generateReceiptNumber("RNT-${idx + 1}"),
+                                tenantId = savedTenant.id,
+                                tenantNameSnapshot = savedTenant.fullName,
+                                propertyId = savedTenant.propertyId ?: unit?.propertyId,
+                                propertyNameSnapshot = propName,
+                                unitId = savedTenant.unitId,
+                                unitNumberSnapshot = unitNum,
+                                category = PaymentCategory.RENT.name,
+                                amount = MoneyHalala.toBigDecimalMajor(inst.expectedHalalas).toDouble(),
+                                dueDateMillis = slotDueMillis,
+                                status = resolveUnpaidPaymentStatus(slotDueMillis, now).name,
+                                notes = inst.title
+                            )
+                        )
+                    }
+                }
+            } else if (!isAlreadyCoveredByPaid(PaymentCategory.RENT.name, effectiveFirstDueMillis)) {
+                newPayments.add(
+                    PaymentEntity(
+                        receiptNumber = generateReceiptNumber("RNT"),
+                        tenantId = savedTenant.id,
+                        tenantNameSnapshot = savedTenant.fullName,
+                        propertyId = savedTenant.propertyId ?: unit?.propertyId,
+                        propertyNameSnapshot = propName,
+                        unitId = savedTenant.unitId,
+                        unitNumberSnapshot = unitNum,
+                        category = PaymentCategory.RENT.name,
+                        amount = savedTenant.rentAmount,
+                        dueDateMillis = effectiveFirstDueMillis,
+                        status = resolveUnpaidPaymentStatus(effectiveFirstDueMillis, now).name,
+                        notes = if (isEn) {
+                            "Rent payment (${savedTenant.cycleEnum.localizedLabel("en")})"
+                        } else {
+                            "دفعة إيجار (${savedTenant.cycleEnum.arabicLabel})"
+                        }
+                    )
+                )
+            }
+        }
+
+        if (newPayments.isNotEmpty()) {
+            paymentDao.insertPayments(newPayments)
+        }
+
+        val existingSchedules = paymentScheduleDao.getSchedulesForTenantOnce(savedTenant.id)
+        val targetSchedule = existingSchedules.firstOrNull { it.isActive } ?: existingSchedules.firstOrNull()
+        if (targetSchedule == null) {
+            syncNewContractScheduleLockedFromDrafts(
+                tenant = savedTenant,
+                unit = unit,
+                property = property,
+                customItems = sortedCustomItems,
+                languageCode = languageCode,
+                firstDueDateMillis = firstDueDateMillis
+            )
+        } else {
+            val existingInstallments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
+            val hasAnyCollected = existingInstallments.any {
+                it.collectedHalalas > 0L ||
+                    it.status == InstallmentStatus.PAID.name ||
+                    it.status == InstallmentStatus.PARTIALLY_PAID.name
+            }
+            val effectiveBoundaryMillis = firstDueDateMillis ?: savedTenant.leaseStartMillis
+            val domainSchedule = if (hasAnyCollected) {
+                targetSchedule.toDomain()
+            } else {
+                targetSchedule.toDomain().copy(
+                    leaseStartMillis = savedTenant.leaseStartMillis,
+                    anchorDayOfMonth = RiyadhDate.fromEpochMillis(effectiveBoundaryMillis).dayOfMonth
+                )
+            }
+            val outcome = ContractScheduleLifecycleEngine.modifyOrRenewSchedule(
+                existingSchedule = domainSchedule,
+                existingInstallments = existingInstallments.map { it.toDomain() },
+                newLeaseEndMillis = savedTenant.leaseEndMillis,
+                newRentAmountHalalas = MoneyHalala.toHalalas(savedTenant.rentAmount.coerceAtLeast(0.0)),
+                newCycle = savedTenant.cycleEnum,
+                partialFinalPolicy = PartialFinalInstallmentPolicy.INCLUDE_FULL_PERIOD,
+                customFutureItems = sortedCustomItems.map {
+                    CustomInstallmentSpec(
+                        dueDateMillis = it.dueDateMillis,
+                        amountHalalas = MoneyHalala.toHalalas(it.amount),
+                        label = it.label
+                    )
+                },
+                effectiveFromDate = RiyadhDate.fromEpochMillis(effectiveBoundaryMillis),
+                reason = "Tenant schedule updated",
+                tenantNameSnapshot = savedTenant.fullName,
+                propertyNameSnapshot = propName,
+                unitNumberSnapshot = unitNum,
+                languageCode = languageCode,
+                nowMillis = now
+            )
+            if (outcome is ScheduleModificationOutcome.Success) {
+                val updatedScheduleEntity = outcome.updatedSchedule.toEntity().let {
+                    if (hasAnyCollected) it.copy(id = targetSchedule.id)
+                    else it.copy(
+                        id = targetSchedule.id,
+                        leaseStartMillis = savedTenant.leaseStartMillis,
+                        anchorDayOfMonth = RiyadhDate.fromEpochMillis(effectiveBoundaryMillis).dayOfMonth
+                    )
+                }
+                paymentScheduleDao.updateSchedule(updatedScheduleEntity)
+                val existingByKey = existingInstallments.associateBy { it.installmentKey }
+                val resultingKeys = outcome.resultingInstallments.mapTo(mutableSetOf()) { it.installmentKey }
+                for (existingInst in existingInstallments) {
+                    if (existingInst.installmentKey !in resultingKeys &&
+                        existingInst.collectedHalalas == 0L &&
+                        paymentCollectionDao.getAllocatedSumForInstallmentOnce(existingInst.id) == 0L
+                    ) {
+                        scheduledInstallmentDao.updateInstallment(
+                            existingInst.copy(
+                                status = InstallmentStatus.CANCELLED.name,
+                                cancelledAtMillis = now,
+                                cancellationReason = "Superseded by tenant schedule update",
+                                updatedAtMillis = now
+                            )
+                        )
+                    }
+                }
+                for (rec in outcome.resultingInstallments) {
+                    val existingInst = existingByKey[rec.installmentKey]
+                    if (existingInst != null) {
+                        scheduledInstallmentDao.updateInstallment(
+                            rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
+                                .copy(id = existingInst.id)
+                        )
+                    } else {
+                        scheduledInstallmentDao.insertInstallment(
+                            rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
+                        )
+                    }
+                }
+                contractScheduleAuditDao.insertAuditLog(outcome.auditEntry.toEntity(resolvedScheduleId = targetSchedule.id))
+            }
+        }
+    }
+
     private suspend fun syncNewContractScheduleLocked(
         tenant: TenantEntity,
         unit: UnitEntity?,
         property: PropertyEntity?,
         customItems: List<CustomInstallmentSpec>,
-        languageCode: String
+        languageCode: String,
+        firstDueDateMillis: Long? = null
     ) {
         syncNewContractScheduleLockedFromDrafts(
             tenant = tenant,
             unit = unit,
             property = property,
             customItems = customItems.map { CustomScheduleDraft(dueDateMillis = it.dueDateMillis, amount = it.amountHalalas / 100.0, label = it.label) },
-            languageCode = languageCode
+            languageCode = languageCode,
+            firstDueDateMillis = firstDueDateMillis
         )
     }
 
@@ -1265,7 +1772,8 @@ class PropertyRepository(
         unit: UnitEntity?,
         property: PropertyEntity?,
         customItems: List<CustomScheduleDraft>,
-        languageCode: String
+        languageCode: String,
+        firstDueDateMillis: Long? = null
     ) {
         val scheduleKey = "TENANT_${tenant.id}"
         if (paymentScheduleDao.getByScheduleKey(scheduleKey) != null) return
@@ -1287,9 +1795,10 @@ class PropertyRepository(
                 cycle = tenant.cycleEnum,
                 amountHalalas = rentHalalas,
                 amountMode = ScheduleAmountMode.PER_INSTALLMENT,
-                partialFinalPolicy = PartialFinalInstallmentPolicy.EXCLUDE_PARTIAL_TAIL,
+                partialFinalPolicy = PartialFinalInstallmentPolicy.INCLUDE_FULL_PERIOD,
+                firstDueDateMillis = firstDueDateMillis,
                 allowHistoricalDates = true,
-                customItems = customItems.map {
+                customItems = customItems.sortedBy { it.dueDateMillis }.map {
                     CustomInstallmentSpec(
                         dueDateMillis = it.dueDateMillis,
                         amountHalalas = MoneyHalala.toHalalas(it.amount),
@@ -1320,16 +1829,20 @@ class PropertyRepository(
         if (amountHalalas <= 0L) return
 
         val paidAt = payment.paidDateMillis ?: payment.createdAt.takeIf { it > 0L } ?: payment.dueDateMillis
-        val candidateInstallment = payment.tenantId?.let { tid ->
+        val paymentDueIso = RiyadhDate.fromEpochMillis(payment.dueDateMillis).toIsoDate()
+        val eligibleInstallments = payment.tenantId?.let { tid ->
             scheduledInstallmentDao.getInstallmentsForTenantOnce(tid)
                 .filter { it.status != InstallmentStatus.CANCELLED.name && it.category == payment.category }
-                .firstOrNull { inst ->
+                .filter { inst ->
                     val alreadyAllocated = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
                     val remaining = (inst.expectedHalalas - alreadyAllocated).coerceAtLeast(0L)
                     (inst.legacyPaymentId == payment.id || remaining == amountHalalas) &&
                         remaining >= amountHalalas
                 }
-        }
+        }.orEmpty()
+        val candidateInstallment = eligibleInstallments.firstOrNull { it.legacyPaymentId == payment.id }
+            ?: eligibleInstallments.firstOrNull { it.dueDateIso == paymentDueIso }
+            ?: eligibleInstallments.firstOrNull()
 
         if (candidateInstallment != null) {
             val insertedTx = PaymentCollectionTransactionEntity(
@@ -1539,7 +2052,8 @@ class PropertyRepository(
         approvalNote: String = "",
         customItems: List<CustomScheduleDraft> = emptyList(),
         generateInitialSchedulePayments: Boolean = true,
-        languageCode: String = "ar"
+        languageCode: String = "ar",
+        firstDueDateMillis: Long? = null
     ): LeadApprovalResult {
         val isEn = languageCode == "en"
         val cleanedName = lead.fullName.trim()
@@ -1644,9 +2158,10 @@ class PropertyRepository(
             val savedTenantId = tenantDao.insertTenant(newTenant)
             unitDao.updateUnitStatus(unit.id, UnitStatus.OCCUPIED.name)
 
-            if (paymentCycle == PaymentCycle.CUSTOM && customItems.isNotEmpty()) {
+            val sortedCustomItems = customItems.sortedBy { it.dueDateMillis }
+            if (paymentCycle == PaymentCycle.CUSTOM && sortedCustomItems.isNotEmpty()) {
                 customScheduleDao.insertAll(
-                    customItems.map {
+                    sortedCustomItems.map {
                         CustomScheduleItemEntity(
                             tenantId = savedTenantId,
                             dueDateMillis = it.dueDateMillis,
@@ -1657,76 +2172,26 @@ class PropertyRepository(
                 )
             }
 
+            val savedTenantWithId = newTenant.copy(id = savedTenantId)
             if (generateInitialSchedulePayments) {
-                val propName = property?.name ?: ""
-                val newPayments = mutableListOf<PaymentEntity>()
-                if (newTenant.brokerageFee > 0.0) {
-                    newPayments.add(
-                        PaymentEntity(
-                            receiptNumber = generateReceiptNumber("FEE"),
-                            tenantId = savedTenantId,
-                            tenantNameSnapshot = newTenant.fullName,
-                            propertyId = unit.propertyId,
-                            propertyNameSnapshot = propName,
-                            unitId = unit.id,
-                            unitNumberSnapshot = unit.unitNumber,
-                            category = PaymentCategory.BROKERAGE_FEE.name,
-                            amount = newTenant.brokerageFee,
-                            dueDateMillis = leaseStartMillis,
-                            status = PaymentStatus.PENDING.name,
-                            notes = if (isEn) "Contract brokerage commission fee" else "عمولة السعي / الوساطة للعقد"
-                        )
-                    )
-                }
-                if (paymentCycle == PaymentCycle.CUSTOM && customItems.isNotEmpty()) {
-                    customItems.forEachIndexed { idx, item ->
-                        val status = if (item.dueDateMillis < now - DAY_MILLIS) {
-                            PaymentStatus.OVERDUE.name
-                        } else {
-                            PaymentStatus.PENDING.name
-                        }
-                        newPayments.add(
-                            PaymentEntity(
-                                receiptNumber = generateReceiptNumber("SCH-${idx + 1}"),
-                                tenantId = savedTenantId,
-                                tenantNameSnapshot = newTenant.fullName,
-                                propertyId = unit.propertyId,
-                                propertyNameSnapshot = propName,
-                                unitId = unit.id,
-                                unitNumberSnapshot = unit.unitNumber,
-                                category = PaymentCategory.RENT.name,
-                                amount = item.amount,
-                                dueDateMillis = item.dueDateMillis,
-                                status = status,
-                                notes = item.label
-                            )
-                        )
-                    }
-                } else if (finalRent > 0.0) {
-                    newPayments.add(
-                        PaymentEntity(
-                            receiptNumber = generateReceiptNumber("RNT"),
-                            tenantId = savedTenantId,
-                            tenantNameSnapshot = newTenant.fullName,
-                            propertyId = unit.propertyId,
-                            propertyNameSnapshot = propName,
-                            unitId = unit.id,
-                            unitNumberSnapshot = unit.unitNumber,
-                            category = PaymentCategory.RENT.name,
-                            amount = finalRent,
-                            dueDateMillis = leaseStartMillis,
-                            status = PaymentStatus.PENDING.name,
-                            notes = if (isEn) {
-                                "Rent payment (${paymentCycle.localizedLabel("en")})"
-                            } else {
-                                "دفعة إيجار (${paymentCycle.arabicLabel})"
-                            }
-                        )
-                    )
-                }
-                if (newPayments.isNotEmpty()) {
-                    paymentDao.insertPayments(newPayments)
-                }
+                syncTenantPaymentsAndScheduleLocked(
+                    savedTenant = savedTenantWithId,
+                    unit = unit,
+                    property = property,
+                    customItems = sortedCustomItems,
+                    firstDueDateMillis = firstDueDateMillis,
+                    languageCode = languageCode,
+                    replaceUnpaidExisting = false
+                )
+            } else {
+                syncNewContractScheduleLockedFromDrafts(
+                    tenant = savedTenantWithId,
+                    unit = unit,
+                    property = property,
+                    customItems = sortedCustomItems,
+                    languageCode = languageCode,
+                    firstDueDateMillis = firstDueDateMillis
+                )
             }
 
             val baseLead = existingDbLead ?: lead
@@ -1760,14 +2225,6 @@ class PropertyRepository(
                 marketingLeadDao.updateLead(approvedLead)
                 approvedLead.id
             }
-
-            syncNewContractScheduleLockedFromDrafts(
-                tenant = newTenant.copy(id = savedTenantId),
-                unit = unit,
-                property = property,
-                customItems = customItems,
-                languageCode = languageCode
-            )
 
             LeadApprovalResult.Success(
                 leadId = savedLeadId,
@@ -1951,6 +2408,9 @@ class PropertyRepository(
         customFontName: String? = null
     ) = settingsDataStore.updateFontPreference(appFontKey, customFontPath, customFontName)
 
+    suspend fun updateFontScale(fontScale: Float) =
+        settingsDataStore.updateFontScale(fontScale)
+
     suspend fun copyCustomFontFromUri(uri: Uri): Pair<String, String>? =
         withContext(Dispatchers.IO) {
             try {
@@ -2092,6 +2552,8 @@ class PropertyRepository(
             leaseGroupDao.deleteAllCrossRefs()
             personUnitRoleDao.deleteAll()
             leaseGroupDao.deleteAllLeaseGroups()
+            legalActionEventDao.deleteAll()
+            legalActionDao.deleteAll()
             formDraftDao.deleteAll()
             notificationLogDao.deleteAll()
             userAccountDao.deleteAll()
@@ -2124,6 +2586,27 @@ class PropertyRepository(
             if (snapshot.importBatches.isNotEmpty()) importBatchDao.insertBatches(snapshot.importBatches)
             if (snapshot.importItemLogs.isNotEmpty()) importBatchDao.insertItemLogs(snapshot.importItemLogs)
             if (snapshot.formDrafts.isNotEmpty()) formDraftDao.insertDrafts(snapshot.formDrafts)
+
+            if (snapshot.legalActions.isNotEmpty()) {
+                val validTenantIds = tenantDao.getAllTenantsOnce().mapTo(mutableSetOf()) { it.id }
+                val legalActionIdMap = linkedMapOf<Long, Long>()
+                for (la in snapshot.legalActions) {
+                    if (la.tenantId !in validTenantIds) continue
+                    val insertedId = legalActionDao.insertLegalAction(la)
+                    val finalId = if (la.id > 0L) la.id else insertedId
+                    legalActionIdMap[la.id] = finalId
+                }
+                if (snapshot.legalActionEvents.isNotEmpty()) {
+                    val validEvents = snapshot.legalActionEvents.mapNotNull { ev ->
+                        val resolvedActionId = legalActionIdMap[ev.legalActionId] ?: return@mapNotNull null
+                        if (ev.tenantId !in validTenantIds) return@mapNotNull null
+                        ev.copy(legalActionId = resolvedActionId)
+                    }
+                    if (validEvents.isNotEmpty()) {
+                        legalActionEventDao.insertEvents(validEvents)
+                    }
+                }
+            }
 
             val isLegacyBackup = snapshot.sourceSchemaVersion < BackupManager.CURRENT_SCHEMA_VERSION ||
                 (
@@ -2515,6 +2998,8 @@ class PropertyRepository(
             leaseGroupDao.deleteAllCrossRefs()
             personUnitRoleDao.deleteAll()
             leaseGroupDao.deleteAllLeaseGroups()
+            legalActionEventDao.deleteAll()
+            legalActionDao.deleteAll()
             formDraftDao.deleteAll()
             notificationLogDao.deleteAll()
             communicationTemplateDao.deleteAll()
@@ -2542,6 +3027,8 @@ class PropertyRepository(
             leaseGroupDao.deleteAllCrossRefs()
             personUnitRoleDao.deleteAll()
             leaseGroupDao.deleteAllLeaseGroups()
+            legalActionEventDao.deleteAll()
+            legalActionDao.deleteAll()
             formDraftDao.deleteAll()
             notificationLogDao.deleteAll()
             userAccountDao.deleteAll()
@@ -2579,6 +3066,8 @@ class PropertyRepository(
             leaseGroupDao.deleteAllCrossRefs()
             personUnitRoleDao.deleteAll()
             leaseGroupDao.deleteAllLeaseGroups()
+            legalActionEventDao.deleteAll()
+            legalActionDao.deleteAll()
             notificationLogDao.deleteAll()
             taskEventDao.deleteAll()
             marketingLeadDao.deleteAll()
@@ -2941,12 +3430,69 @@ class PropertyRepository(
                     invokeFailureHook = false
                 )
             }
+
+            val t2OverduePayment = paymentDao.getAllPaymentsOnce()
+                .firstOrNull { it.tenantId == t2 && it.status == PaymentStatus.OVERDUE.name }
+            val t2OverdueInstallment = scheduledInstallmentDao.getAllInstallmentsOnce()
+                .firstOrNull { it.tenantId == t2 && it.status != InstallmentStatus.PAID.name && it.status != InstallmentStatus.CANCELLED.name }
+            val sampleLegalId = legalActionDao.insertLegalAction(
+                LegalActionEntity(
+                    tenantId = t2,
+                    propertyId = p1Id,
+                    unitId = u2,
+                    ejarContractNumberSnapshot = "EJ-103847210",
+                    unitNumberSnapshot = "102",
+                    propertyNameSnapshot = "برج النخيل السكني",
+                    actionType = LegalActionType.ENFORCEMENT_REQUEST.name,
+                    title = "طلب تنفيذ سند لأمر / إيجار متأخر",
+                    caseOrRequestNumber = "EXEC-46-10982",
+                    authorityName = "محكمة التنفيذ بالرياض",
+                    financialPeriodLabel = "إيجار الشهر المتأخر",
+                    periodStartMillis = tenDaysAgo,
+                    periodEndMillis = now,
+                    claimedAmount = 3200.0,
+                    linkedInstallmentIdsJoined = t2OverdueInstallment?.id?.toString().orEmpty(),
+                    linkedPaymentIdsJoined = t2OverduePayment?.id?.toString().orEmpty(),
+                    status = LegalActionStatus.NOTICE_SENT.name,
+                    actionDateMillis = tenDaysAgo,
+                    nextFollowUpDateMillis = in15Days,
+                    notes = "مرتبط بسند الإيجار المتأخر للوحدة 102 دون احتساب مديونية مكررة.",
+                    createdAt = tenDaysAgo,
+                    updatedAt = now
+                )
+            )
+            legalActionEventDao.insertEvents(
+                listOf(
+                    LegalActionEventEntity(
+                        legalActionId = sampleLegalId,
+                        tenantId = t2,
+                        eventType = LegalEventType.CREATED.name,
+                        eventTitle = "إصدار إنذار سداد رسمي للمستأجر",
+                        stageStatus = LegalActionStatus.OPEN.name,
+                        resultSummary = "تم إعداد مطالبة الإيجار المتأخر بقيمة 3,200",
+                        eventDateMillis = tenDaysAgo,
+                        notes = "توجيه إشعار عبر إيجار والواتساب"
+                    ),
+                    LegalActionEventEntity(
+                        legalActionId = sampleLegalId,
+                        tenantId = t2,
+                        eventType = LegalEventType.NOTICE_SERVED.name,
+                        eventTitle = "تبليغ الإنذار وتجهيز ملف محكمة التنفيذ",
+                        stageStatus = LegalActionStatus.NOTICE_SENT.name,
+                        resultSummary = "بانتظار السداد خلال المهلة النظامية قبل الرفع للتنفيذ",
+                        eventDateMillis = now,
+                        nextFollowUpDateMillis = in15Days,
+                        notes = "متابعة السداد أو الرفع المباشر في الموعد المحدد"
+                    )
+                )
+            )
         }
     }
 
     private fun generateReceiptNumber(prefix: String): String {
         val tail = (System.currentTimeMillis() % 100000).toString().padStart(5, '0')
-        return "$prefix-$tail"
+        val seq = (receiptSeq.getAndIncrement() % 1000).toString().padStart(3, '0')
+        return "$prefix-$tail-$seq"
     }
 
     companion object {

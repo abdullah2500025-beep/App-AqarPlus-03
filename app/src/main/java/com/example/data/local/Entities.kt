@@ -7,9 +7,29 @@ import androidx.room.PrimaryKey
 
 enum class PropertyType(val arabicLabel: String) {
     APARTMENT_BUILDING("عمارة سكنية"),
+    RESIDENTIAL_COMPLEX("مجمع سكني"),
     VILLA_COMPLEX("مجمع فلل"),
+    VILLA("فيلا"),
+    DUPLEX("دوبلكس"),
+    RESIDENTIAL_TOWER("برج سكني"),
     COMMERCIAL("مبنى تجاري"),
-    MIXED("سكني تجاري")
+    MIXED("سكني تجاري"),
+    WAREHOUSE("مستودع / معرض")
+}
+
+enum class UnitNumberingStyle(
+    val arabicLabel: String,
+    val englishLabel: String,
+    val examplePreview: String
+) {
+    SEQUENTIAL_SIMPLE("1، 2، 3 (تسلسلي)", "1, 2, 3 (Sequential)", "1, 2, 3"),
+    SEQUENTIAL_PADDED("01، 02، 03 (تسلسلي بصفر)", "01, 02, 03 (Zero-padded)", "01, 02, 03"),
+    FLOOR_BASED("101، 102، 201 (حسب الدور)", "101, 102, 201 (By Floor)", "101, 102, 201")
+}
+
+enum class AcType(val arabicLabel: String, val englishLabel: String) {
+    WINDOW("شباك", "Window AC"),
+    SPLIT("سبليت", "Split AC")
 }
 
 enum class UnitStatus(val arabicLabel: String) {
@@ -32,11 +52,24 @@ enum class RentBasis(val arabicLabel: String) {
 
 enum class PaymentCycle(val arabicLabel: String, val monthsInterval: Int) {
     MONTHLY("شهري", 1),
-    QUARTERLY("ربع سنوي (كل 3 أشهر)", 3),
-    SEMI_ANNUALLY("نصف سنوي (كل 6 أشهر)", 6),
+    QUARTERLY("ربع سنوي", 3),
+    SEMI_ANNUALLY("نصف سنوي", 6),
     ANNUALLY("سنوي", 12),
     CUSTOM("جدول مخصص", 0)
 }
+
+enum class TenantType(val arabicLabel: String, val englishLabel: String) {
+    INDIVIDUAL("فرد", "Individual"),
+    COMPANY("شركة", "Company")
+}
+
+data class ResponsiblePersonDraft(
+    val id: Long = 0L,
+    val name: String = "",
+    val phone: String = "",
+    val role: UnitPersonRole = UnitPersonRole.CONTACT_PERSON,
+    val notes: String = ""
+)
 
 enum class PaymentCategory(val arabicLabel: String) {
     RENT("إيجار"),
@@ -92,6 +125,11 @@ data class PropertyEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val imagePath: String = "",
     val cardColorKey: String = PropertyCardColor.DEFAULT.name,
+    val city: String = "",
+    val district: String = "",
+    val hideIneligibleUnits: Boolean = false,
+    val unitNumberingStyle: String = UnitNumberingStyle.FLOOR_BASED.name,
+    val floorUnitCountsJoined: String = "",
     val sourceSystem: String = "",
     val sourceListId: String = "",
     val sourceKey: String? = null,
@@ -103,8 +141,37 @@ data class PropertyEntity(
         get() = PropertyType.entries.find { it.name == propertyType } ?: PropertyType.APARTMENT_BUILDING
     val cardColorEnum: PropertyCardColor
         get() = PropertyCardColor.fromKey(cardColorKey)
+    val numberingStyleEnum: UnitNumberingStyle
+        get() = UnitNumberingStyle.entries.find { it.name == unitNumberingStyle } ?: UnitNumberingStyle.FLOOR_BASED
     val isImportedFromMicrosoft: Boolean
         get() = sourceSystem == "MICROSOFT_TODO"
+
+    val effectiveLocation: String
+        get() {
+            val parts = listOf(city.trim(), district.trim()).filter { it.isNotBlank() }
+            return if (parts.isNotEmpty()) parts.joinToString(" - ") else location.trim()
+        }
+
+    fun parsedFloorUnitCounts(): List<Int> = UnitNumberingHelper.parseFloorUnitCounts(floorUnitCountsJoined)
+
+    companion object {
+        fun splitLocation(rawLocation: String): Pair<String, String> {
+            val clean = rawLocation.trim()
+            if (clean.isBlank()) return "" to ""
+            val separatorRegex = Regex("\\s*[-•،/|]\\s*")
+            val parts = clean.split(separatorRegex, limit = 2).map { it.trim() }.filter { it.isNotBlank() }
+            return when (parts.size) {
+                0 -> "" to ""
+                1 -> parts[0] to ""
+                else -> parts[0] to parts[1]
+            }
+        }
+
+        fun composeLocation(city: String, district: String, fallbackLocation: String = ""): String {
+            val parts = listOf(city.trim(), district.trim()).filter { it.isNotBlank() }
+            return if (parts.isNotEmpty()) parts.joinToString(" - ") else fallbackLocation.trim()
+        }
+    }
 }
 
 @Entity(
@@ -131,6 +198,12 @@ data class UnitEntity(
     val rentAmount: Double,
     val rentBasis: String = RentBasis.ANNUAL.name,
     val notes: String = "",
+    val roomsCount: Int? = null,
+    val bathroomsCount: Int? = null,
+    val kitchensCount: Int? = null,
+    val hallsCount: Int? = null,
+    val hasAc: Boolean? = null,
+    val acType: String = "",
     val sourceSystem: String = "",
     val sourceListId: String = "",
     val sourceTaskId: String = "",
@@ -143,8 +216,13 @@ data class UnitEntity(
         get() = UnitStatus.entries.find { it.name == status } ?: UnitStatus.VACANT
     val rentBasisEnum: RentBasis
         get() = RentBasis.entries.find { it.name == rentBasis } ?: RentBasis.ANNUAL
+    val acTypeEnum: AcType?
+        get() = AcType.entries.find { it.name == acType }
     val isImportedFromMicrosoft: Boolean
         get() = sourceSystem == "MICROSOFT_TODO"
+
+    val hasAnyPhysicalSpecs: Boolean
+        get() = roomsCount != null || bathroomsCount != null || kitchensCount != null || hallsCount != null || hasAc != null
 }
 
 object UnitNumberingHelper {
@@ -164,6 +242,7 @@ object UnitNumberingHelper {
     }
 
     fun floorArabicName(floorNumber: Int): String = when (floorNumber) {
+        0 -> "الأرضي"
         1 -> "الأول"
         2 -> "الثاني"
         3 -> "الثالث"
@@ -177,26 +256,34 @@ object UnitNumberingHelper {
         else -> "الدور $floorNumber"
     }
 
-    fun generateOrganizedUnits(
-        propertyId: Long,
-        propertyType: PropertyType,
+    fun generateFloorOptions(
         floorsCount: Int,
-        targetTotalUnits: Int,
-        existingUnitNumbers: Collection<String> = emptyList(),
-        defaultRentAmount: Double = 0.0,
-        defaultRentBasis: RentBasis = RentBasis.ANNUAL
-    ): List<UnitEntity> {
+        existingFloor: String? = null
+    ): List<String> {
+        val safeFloors = floorsCount.coerceIn(1, 200)
+        val options = linkedSetOf<String>()
+        options.add("الأرضي")
+        for (idx in 1..safeFloors) {
+            options.add(floorArabicName(idx))
+        }
+        if (!existingFloor.isNullOrBlank()) {
+            options.add(existingFloor.trim())
+        }
+        return options.toList()
+    }
+
+    fun parseFloorUnitCounts(joined: String): List<Int> {
+        if (joined.isBlank()) return emptyList()
+        return joined.split(',')
+            .mapNotNull { it.trim().toIntOrNull()?.coerceAtLeast(0) }
+    }
+
+    fun encodeFloorUnitCounts(counts: List<Int>): String =
+        counts.joinToString(",") { it.coerceAtLeast(0).toString() }
+
+    fun balancedFloorCounts(floorsCount: Int, targetTotalUnits: Int): List<Int> {
         val safeFloors = floorsCount.coerceIn(1, 200)
         val safeTarget = targetTotalUnits.coerceIn(1, 2000)
-        val existingCount = existingUnitNumbers.size
-        val unitsNeeded = (safeTarget - existingCount).coerceAtLeast(0)
-        if (unitsNeeded == 0) return emptyList()
-
-        val usedKeys = existingUnitNumbers
-            .map(::normalizeUnitKey)
-            .filter { it.isNotBlank() }
-            .toMutableSet()
-
         val countsPerFloor = IntArray(safeFloors)
         if (safeTarget <= safeFloors) {
             for (i in 0 until safeTarget) {
@@ -209,46 +296,185 @@ object UnitNumberingHelper {
                 countsPerFloor[i] = base + if (i < remainder) 1 else 0
             }
         }
+        return countsPerFloor.toList()
+    }
 
-        val maxPerFloor = countsPerFloor.maxOrNull() ?: 1
+    fun normalizeFloorUnitCounts(
+        floorsCount: Int,
+        targetTotalUnits: Int,
+        requestedCounts: List<Int>
+    ): List<Int> {
+        val safeFloors = floorsCount.coerceIn(1, 200)
+        val safeTarget = targetTotalUnits.coerceIn(1, 2000)
+        if (requestedCounts.isEmpty()) {
+            return balancedFloorCounts(safeFloors, safeTarget)
+        }
+        val result = IntArray(safeFloors)
+        var remainingBudget = safeTarget
+        for (i in 0 until safeFloors) {
+            val raw = requestedCounts.getOrNull(i)?.coerceAtLeast(0) ?: 0
+            val clamped = raw.coerceAtMost(remainingBudget)
+            result[i] = clamped
+            remainingBudget -= clamped
+        }
+        // If user left all floors at 0, fall back to balanced distribution
+        if (result.sum() == 0) {
+            return balancedFloorCounts(safeFloors, safeTarget)
+        }
+        return result.toList()
+    }
+
+    private fun formatSequentialNumber(seqIndex: Int, style: UnitNumberingStyle, totalUnits: Int): String {
+        return when (style) {
+            UnitNumberingStyle.SEQUENTIAL_SIMPLE -> seqIndex.toString()
+            UnitNumberingStyle.SEQUENTIAL_PADDED -> {
+                val width = if (totalUnits >= 100 || seqIndex >= 100) 3 else 2
+                seqIndex.toString().padStart(width, '0')
+            }
+            UnitNumberingStyle.FLOOR_BASED -> seqIndex.toString()
+        }
+    }
+
+    fun generateOrganizedUnits(
+        propertyId: Long,
+        propertyType: PropertyType,
+        floorsCount: Int,
+        targetTotalUnits: Int,
+        existingUnitNumbers: Collection<String> = emptyList(),
+        defaultRentAmount: Double = 0.0,
+        defaultRentBasis: RentBasis = RentBasis.ANNUAL,
+        numberingStyle: UnitNumberingStyle = UnitNumberingStyle.FLOOR_BASED,
+        floorUnitCounts: List<Int> = emptyList(),
+        existingUnits: Collection<UnitEntity> = emptyList()
+    ): List<UnitEntity> {
+        val safeFloors = floorsCount.coerceIn(1, 200)
+        val safeTarget = targetTotalUnits.coerceIn(1, 2000)
+        val combinedExistingNumbers = if (existingUnitNumbers.isNotEmpty()) {
+            existingUnitNumbers
+        } else {
+            existingUnits.map { it.unitNumber }
+        }
+        val existingCount = combinedExistingNumbers.size
+        val unitsNeeded = (safeTarget - existingCount).coerceAtLeast(0)
+        if (unitsNeeded == 0) return emptyList()
+
+        val usedKeys = combinedExistingNumbers
+            .map(::normalizeUnitKey)
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+
+        val countsPerFloor = normalizeFloorUnitCounts(
+            floorsCount = safeFloors,
+            targetTotalUnits = safeTarget,
+            requestedCounts = floorUnitCounts
+        ).toIntArray()
+
+        // If custom per-floor counts sum to less than safeTarget, distribute remaining slots
+        // sequentially from the last populated floor (or evenly) so unitsNeeded can always be fulfilled if needed,
+        // while keeping total capped at safeTarget.
+        val plannedSum = countsPerFloor.sum()
+        if (floorUnitCounts.isNotEmpty() && plannedSum < safeTarget) {
+            // Respect explicit floor distribution if it covers at least unitsNeeded;
+            // only if existing + planned < safeTarget would Pass 2 top up.
+        }
+
+        val maxPerFloor = (countsPerFloor.maxOrNull() ?: 1).coerceAtLeast(1)
         val floorStride = if (maxPerFloor >= 100) 1000 else 100
-        val useVillaPrefix = propertyType == PropertyType.VILLA_COMPLEX && safeFloors == 1
+        val useVillaPrefix = (propertyType == PropertyType.VILLA_COMPLEX || propertyType == PropertyType.VILLA) &&
+            safeFloors == 1 &&
+            numberingStyle == UnitNumberingStyle.FLOOR_BASED
         val safeRent = defaultRentAmount.coerceAtLeast(0.0)
 
         val generated = mutableListOf<UnitEntity>()
+        var seqCursor = 1
 
-        // Pass 1: Fill missing organized slots per floor (e.g. 101..10N, 201..20N)
+        fun nextUnitNumberForSlot(floorIdx: Int, slot: Int): String {
+            return when (numberingStyle) {
+                UnitNumberingStyle.SEQUENTIAL_SIMPLE,
+                UnitNumberingStyle.SEQUENTIAL_PADDED -> {
+                    while (true) {
+                        val candidate = formatSequentialNumber(seqCursor++, numberingStyle, safeTarget)
+                        val key = normalizeUnitKey(candidate)
+                        if (key !in usedKeys) {
+                            return candidate
+                        }
+                    }
+                    "" // unreachable
+                }
+                UnitNumberingStyle.FLOOR_BASED -> {
+                    if (useVillaPrefix) {
+                        "فيلا $slot"
+                    } else {
+                        (floorIdx * floorStride + slot).toString()
+                    }
+                }
+            }
+        }
+
+        // Count existing units per floor when existingUnits are supplied so edited buildings fill gaps per floor accurately
+        val existingByFloorName = existingUnits.groupBy { it.floor.trim() }
+
+        // Pass 1: Fill missing organized slots per floor
         for (floorIdx in 1..safeFloors) {
             if (generated.size >= unitsNeeded) break
             val targetOnFloor = countsPerFloor[floorIdx - 1]
             if (targetOnFloor <= 0) continue
 
             val floorName = if (useVillaPrefix) "أرضي" else floorArabicName(floorIdx)
-            for (slot in 1..targetOnFloor) {
-                if (generated.size >= unitsNeeded) break
-                val number = if (useVillaPrefix) {
-                    "فيلا $slot"
-                } else {
-                    (floorIdx * floorStride + slot).toString()
-                }
-                val key = normalizeUnitKey(number)
-                if (usedKeys.add(key)) {
-                    generated.add(
-                        UnitEntity(
-                            propertyId = propertyId,
-                            unitNumber = number,
-                            floor = floorName,
-                            status = UnitStatus.VACANT.name,
-                            rentAmount = safeRent,
-                            rentBasis = defaultRentBasis.name
+            val alreadyOnFloor = if (existingUnits.isNotEmpty()) {
+                existingByFloorName[floorName]?.size ?: 0
+            } else {
+                0
+            }
+            val missingOnFloor = if (existingUnits.isNotEmpty()) {
+                (targetOnFloor - alreadyOnFloor).coerceAtLeast(0)
+            } else {
+                targetOnFloor
+            }
+
+            if (numberingStyle == UnitNumberingStyle.FLOOR_BASED) {
+                for (slot in 1..targetOnFloor) {
+                    if (generated.size >= unitsNeeded) break
+                    if (existingUnits.isNotEmpty() && generated.count { it.floor == floorName } >= missingOnFloor) break
+                    val number = nextUnitNumberForSlot(floorIdx, slot)
+                    val key = normalizeUnitKey(number)
+                    if (usedKeys.add(key)) {
+                        generated.add(
+                            UnitEntity(
+                                propertyId = propertyId,
+                                unitNumber = number,
+                                floor = floorName,
+                                status = UnitStatus.VACANT.name,
+                                rentAmount = safeRent,
+                                rentBasis = defaultRentBasis.name
+                            )
                         )
-                    )
+                    }
+                }
+            } else {
+                repeat(missingOnFloor) {
+                    if (generated.size >= unitsNeeded) return@repeat
+                    val number = nextUnitNumberForSlot(floorIdx, it + 1)
+                    val key = normalizeUnitKey(number)
+                    if (usedKeys.add(key)) {
+                        generated.add(
+                            UnitEntity(
+                                propertyId = propertyId,
+                                unitNumber = number,
+                                floor = floorName,
+                                status = UnitStatus.VACANT.name,
+                                rentAmount = safeRent,
+                                rentBasis = defaultRentBasis.name
+                            )
+                        )
+                    }
                 }
             }
         }
 
-        // Pass 2: If any slots were blocked by custom unit names, append next free numbers safely
-        if (generated.size < unitsNeeded) {
+        // Pass 2: If any slots were blocked by custom unit names or floor totals were below target,
+        // append next free numbers safely while honoring unitsNeeded <= safeTarget - existingCount
+        if (generated.size < unitsNeeded && floorUnitCounts.isEmpty()) {
             var floorCursor = 0
             val nextSlots = IntArray(safeFloors) { i -> countsPerFloor[i] + 1 }
             while (generated.size < unitsNeeded) {
@@ -256,11 +482,7 @@ object UnitNumberingHelper {
                 floorCursor++
                 val floorName = if (useVillaPrefix) "أرضي" else floorArabicName(floorIdx)
                 val slot = nextSlots[floorIdx - 1]++
-                val number = if (useVillaPrefix) {
-                    "فيلا $slot"
-                } else {
-                    (floorIdx * floorStride + slot).toString()
-                }
+                val number = nextUnitNumberForSlot(floorIdx, slot)
                 val key = normalizeUnitKey(number)
                 if (usedKeys.add(key)) {
                     generated.add(
@@ -332,13 +554,82 @@ data class TenantEntity(
     val sourceKey: String? = null,
     val sourceContentHash: String = "",
     val lastSyncedAtMillis: Long? = null,
-    val isManuallyEdited: Boolean = false
+    val isManuallyEdited: Boolean = false,
+    val tenantType: String = TenantType.INDIVIDUAL.name,
+    val additionalPhonesJoined: String = "",
+    val linkedUnitIdsJoined: String = "",
+    val idDocumentPathsJoined: String = "",
+    val contractDocumentPathsJoined: String = "",
+    val commercialRegistrationPathsJoined: String = ""
 ) {
     val cycleEnum: PaymentCycle
         get() = PaymentCycle.entries.find { it.name == paymentCycle } ?: PaymentCycle.MONTHLY
 
+    val tenantTypeEnum: TenantType
+        get() = TenantType.entries.find { it.name == tenantType } ?: TenantType.INDIVIDUAL
+
+    val isCompany: Boolean
+        get() = tenantTypeEnum == TenantType.COMPANY
+
     val isImportedFromMicrosoft: Boolean
         get() = sourceSystem == "MICROSOFT_TODO"
+
+    val allUnitIds: List<Long>
+        get() = (listOfNotNull(unitId) + linkedUnitIdsJoined.split(",").mapNotNull { it.trim().toLongOrNull() })
+            .distinct()
+
+    val extraPhones: List<String>
+        get() {
+            val fromJoined = additionalPhonesJoined.split("||").map { it.trim() }.filter { it.isNotBlank() }
+            val merged = if (secondaryPhone.isNotBlank() && secondaryPhone.trim() !in fromJoined) {
+                listOf(secondaryPhone.trim()) + fromJoined
+            } else {
+                fromJoined
+            }
+            return merged.distinctBy { LeadAndTenantDedupHelper.normalizePhoneKey(it).ifBlank { it } }
+        }
+
+    val allPhones: List<String>
+        get() = (listOf(primaryPhone.trim()) + extraPhones)
+            .filter { it.isNotBlank() }
+            .distinctBy { LeadAndTenantDedupHelper.normalizePhoneKey(it).ifBlank { it } }
+
+    val allIdDocumentPaths: List<String>
+        get() = (listOf(idDocumentPath.trim()) + idDocumentPathsJoined.split(";;").map { it.trim() })
+            .filter { it.isNotBlank() }
+            .distinct()
+
+    val allContractDocuments: List<Pair<String, String>>
+        get() {
+            val list = mutableListOf<Pair<String, String>>()
+            if (contractDocumentPath.isNotBlank()) {
+                list.add(contractDocumentPath.trim() to contractDocumentMime.ifBlank { "*/*" })
+            }
+            contractDocumentPathsJoined
+                .split(";;")
+                .filter { it.isNotBlank() }
+                .forEach { entry ->
+                    val idx = entry.indexOf('|')
+                    val p = (if (idx > 0) entry.substring(0, idx) else entry).trim()
+                    val m = if (idx > 0) entry.substring(idx + 1).ifBlank { "*/*" } else "*/*"
+                    if (p.isNotBlank() && list.none { it.first == p }) {
+                        list.add(p to m)
+                    }
+                }
+            return list
+        }
+
+    val commercialRegistrationDocuments: List<Pair<String, String>>
+        get() = commercialRegistrationPathsJoined
+            .split(";;")
+            .filter { it.isNotBlank() }
+            .mapNotNull { entry ->
+                val idx = entry.indexOf('|')
+                val p = (if (idx > 0) entry.substring(0, idx) else entry).trim()
+                val m = if (idx > 0) entry.substring(idx + 1).ifBlank { "*/*" } else "*/*"
+                if (p.isNotBlank()) p to m else null
+            }
+            .distinctBy { it.first }
 
     val extraDocuments: List<Pair<String, String>>
         get() = extraDocumentsJoined
@@ -350,6 +641,23 @@ data class TenantEntity(
                 else if (entry.isNotBlank()) entry to "*/*"
                 else null
             }
+
+    fun allPropertyIds(unitsById: Map<Long, UnitEntity>): Set<Long> {
+        val ids = linkedSetOf<Long>()
+        propertyId?.let { ids.add(it) }
+        allUnitIds.forEach { uid -> unitsById[uid]?.propertyId?.let { ids.add(it) } }
+        return ids
+    }
+}
+
+fun buildActiveTenantByUnitMap(tenants: List<TenantEntity>): Map<Long, TenantEntity> {
+    val map = LinkedHashMap<Long, TenantEntity>()
+    tenants.asSequence().filter { it.isActive }.forEach { tenant ->
+        tenant.allUnitIds.forEach { uid ->
+            map.putIfAbsent(uid, tenant)
+        }
+    }
+    return map
 }
 
 @Entity(
@@ -772,17 +1080,20 @@ object LeadAndTenantDedupHelper {
         nationalIdNumber: String = "",
         existingTenants: List<TenantEntity>,
         excludeTenantId: Long = 0L,
-        languageCode: String = "ar"
+        languageCode: String = "ar",
+        additionalPhones: List<String> = emptyList()
     ): Pair<TenantEntity, String>? {
         val isEn = languageCode == "en"
-        val phoneKeys = listOf(normalizePhoneKey(primaryPhone), normalizePhoneKey(secondaryPhone))
+        val phoneKeys = (listOf(primaryPhone, secondaryPhone) + additionalPhones)
+            .map { normalizePhoneKey(it) }
             .filter { it.isNotBlank() }
             .toSet()
         val idKey = normalizeNationalIdKey(nationalIdNumber)
 
         for (other in existingTenants) {
             if (other.id == excludeTenantId) continue
-            val otherPhones = listOf(normalizePhoneKey(other.primaryPhone), normalizePhoneKey(other.secondaryPhone))
+            val otherPhones = other.allPhones
+                .map { normalizePhoneKey(it) }
                 .filter { it.isNotBlank() }
                 .toSet()
             if (phoneKeys.isNotEmpty() && phoneKeys.any { it in otherPhones }) {
@@ -983,7 +1294,8 @@ data class PersonUnitRoleEntity(
     val sourceSystem: String = "MICROSOFT_TODO",
     val sourceTaskId: String = "",
     val sourceKey: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val personName: String = ""
 ) {
     val roleEnum: UnitPersonRole
         get() = UnitPersonRole.fromKey(role)
@@ -1278,5 +1590,213 @@ data class ContractScheduleAuditLogEntity(
     val cancelledInstallmentsCount: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis()
 )
+
+enum class LegalActionType(val arabicLabel: String, val englishLabel: String) {
+    WARNING_NOTICE("إنذار / إشعار رسمي", "Formal Notice / Warning"),
+    FINANCIAL_CLAIM("مطالبة مالية", "Financial Claim"),
+    ENFORCEMENT_REQUEST("طلب تنفيذ (إيجار متأخر)", "Enforcement Petition"),
+    EVICTION_PROCEDURE("إجراء إخلاء", "Eviction Procedure"),
+    LAWSUIT("دعوى قضائية", "Lawsuit / Litigation"),
+    SETTLEMENT("تسوية / جدولة ودية", "Settlement / Agreement"),
+    OTHER("إجراء قانوني آخر", "Other Legal Procedure")
+}
+
+enum class LegalActionStatus(
+    val arabicLabel: String,
+    val englishLabel: String,
+    val isClosedState: Boolean
+) {
+    OPEN("مفتوح / قيد الإعداد", "Open / Drafting", false),
+    NOTICE_SENT("تم إرسال الإنذار", "Notice Sent", false),
+    SUBMITTED("تم الرفع للجهة المختصة", "Submitted to Authority", false),
+    IN_PROGRESS("قيد النظر والمتابعة", "In Progress / Active", false),
+    ENFORCEMENT_ACTIVE("قيد التنفيذ الجبري", "Under Enforcement", false),
+    SETTLEMENT_AGREED("تم الاتفاق على تسوية", "Settlement Agreed", false),
+    RESOLVED_CLOSED("منتهي ومغلق", "Resolved & Closed", true),
+    CANCELLED("ملغي", "Cancelled", true)
+}
+
+enum class LegalEventType(val arabicLabel: String, val englishLabel: String) {
+    CREATED("فتح الإجراء", "Procedure Opened"),
+    STAGE_UPDATE("تحديث المرحلة / الحالة", "Stage / Status Update"),
+    HEARING_OR_SESSION("جلسة / موعد مراجعة", "Hearing / Review"),
+    NOTICE_SERVED("تبليغ / إرسال إشعار", "Notice Served"),
+    PAYMENT_LINKED("ربط / سداد مستحق", "Dues Linked / Collected"),
+    DOCUMENT_ADDED("إرفاق مستند", "Document Attached"),
+    RULING_OR_DECISION("صدور قرار / سند تنفيذي", "Decision / Writ Issued"),
+    SETTLEMENT_RECORDED("توثيق تسوية", "Settlement Recorded"),
+    CLOSED("إغلاق الملف", "File Closed")
+}
+
+@Entity(
+    tableName = "legal_actions",
+    foreignKeys = [
+        ForeignKey(
+            entity = TenantEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tenantId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index("tenantId"),
+        Index("propertyId"),
+        Index("unitId"),
+        Index("status"),
+        Index("actionDateMillis")
+    ]
+)
+data class LegalActionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val tenantId: Long,
+    val propertyId: Long? = null,
+    val unitId: Long? = null,
+    val leaseGroupId: Long? = null,
+    val ejarContractNumberSnapshot: String = "",
+    val unitNumberSnapshot: String = "",
+    val propertyNameSnapshot: String = "",
+    val actionType: String = LegalActionType.WARNING_NOTICE.name,
+    val title: String = "",
+    val caseOrRequestNumber: String = "",
+    val authorityName: String = "",
+    val financialPeriodLabel: String = "",
+    val periodStartMillis: Long? = null,
+    val periodEndMillis: Long? = null,
+    val claimedAmount: Double = 0.0,
+    val linkedInstallmentIdsJoined: String = "",
+    val linkedPaymentIdsJoined: String = "",
+    val status: String = LegalActionStatus.OPEN.name,
+    val actionDateMillis: Long = System.currentTimeMillis(),
+    val nextFollowUpDateMillis: Long? = null,
+    val closedAtMillis: Long? = null,
+    val notes: String = "",
+    val attachmentsJoined: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val actionTypeEnum: LegalActionType
+        get() = LegalActionType.entries.find { it.name == actionType } ?: LegalActionType.WARNING_NOTICE
+
+    val statusEnum: LegalActionStatus
+        get() = LegalActionStatus.entries.find { it.name == status } ?: LegalActionStatus.OPEN
+
+    val isClosed: Boolean
+        get() = statusEnum.isClosedState
+
+    val linkedInstallmentIds: List<Long>
+        get() = linkedInstallmentIdsJoined
+            .split(",")
+            .mapNotNull { it.trim().toLongOrNull() }
+            .distinct()
+
+    val linkedPaymentIds: List<Long>
+        get() = linkedPaymentIdsJoined
+            .split(",")
+            .mapNotNull { it.trim().toLongOrNull() }
+            .distinct()
+
+    val attachmentsList: List<Pair<String, String>>
+        get() = attachmentsJoined
+            .split(";;")
+            .mapNotNull { entry ->
+                val trimmed = entry.trim()
+                if (trimmed.isBlank()) return@mapNotNull null
+                val parts = trimmed.split("|")
+                val path = parts.getOrNull(0)?.trim().orEmpty()
+                if (path.isBlank()) null
+                else path to (parts.getOrNull(1)?.trim().orEmpty().ifBlank { "*/*" })
+            }
+}
+
+@Entity(
+    tableName = "legal_action_events",
+    foreignKeys = [
+        ForeignKey(
+            entity = LegalActionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["legalActionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index("legalActionId"),
+        Index("tenantId"),
+        Index("eventDateMillis")
+    ]
+)
+data class LegalActionEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val legalActionId: Long,
+    val tenantId: Long,
+    val eventType: String = LegalEventType.STAGE_UPDATE.name,
+    val eventTitle: String,
+    val stageStatus: String = LegalActionStatus.OPEN.name,
+    val resultSummary: String = "",
+    val eventDateMillis: Long = System.currentTimeMillis(),
+    val nextFollowUpDateMillis: Long? = null,
+    val notes: String = "",
+    val attachmentsJoined: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val eventTypeEnum: LegalEventType
+        get() = LegalEventType.entries.find { it.name == eventType } ?: LegalEventType.STAGE_UPDATE
+
+    val stageStatusEnum: LegalActionStatus
+        get() = LegalActionStatus.entries.find { it.name == stageStatus } ?: LegalActionStatus.OPEN
+
+    val attachmentsList: List<Pair<String, String>>
+        get() = attachmentsJoined
+            .split(";;")
+            .mapNotNull { entry ->
+                val trimmed = entry.trim()
+                if (trimmed.isBlank()) return@mapNotNull null
+                val parts = trimmed.split("|")
+                val path = parts.getOrNull(0)?.trim().orEmpty()
+                if (path.isBlank()) null
+                else path to (parts.getOrNull(1)?.trim().orEmpty().ifBlank { "*/*" })
+            }
+}
+
+data class LegalLinkedDuesSummary(
+    val linkedInstallmentsCount: Int,
+    val linkedPaymentsCount: Int,
+    val totalLinkedOriginalAmount: Double,
+    val totalLinkedCollectedAmount: Double,
+    val totalLinkedRemainingAmount: Double
+)
+
+fun computeLegalLinkedDuesSummary(
+    action: LegalActionEntity,
+    allInstallments: List<ScheduledInstallmentEntity>,
+    allPayments: List<PaymentEntity>
+): LegalLinkedDuesSummary {
+    val instIdSet = action.linkedInstallmentIds.toSet()
+    val payIdSet = action.linkedPaymentIds.toSet()
+    val matchedInstallments = if (instIdSet.isEmpty()) emptyList() else {
+        allInstallments.filter { it.id in instIdSet && it.status != "CANCELLED" }
+    }
+    val legacyPayIdsCoveredByInstallments = matchedInstallments.mapNotNull { it.legacyPaymentId }.toSet()
+    val matchedPayments = if (payIdSet.isEmpty()) emptyList() else {
+        allPayments.filter { it.id in payIdSet && it.id !in legacyPayIdsCoveredByInstallments }
+    }
+
+    val instOriginal = matchedInstallments.sumOf { it.expectedHalalas / 100.0 }
+    val instCollected = matchedInstallments.sumOf { it.collectedHalalas / 100.0 }
+    val payOriginal = matchedPayments.sumOf { it.amount }
+    val payCollected = matchedPayments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
+
+    val totalOriginal = instOriginal + payOriginal
+    val totalCollected = (instCollected + payCollected).coerceAtMost(totalOriginal)
+    val totalRemaining = (totalOriginal - totalCollected).coerceAtLeast(0.0)
+
+    return LegalLinkedDuesSummary(
+        linkedInstallmentsCount = matchedInstallments.size,
+        linkedPaymentsCount = matchedPayments.size + matchedInstallments.count { it.legacyPaymentId in payIdSet },
+        totalLinkedOriginalAmount = totalOriginal,
+        totalLinkedCollectedAmount = totalCollected,
+        totalLinkedRemainingAmount = totalRemaining
+    )
+}
+
 
 

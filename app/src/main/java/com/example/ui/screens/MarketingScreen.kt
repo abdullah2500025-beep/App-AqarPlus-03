@@ -79,6 +79,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +108,8 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.forms.PropertySmartSelectionField
+import com.example.forms.UnitSmartSelectionField
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
@@ -161,26 +165,32 @@ fun MarketingScreen(
     onOpenUnitDetail: (Long) -> Unit = {},
     onCopyOrderedMediaUris: (List<Uri>, String, (MediaBatchCopyResult) -> Unit) -> Unit = { _, _, _ -> },
     initialTab: Int = 0,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onApproveLeadWithFirstDue: ((
+        lead: MarketingLeadEntity,
+        targetUnitId: Long?,
+        leaseStartMillis: Long,
+        leaseEndMillis: Long,
+        rentAmountOverride: Double?,
+        paymentCycle: PaymentCycle,
+        brokerageFee: Double,
+        securityDeposit: Double,
+        earlyCancellationFee: Double,
+        approvalNote: String,
+        firstDueDateMillis: Long?,
+        onResult: ((LeadApprovalResult) -> Unit)?
+    ) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val effectiveRouteActive = LocalRouteActive.current && isRouteActive
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    val tabStateHolder = rememberSaveableStateHolder()
     var editingOffer by remember { mutableStateOf<MarketingOfferEntity?>(null) }
     var showOfferSheet by remember { mutableStateOf(false) }
 
     var editingLead by remember { mutableStateOf<MarketingLeadEntity?>(null) }
     var showLeadSheet by remember { mutableStateOf(false) }
     var approvingLead by remember { mutableStateOf<MarketingLeadEntity?>(null) }
-
-    ResetOnRouteLeaveEffect(isRouteActive = effectiveRouteActive) {
-        selectedTab = 0
-        editingOffer = null
-        showOfferSheet = false
-        editingLead = null
-        showLeadSheet = false
-        approvingLead = null
-    }
 
     CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
         Column(
@@ -219,44 +229,46 @@ fun MarketingScreen(
                 )
             }
 
-            when (selectedTab) {
-                0 -> MarketingLeadsTab(
-                    uiState = uiState,
-                    onCreateLead = {
-                        editingLead = null
-                        showLeadSheet = true
-                    },
-                    onEditLead = {
-                        editingLead = it
-                        showLeadSheet = true
-                    },
-                    onUpdateLeadStatus = onUpdateLeadStatus,
-                    onDeleteLead = onDeleteLead,
-                    onApproveLead = { approvingLead = it },
-                    onOpenTenantDetail = onOpenTenantDetail,
-                    onOpenUnitDetail = onOpenUnitDetail
-                )
-                1 -> MarketingOffersTab(
-                    uiState = uiState,
-                    onCreateOffer = {
-                        editingOffer = null
-                        showOfferSheet = true
-                    },
-                    onEditOffer = {
-                        editingOffer = it
-                        showOfferSheet = true
-                    },
-                    onDeleteOffer = onDeleteOffer
-                )
-                else -> NewLeadSubmissionTab(
-                    uiState = uiState,
-                    onCopyDocumentUri = onCopyDocumentUri,
-                    onSaveLead = onSaveLead,
-                    onApproveLead = onApproveLead,
-                    onConvertLeadToTenant = onConvertLeadToTenant,
-                    onLeadSavedOrApproved = { selectedTab = 0 },
-                    onOpenCompanyInfo = onOpenCompanyInfo
-                )
+            tabStateHolder.SaveableStateProvider(selectedTab) {
+                when (selectedTab) {
+                    0 -> MarketingLeadsTab(
+                        uiState = uiState,
+                        onCreateLead = {
+                            editingLead = null
+                            showLeadSheet = true
+                        },
+                        onEditLead = {
+                            editingLead = it
+                            showLeadSheet = true
+                        },
+                        onUpdateLeadStatus = onUpdateLeadStatus,
+                        onDeleteLead = onDeleteLead,
+                        onApproveLead = { approvingLead = it },
+                        onOpenTenantDetail = onOpenTenantDetail,
+                        onOpenUnitDetail = onOpenUnitDetail
+                    )
+                    1 -> MarketingOffersTab(
+                        uiState = uiState,
+                        onCreateOffer = {
+                            editingOffer = null
+                            showOfferSheet = true
+                        },
+                        onEditOffer = {
+                            editingOffer = it
+                            showOfferSheet = true
+                        },
+                        onDeleteOffer = onDeleteOffer
+                    )
+                    else -> NewLeadSubmissionTab(
+                        uiState = uiState,
+                        onCopyDocumentUri = onCopyDocumentUri,
+                        onSaveLead = onSaveLead,
+                        onApproveLead = onApproveLead,
+                        onConvertLeadToTenant = onConvertLeadToTenant,
+                        onLeadSavedOrApproved = { selectedTab = 0 },
+                        onOpenCompanyInfo = onOpenCompanyInfo
+                    )
+                }
             }
         }
 
@@ -322,6 +334,25 @@ fun MarketingScreen(
                 ) { res ->
                     onResult(res)
                 }
+            },
+            onConfirmApproveWithFirstDue = onApproveLeadWithFirstDue?.let { callback ->
+                { unitId, startMs, endMs, rentOverride, cycle, brok, sec, early, note, firstDue, onResult ->
+                    callback(
+                        targetLead,
+                        unitId,
+                        startMs,
+                        endMs,
+                        rentOverride,
+                        cycle,
+                        brok,
+                        sec,
+                        early,
+                        note,
+                        firstDue
+                    ) { res ->
+                        onResult(res)
+                    }
+                }
             }
         )
     }
@@ -342,13 +373,6 @@ private fun MarketingOffersTab(
     val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
     var shareErrorDialog by remember { mutableStateOf<Pair<MarketingOfferEntity, String>?>(null) }
     val listState = rememberLazyListState()
-
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current,
-        listState = listState
-    ) {
-        shareErrorDialog = null
-    }
 
     LazyColumn(
         state = listState,
@@ -458,10 +482,6 @@ private fun MarketingOffersTab(
                                 color = colors.textMuted
                             )
                             val mediaScrollState = rememberScrollState()
-                            ResetOnRouteLeaveEffect(
-                                isRouteActive = LocalRouteActive.current,
-                                scrollStates = listOf(mediaScrollState)
-                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -469,8 +489,8 @@ private fun MarketingOffersTab(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 orderedMedia.forEachIndexed { idx, path ->
-                                    val file = File(path)
-                                    val isMissing = !file.exists() || file.length() <= 0L
+                                    val file = remember(path) { File(path) }
+                                    val isMissing = remember(path) { !file.exists() || file.length() <= 0L }
                                     val isVideo = OfferMediaHelper.isVideoPath(path)
                                     Box(
                                         modifier = Modifier
@@ -779,24 +799,12 @@ fun MarketingOfferFormSheet(
                 color = colors.textPrimary
             )
 
-            val unitLabel: (UnitEntity?) -> String = { u ->
-                if (u == null) lLang(lang, "عرض عام غير مرتبط بوحدة", "General offer (no specific unit)")
-                else {
-                    val p = properties.find { it.id == u.propertyId }
-                    if (lang == "en") {
-                        "${p?.name ?: "Property"} - Unit ${u.unitNumber} (${u.statusEnum.localizedLabel(lang)})"
-                    } else {
-                        "${p?.name ?: "عقار"} - وحدة ${u.unitNumber} (${u.statusEnum.arabicLabel})"
-                    }
-                }
-            }
-
-            EmeraldDropdownSelector(
+            UnitSmartSelectionField(
                 label = tr("الوحدة المتاحة للتأجير", "Available Unit"),
-                selectedText = unitLabel(selectedUnit),
-                options = listOf<UnitEntity?>(null) + vacantFirst,
-                optionLabel = unitLabel,
-                onSelect = { chosen ->
+                units = vacantFirst,
+                properties = properties,
+                selectedUnitId = selectedUnit?.id,
+                onSelectUnit = { chosen ->
                     selectedUnit = chosen
                     if (chosen != null) {
                         val prop = properties.find { it.id == chosen.propertyId }
@@ -811,7 +819,12 @@ fun MarketingOfferFormSheet(
                         message = buildDefaultOfferMessage(chosen, prop, currency, officeName, lang)
                     }
                 },
-                leadingIcon = Icons.Rounded.Apartment
+                allowUnassignedOption = true,
+                unassignedTitle = lLang(lang, "عرض عام غير مرتبط بوحدة", "General offer (no specific unit)"),
+                showRentInSubtitle = true,
+                currencySymbol = currency,
+                leadingIcon = Icons.Rounded.Apartment,
+                testTag = "offer_unit_selector"
             )
 
             EmeraldTextField(
@@ -1156,21 +1169,21 @@ private fun NewLeadSubmissionTab(
         base.filter { it.statusEnum.isLeasable }
     }
 
-    var leadName by remember { mutableStateOf("") }
-    var primaryPhone by remember { mutableStateOf("") }
-    var secondaryPhone by remember { mutableStateOf("") }
-    var nationalIdNumber by remember { mutableStateOf("") }
-    var idDocPath by remember { mutableStateOf("") }
-    var birthDateMillis by remember { mutableStateOf<Long?>(null) }
+    var leadName by rememberSaveable { mutableStateOf("") }
+    var primaryPhone by rememberSaveable { mutableStateOf("") }
+    var secondaryPhone by rememberSaveable { mutableStateOf("") }
+    var nationalIdNumber by rememberSaveable { mutableStateOf("") }
+    var idDocPath by rememberSaveable { mutableStateOf("") }
+    var birthDateMillis by rememberSaveable { mutableStateOf<Long?>(null) }
     var showBirthDatePicker by remember { mutableStateOf(false) }
 
-    var rentAmountText by remember { mutableStateOf("") }
-    var paymentCycle by remember { mutableStateOf(PaymentCycle.MONTHLY) }
-    var customScheduleNote by remember { mutableStateOf("") }
-    var brokerageFeeText by remember { mutableStateOf("") }
-    var securityDepositText by remember { mutableStateOf("") }
-    var earlyCancelFeeText by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
+    var rentAmountText by rememberSaveable { mutableStateOf("") }
+    var paymentCycle by rememberSaveable { mutableStateOf(PaymentCycle.MONTHLY) }
+    var customScheduleNote by rememberSaveable { mutableStateOf("") }
+    var brokerageFeeText by rememberSaveable { mutableStateOf("") }
+    var securityDepositText by rememberSaveable { mutableStateOf("") }
+    var earlyCancelFeeText by rememberSaveable { mutableStateOf("") }
+    var notes by rememberSaveable { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val liveDupLead = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.marketingLeads, lang) {
@@ -1294,16 +1307,6 @@ private fun NewLeadSubmissionTab(
 
     val leadListState = rememberLazyListState()
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current,
-        listState = leadListState
-    ) {
-        resetForm()
-        selectedProperty = uiState.properties.firstOrNull()
-        paymentCycle = PaymentCycle.MONTHLY
-        showBirthDatePicker = false
-    }
-
     val leadNameFocus = remember { FocusRequester() }
     val primaryPhoneFocus = remember { FocusRequester() }
     val secondaryPhoneFocus = remember { FocusRequester() }
@@ -1372,16 +1375,17 @@ private fun NewLeadSubmissionTab(
                     Text(tr("استمارة بيانات المهتم الجديد", "New Lead Registration Form"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
 
                     if (uiState.properties.isNotEmpty()) {
-                        EmeraldDropdownSelector(
+                        PropertySmartSelectionField(
                             label = tr("العمارة / العقار", "Property / Building"),
-                            selectedText = selectedProperty?.name ?: tr("اختر العقار", "Select Property"),
-                            options = uiState.properties,
-                            optionLabel = { "${it.name} (${it.location})" },
-                            onSelect = {
-                                selectedProperty = it
+                            properties = uiState.properties,
+                            selectedPropertyId = selectedProperty?.id,
+                            onSelectProperty = { chosen ->
+                                selectedProperty = chosen
                                 selectedUnitIds.clear()
                             },
-                            leadingIcon = Icons.Rounded.Apartment
+                            placeholder = tr("اختر العقار", "Select Property"),
+                            leadingIcon = Icons.Rounded.Apartment,
+                            testTag = "marketing_new_lead_property_selector"
                         )
                     }
 

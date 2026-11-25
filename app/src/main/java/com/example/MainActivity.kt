@@ -9,6 +9,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,12 +113,13 @@ import com.example.ui.screens.MarketingScreen
 import com.example.ui.screens.MoreScreen
 import com.example.ui.screens.PaymentFormSheet
 import com.example.ui.screens.PropertiesScreen
+import com.example.ui.screens.PropertyDetailScreen
 import com.example.ui.screens.PropertyFormSheet
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TaskFormSheet
 import com.example.ui.screens.TenantDetailScreen
-import com.example.ui.screens.TenantFormSheet
+import com.example.ui.screens.TenantFormScreen
 import com.example.ui.screens.TenantsScreen
 import com.example.ui.screens.UnitDetailScreen
 import com.example.ui.screens.UnitFormSheet
@@ -169,6 +174,7 @@ fun EmeraldEstateRoot(
         languageCode = uiState.settings.languageCode,
         appFontKey = uiState.settings.appFontKey,
         customFontPath = uiState.settings.customFontPath,
+        fontScale = uiState.settings.fontScale,
         onThemeModeChange = { mode -> viewModel.updateThemeMode(mode.name) },
         onDynamicColorChange = { enabled -> viewModel.updateUseDynamicColor(enabled) },
         onPresetChange = { preset -> viewModel.updateTheme(preset.name) }
@@ -303,6 +309,11 @@ private fun EmeraldEstateApp(
     var showExpenseForm by remember { mutableStateOf(false) }
     var showTaskForm by remember { mutableStateOf(false) }
 
+    var dashboardResetTick by remember { mutableIntStateOf(0) }
+    var propertiesResetTick by remember { mutableIntStateOf(0) }
+    var financialsResetTick by remember { mutableIntStateOf(0) }
+    var moreResetTick by remember { mutableIntStateOf(0) }
+
     val primaryTabs = setOf(
         NavRoutes.DASHBOARD,
         NavRoutes.PROPERTIES,
@@ -310,12 +321,32 @@ private fun EmeraldEstateApp(
         NavRoutes.MORE
     )
     val isPrimaryTab = currentRoute in primaryTabs
+    val hasScreenOwnTopBar = currentRoute.startsWith("property_detail") ||
+        currentRoute.startsWith("unit_detail") ||
+        currentRoute.startsWith("tenant_detail")
 
     fun navigateTab(route: String) {
-        if (currentRoute != route) {
+        val activeRoute = navController.currentBackStackEntry?.destination?.route ?: currentRoute
+        if (activeRoute != route) {
             navController.navigate(route) {
-                popUpTo(NavRoutes.DASHBOARD) { inclusive = false }
+                popUpTo(NavRoutes.DASHBOARD) {
+                    inclusive = false
+                    saveState = true
+                }
                 launchSingleTop = true
+                restoreState = true
+            }
+        } else {
+            showQuickAddSheet = false
+            showNotificationsSheet = false
+            if (drawerState.isOpen) {
+                scope.launch { drawerState.close() }
+            }
+            when (route) {
+                NavRoutes.DASHBOARD -> dashboardResetTick++
+                NavRoutes.PROPERTIES -> propertiesResetTick++
+                NavRoutes.FINANCIALS -> financialsResetTick++
+                NavRoutes.MORE -> moreResetTick++
             }
         }
     }
@@ -357,6 +388,7 @@ private fun EmeraldEstateApp(
         currentRoute == NavRoutes.DRAFTS -> tr("المسودات غير المكتملة", "Saved Drafts")
         currentRoute == NavRoutes.USER_ACCOUNT -> tr("تسجيل مستخدم والحسابات", "Users & Accounts")
         currentRoute == NavRoutes.ABOUT_APP -> tr("حول التطبيق والدعم", "About & Support")
+        currentRoute.startsWith("property_detail") -> tr("ملف العقار", "Property Profile")
         currentRoute.startsWith("tenant_detail") -> tr("ملف المستأجر", "Tenant Profile")
         currentRoute.startsWith("unit_detail") -> tr("تفاصيل الوحدة", "Unit Details")
         else -> "Aqar Plus"
@@ -378,27 +410,35 @@ private fun EmeraldEstateApp(
         else -> null
     }
 
-    val todayStartForBadge = remember(uiState.payments, uiState.tasks) {
-        NotificationPlanner.startOfDay(System.currentTimeMillis())
+    val notificationsBadgeCount = remember(
+        uiState.payments,
+        uiState.tasks,
+        uiState.expenses,
+        uiState.units,
+        uiState.settings.rentReminderDaysBefore,
+        uiState.metrics
+    ) {
+        val todayStartForBadge = NotificationPlanner.startOfDay(System.currentTimeMillis())
+        val rentWindowEnd = todayStartForBadge + uiState.settings.rentReminderDaysBefore.coerceIn(1, 14) * 86_400_000L
+        val taskWindowEnd = todayStartForBadge + 7 * 86_400_000L
+        val dueSoonPaymentsCount = uiState.payments.count {
+            it.statusEnum == PaymentStatus.PENDING &&
+                it.dueDateMillis in todayStartForBadge..rentWindowEnd
+        }
+        val dueTasksCount = uiState.tasks.count {
+            !it.isCompleted && it.dueDateMillis <= taskWindowEnd
+        }
+        val pendingExpensesCount = uiState.expenses.count { it.statusEnum == ExpenseStatus.PENDING }
+        val maintenanceUnitsCount = uiState.units.count { it.statusEnum == UnitStatus.MAINTENANCE }
+        uiState.metrics.overduePaymentsCount +
+            dueSoonPaymentsCount +
+            uiState.metrics.expiringSoonContractsCount +
+            dueTasksCount +
+            pendingExpensesCount +
+            maintenanceUnitsCount +
+            uiState.metrics.vacantUnits
     }
-    val dueSoonPaymentsCount = uiState.payments.count {
-        it.statusEnum == PaymentStatus.PENDING &&
-            NotificationPlanner.startOfDay(it.dueDateMillis) in todayStartForBadge..(todayStartForBadge + uiState.settings.rentReminderDaysBefore.coerceIn(1, 14) * 86_400_000L)
-    }
-    val dueTasksCount = uiState.tasks.count {
-        !it.isCompleted && NotificationPlanner.startOfDay(it.dueDateMillis) <= todayStartForBadge + 7 * 86_400_000L
-    }
-    val pendingExpensesCount = uiState.expenses.count { it.statusEnum == ExpenseStatus.PENDING }
-    val maintenanceUnitsCount = uiState.units.count { it.statusEnum == UnitStatus.MAINTENANCE }
-
     val drawerBadgeCount = uiState.metrics.overduePaymentsCount + uiState.metrics.vacantUnits
-    val notificationsBadgeCount = uiState.metrics.overduePaymentsCount +
-        dueSoonPaymentsCount +
-        uiState.metrics.expiringSoonContractsCount +
-        dueTasksCount +
-        pendingExpensesCount +
-        maintenanceUnitsCount +
-        uiState.metrics.vacantUnits
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -415,8 +455,7 @@ private fun EmeraldEstateApp(
                     showTenantForm = true
                 },
                 onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
-                onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
-                isOpen = !drawerState.isClosed
+                onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) }
             )
         }
         ) {
@@ -425,6 +464,7 @@ private fun EmeraldEstateApp(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 topBar = {
+                    if (!hasScreenOwnTopBar) {
                     Box(
                         modifier = Modifier
                             .background(colors.surface)
@@ -454,14 +494,27 @@ private fun EmeraldEstateApp(
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (currentRoute == NavRoutes.SETTINGS) {
+                                            val openTasksBadge = remember(uiState.tasks) { uiState.tasks.count { !it.isCompleted } }
                                             BadgedTopBarIconButton(
                                                 icon = Icons.Rounded.CalendarMonth,
                                                 contentDescription = tr("التقويم والمهام", "Calendar & Tasks"),
-                                                badgeCount = uiState.tasks.count { !it.isCompleted },
+                                                badgeCount = openTasksBadge,
                                                 tint = colors.primaryAccent,
                                                 badgeColor = colors.primary,
                                                 testTag = "settings_calendar_tasks_button",
                                                 onClick = { navigateSubScreen(NavRoutes.CALENDAR_TASKS) }
+                                            )
+                                        } else if (currentRoute == NavRoutes.TENANTS) {
+                                            BadgedTopBarIconButton(
+                                                icon = Icons.Rounded.PersonAdd,
+                                                contentDescription = tr("إضافة مستأجر", "Add Tenant"),
+                                                tint = colors.primaryAccent,
+                                                testTag = "add_tenant_button",
+                                                onClick = {
+                                                    editingTenant = null
+                                                    preselectedUnitIdForTenant = null
+                                                    showTenantForm = true
+                                                }
                                             )
                                         }
                                     }
@@ -531,6 +584,7 @@ private fun EmeraldEstateApp(
                             }
                         )
                     }
+                    }
                 }
             },
             bottomBar = {
@@ -545,14 +599,17 @@ private fun EmeraldEstateApp(
         ) { innerPadding ->
             val topPadding = innerPadding.calculateTopPadding()
             val bottomClearance = if (isPrimaryTab) innerPadding.calculateBottomPadding() else 0.dp
-            val contentInsetsModifier = if (isPrimaryTab) {
-                Modifier
+            val contentInsetsModifier = when {
+                isPrimaryTab -> Modifier
                     .fillMaxSize()
                     .padding(top = topPadding)
                     .consumeWindowInsets(PaddingValues(top = topPadding))
                     .imePadding()
-            } else {
-                Modifier
+                hasScreenOwnTopBar -> Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .imePadding()
+                else -> Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .navigationBarsPadding()
@@ -566,13 +623,16 @@ private fun EmeraldEstateApp(
                     NavHost(
                         navController = navController,
                         startDestination = NavRoutes.DASHBOARD,
+                        enterTransition = { fadeIn(animationSpec = tween(140)) },
+                        exitTransition = { fadeOut(animationSpec = tween(100)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(140)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(100)) },
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 840.dp)
                     ) {
-                    composable(NavRoutes.DASHBOARD) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.DASHBOARD) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             DashboardScreen(
                                 uiState = uiState,
                                 onAddTenantClick = {
@@ -603,14 +663,31 @@ private fun EmeraldEstateApp(
                                 onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
                                 onExportPdf = { viewModel.exportAndSharePdf(viaWhatsApp = false) },
                                 onExportExcel = { viewModel.exportAndShareExcel(viaWhatsApp = false) },
-                                isRouteActive = isEntryActive
+                                onAssignTenantToUnit = { unit ->
+                                    editingTenant = null
+                                    preselectedUnitIdForTenant = unit.id
+                                    showTenantForm = true
+                                },
+                                onAddPaymentForTenant = { tenant ->
+                                    preselectedTenantIdForPayment = tenant.id
+                                    showPaymentForm = true
+                                },
+                                onAddExpenseForUnit = { unit ->
+                                    preselectedUnitIdForExpense = unit.id
+                                    defaultExpenseCategory = ExpenseCategory.MAINTENANCE
+                                    showExpenseForm = true
+                                },
+                                onOpenUnitDetail = { unit ->
+                                    navigateSubScreen(NavRoutes.unitDetail(unit.id))
+                                },
+                                isRouteActive = true,
+                                resetTick = dashboardResetTick
                             )
                         }
                     }
 
-                    composable(NavRoutes.PROPERTIES) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.PROPERTIES) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             PropertiesScreen(
                                 uiState = uiState,
                                 onAddProperty = {
@@ -641,14 +718,64 @@ private fun EmeraldEstateApp(
                                 onOpenUnitDetail = { unit ->
                                     navigateSubScreen(NavRoutes.unitDetail(unit.id))
                                 },
-                                isRouteActive = isEntryActive
+                                onOpenTenantDetail = { tenant ->
+                                    navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
+                                },
+                                onOpenPropertyDetail = { prop ->
+                                    navigateSubScreen(NavRoutes.propertyDetail(prop.id))
+                                },
+                                isRouteActive = true,
+                                resetTick = propertiesResetTick
                             )
                         }
                     }
 
-                    composable(NavRoutes.FINANCIALS) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(
+                        route = NavRoutes.PROPERTY_DETAIL,
+                        arguments = listOf(navArgument("propertyId") { type = NavType.LongType })
+                    ) { backStack ->
+                        val propertyId = backStack.arguments?.getLong("propertyId") ?: -1L
+                        CompositionLocalProvider(LocalRouteActive provides true) {
+                            PropertyDetailScreen(
+                                propertyId = propertyId,
+                                uiState = uiState,
+                                onEditProperty = { prop ->
+                                    editingProperty = prop
+                                    showPropertyForm = true
+                                },
+                                onDeleteProperty = viewModel::deleteProperty,
+                                onAddUnit = { prop ->
+                                    unitTargetPropertyId = prop.id
+                                    editingUnit = null
+                                    showUnitForm = true
+                                },
+                                onOpenUnitDetail = { unit ->
+                                    navigateSubScreen(NavRoutes.unitDetail(unit.id))
+                                },
+                                onAssignTenantToUnit = { unit ->
+                                    editingTenant = null
+                                    preselectedUnitIdForTenant = unit.id
+                                    showTenantForm = true
+                                },
+                                onOpenTenantDetail = { tenant ->
+                                    navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
+                                },
+                                onAddPaymentForTenant = { tenant ->
+                                    preselectedTenantIdForPayment = tenant.id
+                                    showPaymentForm = true
+                                },
+                                onAddExpenseForUnit = { unit ->
+                                    preselectedUnitIdForExpense = unit.id
+                                    showExpenseForm = true
+                                },
+                                onBack = { navController.popBackStack() },
+                                isRouteActive = true
+                            )
+                        }
+                    }
+
+                    composable(NavRoutes.FINANCIALS) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             FinancialsScreen(
                                 uiState = uiState,
                                 onAddPaymentClick = {
@@ -668,14 +795,14 @@ private fun EmeraldEstateApp(
                                 onExportSingleReceiptPdf = { payment, viaWa ->
                                     viewModel.exportSingleReceiptPdf(payment, viaWa)
                                 },
-                                isRouteActive = isEntryActive
+                                isRouteActive = true,
+                                resetTick = financialsResetTick
                             )
                         }
                     }
 
-                    composable(NavRoutes.MORE) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.MORE) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             MoreScreen(
                                 uiState = uiState,
                                 onOpenSettings = { navigateSubScreen(NavRoutes.SETTINGS) },
@@ -693,14 +820,14 @@ private fun EmeraldEstateApp(
                                 onLockApp = viewModel::lockApp,
                                 onOpenDrafts = { navigateSubScreen(NavRoutes.DRAFTS) },
                                 onUpdateDashboardQuickShortcuts = viewModel::updateDashboardQuickShortcuts,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true,
+                                resetTick = moreResetTick
                             )
                         }
                     }
 
-                    composable(NavRoutes.DRAFTS) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.DRAFTS) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             DraftsScreen(
                                 drafts = uiState.activeDrafts,
                                 onResumeDraft = { draft ->
@@ -724,14 +851,13 @@ private fun EmeraldEstateApp(
                                     }
                                 },
                                 onDeleteDraft = { draft -> viewModel.deleteFormDraft(draft.id) },
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.TENANTS) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.TENANTS) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             TenantsScreen(
                                 uiState = uiState,
                                 onAddTenantClick = {
@@ -742,7 +868,8 @@ private fun EmeraldEstateApp(
                                 onOpenTenantDetail = { tenant ->
                                     navigateSubScreen(NavRoutes.tenantDetail(tenant.id))
                                 },
-                                isRouteActive = isEntryActive
+                                onOpenContractsArchive = { navigateSubScreen(NavRoutes.CONTRACTS_ARCHIVE) },
+                                isRouteActive = true
                             )
                         }
                     }
@@ -751,9 +878,8 @@ private fun EmeraldEstateApp(
                         route = NavRoutes.TENANT_DETAIL,
                         arguments = listOf(navArgument("tenantId") { type = NavType.LongType })
                     ) { backStack ->
-                        val isEntryActive = backStackEntry?.let { it.id == backStack.id } ?: true
                         val tenantId = backStack.arguments?.getLong("tenantId") ?: -1L
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             TenantDetailScreen(
                                 tenantId = tenantId,
                                 uiState = uiState,
@@ -776,7 +902,16 @@ private fun EmeraldEstateApp(
                                     showPaymentForm = true
                                 },
                                 onBack = { navController.popBackStack() },
-                                isRouteActive = isEntryActive
+                                isRouteActive = true,
+                                onAddResponsiblePerson = viewModel::addResponsiblePersonForTenant,
+                                onDeletePersonRole = viewModel::deletePersonUnitRole,
+                                onSaveLegalAction = viewModel::saveLegalAction,
+                                onAddLegalActionEvent = viewModel::addLegalActionEvent,
+                                onDeleteLegalAction = viewModel::deleteLegalAction,
+                                onDeleteLegalActionEvent = viewModel::deleteLegalActionEvent,
+                                onExportTenantLegalPdf = { tenant, viaWa, viaEmail ->
+                                    viewModel.exportLegalActionsPdf(tenantId = tenant.id, viaWhatsApp = viaWa, viaEmail = viaEmail)
+                                }
                             )
                         }
                     }
@@ -785,9 +920,8 @@ private fun EmeraldEstateApp(
                         route = NavRoutes.UNIT_DETAIL,
                         arguments = listOf(navArgument("unitId") { type = NavType.LongType })
                     ) { backStack ->
-                        val isEntryActive = backStackEntry?.let { it.id == backStack.id } ?: true
                         val unitId = backStack.arguments?.getLong("unitId") ?: -1L
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             UnitDetailScreen(
                                 unitId = unitId,
                                 uiState = uiState,
@@ -817,18 +951,18 @@ private fun EmeraldEstateApp(
                                 },
                                 onBack = { navController.popBackStack() },
                                 onChangeUnitStatus = viewModel::updateUnitStatus,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.SETTINGS) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.SETTINGS) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             SettingsScreen(
                                 settings = uiState.settings,
                                 onSavePreferences = viewModel::updateAppPreferences,
                                 onSelectFont = viewModel::updateFontPreference,
+                                onFontScaleChange = viewModel::updateFontScale,
                                 onImportCustomFont = viewModel::importCustomFontUri,
                                 onRemoveCustomFont = viewModel::removeCustomFont,
                                 onUpdatePinSecurity = viewModel::updatePinSecurity,
@@ -855,14 +989,13 @@ private fun EmeraldEstateApp(
                                     }
                                 },
                                 onSyncNotificationsNow = { viewModel.syncNotificationsNow(showFeedback = true) },
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.COMPANY_INFO) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.COMPANY_INFO) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             CompanyInfoScreen(
                                 settings = uiState.settings,
                                 onSaveCompanyInfo = viewModel::updateCompanyInfo,
@@ -870,14 +1003,13 @@ private fun EmeraldEstateApp(
                                 onSaveReceiptAndReportPrefs = viewModel::updateReceiptAndReportPreferences,
                                 onUploadLogo = viewModel::uploadCompanyLogo,
                                 onRemoveLogo = viewModel::removeCompanyLogo,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.EXPECTED_COLLECTIONS) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.EXPECTED_COLLECTIONS) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             ExpectedCollectionsScreen(
                                 uiState = uiState,
                                 onMarkPaid = viewModel::markPaymentPaid,
@@ -885,14 +1017,13 @@ private fun EmeraldEstateApp(
                                     preselectedTenantIdForPayment = null
                                     showPaymentForm = true
                                 },
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.CONTRACTS_ARCHIVE) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.CONTRACTS_ARCHIVE) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             ContractsArchiveScreen(
                                 uiState = uiState,
                                 onOpenTenantDetail = { tenant ->
@@ -900,34 +1031,35 @@ private fun EmeraldEstateApp(
                                 },
                                 onRenewContract = viewModel::renewTenantContract,
                                 onTerminateContract = viewModel::terminateContractWithPenalty,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.REPORTS) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.REPORTS) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             ReportsScreen(
                                 uiState = uiState,
                                 onExportPdf = { viaWa, viaEmail -> viewModel.exportAndSharePdf(viaWa, viaEmail) },
                                 onExportContractsPdf = { viaWa, viaEmail -> viewModel.exportContractsSummaryPdf(viaWa, viaEmail) },
                                 onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
-                                isRouteActive = isEntryActive
+                                isRouteActive = true,
+                                onExportLegalPdf = { viaWa, viaEmail ->
+                                    viewModel.exportLegalActionsPdf(tenantId = null, viaWhatsApp = viaWa, viaEmail = viaEmail)
+                                }
                             )
                         }
                     }
 
-                    composable(NavRoutes.BACKUP) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.BACKUP) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             BackupScreen(
                                 uiState = uiState,
                                 onExportBackupToUri = viewModel::exportBackupToUri,
                                 onShareBackupToGoogleDrive = viewModel::shareBackupToGoogleDrive,
                                 onRestoreBackupFromUri = viewModel::restoreBackupFromUri,
                                 msToDoCoordinator = viewModel.msToDoCoordinator,
-                                isRouteActive = isEntryActive,
+                                isRouteActive = true,
                                 pendingLegacyRestore = pendingLegacyRestore,
                                 onConfirmLegacyRestore = viewModel::confirmPendingLegacyRestore,
                                 onCancelLegacyRestore = viewModel::cancelPendingLegacyRestore
@@ -939,9 +1071,8 @@ private fun EmeraldEstateApp(
                         route = NavRoutes.MARKETING_TAB_ROUTE,
                         arguments = listOf(navArgument("tab") { type = NavType.IntType; defaultValue = 0 })
                     ) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
                         val initialTab = entry.arguments?.getInt("tab") ?: 0
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             MarketingScreen(
                                 uiState = uiState,
                                 onCopyDocumentUri = viewModel::copyDocumentUri,
@@ -955,7 +1086,37 @@ private fun EmeraldEstateApp(
                                 onSaveLead = viewModel::saveMarketingLead,
                                 onUpdateLeadStatus = viewModel::updateMarketingLeadStatus,
                                 onDeleteLead = viewModel::deleteMarketingLead,
-                                onApproveLead = viewModel::approveLeadAndConvertToTenant,
+                                onApproveLead = { lead, unitId, startMs, endMs, rentOverride, cycle, brok, sec, early, note, onResult ->
+                                    viewModel.approveLeadAndConvertToTenant(
+                                        lead = lead,
+                                        targetUnitId = unitId,
+                                        leaseStartMillis = startMs,
+                                        leaseEndMillis = endMs,
+                                        rentAmountOverride = rentOverride,
+                                        paymentCycle = cycle,
+                                        brokerageFee = brok,
+                                        securityDeposit = sec,
+                                        earlyCancellationFee = early,
+                                        approvalNote = note,
+                                        onResult = onResult
+                                    )
+                                },
+                                onApproveLeadWithFirstDue = { lead, unitId, startMs, endMs, rentOverride, cycle, brok, sec, early, note, firstDue, onResult ->
+                                    viewModel.approveLeadAndConvertToTenant(
+                                        lead = lead,
+                                        targetUnitId = unitId,
+                                        leaseStartMillis = startMs,
+                                        leaseEndMillis = endMs,
+                                        rentAmountOverride = rentOverride,
+                                        paymentCycle = cycle,
+                                        brokerageFee = brok,
+                                        securityDeposit = sec,
+                                        earlyCancellationFee = early,
+                                        approvalNote = note,
+                                        firstDueDateMillis = firstDue,
+                                        onResult = onResult
+                                    )
+                                },
                                 onOpenTenantDetail = { tenantId ->
                                     navigateSubScreen(NavRoutes.tenantDetail(tenantId))
                                 },
@@ -964,58 +1125,54 @@ private fun EmeraldEstateApp(
                                 },
                                 onCopyOrderedMediaUris = viewModel::copyOrderedMediaUris,
                                 initialTab = initialTab,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.CALENDAR_TASKS) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.CALENDAR_TASKS) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             CalendarTasksScreen(
                                 uiState = uiState,
                                 onSaveTask = viewModel::saveTask,
                                 onToggleTask = viewModel::toggleTaskCompleted,
                                 onDeleteTask = viewModel::deleteTask,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.COMMUNICATION_TEMPLATES) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.COMMUNICATION_TEMPLATES) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             CommunicationTemplatesScreen(
                                 uiState = uiState,
                                 onSaveTemplate = viewModel::saveCommunicationTemplate,
                                 onDeleteTemplate = viewModel::deleteCommunicationTemplate,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.USER_ACCOUNT) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.USER_ACCOUNT) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             UserAccountScreen(
                                 uiState = uiState,
                                 onSaveUserAccount = viewModel::saveUserAccount,
                                 onSwitchActiveUser = viewModel::switchActiveUser,
                                 onDeleteUserAccount = viewModel::deleteUserAccount,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
 
-                    composable(NavRoutes.ABOUT_APP) { entry ->
-                        val isEntryActive = backStackEntry?.let { it.id == entry.id } ?: true
-                        CompositionLocalProvider(LocalRouteActive provides isEntryActive) {
+                    composable(NavRoutes.ABOUT_APP) { _ ->
+                        CompositionLocalProvider(LocalRouteActive provides true) {
                             AboutSupportScreen(
                                 uiState = uiState,
                                 onOpenUserAccounts = { navigateSubScreen(NavRoutes.USER_ACCOUNT) },
                                 onDeleteAllConfirmed = viewModel::deleteAllDataAndAccounts,
                                 onLogout = viewModel::logout,
-                                isRouteActive = isEntryActive
+                                isRouteActive = true
                             )
                         }
                     }
@@ -1131,11 +1288,13 @@ private fun EmeraldEstateApp(
     }
 
     if (showUnitForm && unitTargetPropertyId != null) {
+        val targetProperty = uiState.properties.find { it.id == unitTargetPropertyId }
         val targetPropertyUnits = uiState.units.filter { it.propertyId == unitTargetPropertyId }
         UnitFormSheet(
             propertyId = unitTargetPropertyId!!,
             existing = editingUnit,
             existingUnitsInProperty = targetPropertyUnits,
+            property = targetProperty,
             onDismiss = { showUnitForm = false },
             onSave = { unit ->
                 viewModel.saveUnit(unit) { saved ->
@@ -1149,18 +1308,68 @@ private fun EmeraldEstateApp(
         val existingCustom = editingTenant?.let { t ->
             uiState.customSchedules.filter { it.tenantId == t.id }
         } ?: emptyList()
+        val existingRoles = editingTenant?.let { t ->
+            uiState.personUnitRoles.filter { it.tenantId == t.id }
+        } ?: emptyList()
 
-        TenantFormSheet(
+        TenantFormScreen(
             existing = editingTenant,
             preselectedUnitId = preselectedUnitIdForTenant,
             existingCustomItems = existingCustom,
             properties = uiState.properties,
             units = uiState.units,
             onCopyDocumentUri = viewModel::copyDocumentUri,
-            onDismiss = { showTenantForm = false },
-            onSave = { tenant, customDrafts, generateInitial ->
-                viewModel.saveTenant(tenant, customDrafts, generateInitial)
+            onDismiss = {
                 showTenantForm = false
+                editingTenant = null
+                preselectedUnitIdForTenant = null
+            },
+            onSave = { tenant, customDrafts, generateInitial ->
+                viewModel.saveTenant(
+                    tenant = tenant,
+                    customItems = customDrafts,
+                    generateInitialPayments = generateInitial,
+                    onSaved = { ok ->
+                        if (ok) {
+                            showTenantForm = false
+                            editingTenant = null
+                            preselectedUnitIdForTenant = null
+                        }
+                    }
+                )
+            },
+            onSaveWithFirstDue = { tenant, customDrafts, generateInitial, firstDue ->
+                viewModel.saveTenant(
+                    tenant = tenant,
+                    customItems = customDrafts,
+                    generateInitialPayments = generateInitial,
+                    firstDueDateMillis = firstDue,
+                    onSaved = { ok ->
+                        if (ok) {
+                            showTenantForm = false
+                            editingTenant = null
+                            preselectedUnitIdForTenant = null
+                        }
+                    }
+                )
+            },
+            existingResponsiblePersons = existingRoles,
+            onSaveFull = { tenant, customDrafts, generateInitial, firstDue, responsibleDrafts ->
+                viewModel.saveTenant(
+                    tenant = tenant,
+                    customItems = customDrafts,
+                    generateInitialPayments = generateInitial,
+                    firstDueDateMillis = firstDue,
+                    responsiblePersons = responsibleDrafts,
+                    syncResponsiblePersons = true,
+                    onSaved = { ok ->
+                        if (ok) {
+                            showTenantForm = false
+                            editingTenant = null
+                            preselectedUnitIdForTenant = null
+                        }
+                    }
+                )
             }
         )
     }

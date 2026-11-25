@@ -228,8 +228,18 @@ class QuickAddAndBottomBarRobolectricTest {
         val rootBounds = composeTestRule.onNodeWithTag("root_container").getUnclippedBoundsInRoot()
         val contentBounds = composeTestRule.onNodeWithTag("primary_scroll_content").getUnclippedBoundsInRoot()
         val bottomBarBounds = composeTestRule.onNodeWithTag("bottom_bar_host").getUnclippedBoundsInRoot()
+        val floatingSurfaceBounds = composeTestRule.onNodeWithTag("floating_bottom_bar_surface").getUnclippedBoundsInRoot()
 
         assertTrue("Bottom bar clearance should exceed 80dp", capturedClearance >= 80.dp)
+        assertTrue(
+            "Floating bottom bar should be inset horizontally from screen edges",
+            floatingSurfaceBounds.left > rootBounds.left + 12.dp &&
+                floatingSurfaceBounds.right < rootBounds.right - 12.dp
+        )
+        assertTrue(
+            "Floating bottom bar should float above the bottom edge of the root container",
+            floatingSurfaceBounds.bottom < rootBounds.bottom - 4.dp
+        )
         assertEquals(
             "Primary scroll container must extend behind the bottom bar all the way to root bottom",
             rootBounds.bottom.value,

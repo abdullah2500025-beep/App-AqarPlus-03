@@ -3,7 +3,9 @@ package com.example.utils
 import com.example.data.local.CommunicationTemplateEntity
 import com.example.data.local.CompanySettings
 import com.example.data.local.CustomScheduleItemEntity
+import com.example.data.local.DEFAULT_APP_FONT_SCALE
 import com.example.data.local.DashboardQuickShortcut
+import com.example.data.local.normalizeAppFontScale
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.FormDraftEntity
 import com.example.data.local.ImportBatchEntity
@@ -12,6 +14,8 @@ import com.example.data.local.ImportedAttachmentEntity
 import com.example.data.local.ContractScheduleAuditLogEntity
 import com.example.data.local.LeaseGroupEntity
 import com.example.data.local.LeaseGroupUnitCrossRef
+import com.example.data.local.LegalActionEntity
+import com.example.data.local.LegalActionEventEntity
 import com.example.data.local.MarketingLeadEntity
 import com.example.data.local.MarketingOfferEntity
 import com.example.data.local.PaymentCollectionTransactionEntity
@@ -23,10 +27,31 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
+import com.example.data.local.TenantType
 import com.example.data.local.UnitEntity
 import com.example.data.local.UserAccountEntity
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+data class BackupArchiveExportResult(
+    val includedFilesCount: Int,
+    val missingFilesCount: Int
+)
+
+data class BackupArchiveInspection(
+    val isZipArchive: Boolean,
+    val inspection: BackupRestoreInspection
+)
 
 data class BackupRestoreInspection(
     val schemaVersion: Int,
@@ -64,6 +89,8 @@ data class BackupSnapshot(
     val scheduledInstallments: List<ScheduledInstallmentEntity> = emptyList(),
     val paymentCollectionTransactions: List<PaymentCollectionTransactionEntity> = emptyList(),
     val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity> = emptyList(),
+    val legalActions: List<LegalActionEntity> = emptyList(),
+    val legalActionEvents: List<LegalActionEventEntity> = emptyList(),
     val sourceSchemaVersion: Int = BackupManager.CURRENT_SCHEMA_VERSION,
     val hasV8SchedulePayload: Boolean = paymentSchedules.isNotEmpty() ||
         scheduledInstallments.isNotEmpty() ||
@@ -138,6 +165,7 @@ object BackupManager {
             put("reportShowContractsSection", snapshot.settings.reportShowContractsSection)
             put("appFontKey", snapshot.settings.appFontKey)
             put("customFontName", snapshot.settings.customFontName)
+            put("fontScale", snapshot.settings.fontScale.toDouble())
             put("notificationsEnabled", snapshot.settings.notificationsEnabled)
             put("notifyRentDue", snapshot.settings.notifyRentDue)
             put("notifyContractExpiry", snapshot.settings.notifyContractExpiry)
@@ -147,6 +175,8 @@ object BackupManager {
             put("contractReminderDaysBefore", snapshot.settings.contractReminderDaysBefore)
             put("reminderHourOfDay", snapshot.settings.reminderHourOfDay)
             put("dashboardQuickShortcuts", snapshot.settings.dashboardQuickShortcuts.joinToString(","))
+            put("logoPath", snapshot.settings.logoPath)
+            put("customFontPath", snapshot.settings.customFontPath)
         })
 
         root.put("properties", JSONArray().apply {
@@ -162,6 +192,11 @@ object BackupManager {
                     put("createdAt", p.createdAt)
                     put("imagePath", p.imagePath)
                     put("cardColorKey", p.cardColorKey)
+                    put("city", p.city)
+                    put("district", p.district)
+                    put("hideIneligibleUnits", p.hideIneligibleUnits)
+                    put("unitNumberingStyle", p.unitNumberingStyle)
+                    put("floorUnitCountsJoined", p.floorUnitCountsJoined)
                     put("sourceSystem", p.sourceSystem)
                     put("sourceListId", p.sourceListId)
                     put("sourceKey", p.sourceKey ?: JSONObject.NULL)
@@ -183,6 +218,12 @@ object BackupManager {
                     put("rentAmount", u.rentAmount)
                     put("rentBasis", u.rentBasis)
                     put("notes", u.notes)
+                    put("roomsCount", u.roomsCount ?: JSONObject.NULL)
+                    put("bathroomsCount", u.bathroomsCount ?: JSONObject.NULL)
+                    put("kitchensCount", u.kitchensCount ?: JSONObject.NULL)
+                    put("hallsCount", u.hallsCount ?: JSONObject.NULL)
+                    put("hasAc", u.hasAc ?: JSONObject.NULL)
+                    put("acType", u.acType)
                     put("sourceSystem", u.sourceSystem)
                     put("sourceListId", u.sourceListId)
                     put("sourceTaskId", u.sourceTaskId)
@@ -234,6 +275,12 @@ object BackupManager {
                     put("sourceContentHash", t.sourceContentHash)
                     put("lastSyncedAtMillis", t.lastSyncedAtMillis ?: JSONObject.NULL)
                     put("isManuallyEdited", t.isManuallyEdited)
+                    put("tenantType", t.tenantType)
+                    put("additionalPhonesJoined", t.additionalPhonesJoined)
+                    put("linkedUnitIdsJoined", t.linkedUnitIdsJoined)
+                    put("idDocumentPathsJoined", t.idDocumentPathsJoined)
+                    put("contractDocumentPathsJoined", t.contractDocumentPathsJoined)
+                    put("commercialRegistrationPathsJoined", t.commercialRegistrationPathsJoined)
                 })
             }
         })
@@ -462,6 +509,7 @@ object BackupManager {
                     put("sourceTaskId", r.sourceTaskId)
                     put("sourceKey", r.sourceKey ?: JSONObject.NULL)
                     put("createdAt", r.createdAt)
+                    put("personName", r.personName)
                 })
             }
         })
@@ -679,6 +727,58 @@ object BackupManager {
             }
         })
 
+        root.put("legalActions", JSONArray().apply {
+            snapshot.legalActions.forEach { la ->
+                put(JSONObject().apply {
+                    put("id", la.id)
+                    put("tenantId", la.tenantId)
+                    put("propertyId", la.propertyId ?: JSONObject.NULL)
+                    put("unitId", la.unitId ?: JSONObject.NULL)
+                    put("leaseGroupId", la.leaseGroupId ?: JSONObject.NULL)
+                    put("ejarContractNumberSnapshot", la.ejarContractNumberSnapshot)
+                    put("unitNumberSnapshot", la.unitNumberSnapshot)
+                    put("propertyNameSnapshot", la.propertyNameSnapshot)
+                    put("actionType", la.actionType)
+                    put("title", la.title)
+                    put("caseOrRequestNumber", la.caseOrRequestNumber)
+                    put("authorityName", la.authorityName)
+                    put("financialPeriodLabel", la.financialPeriodLabel)
+                    put("periodStartMillis", la.periodStartMillis ?: JSONObject.NULL)
+                    put("periodEndMillis", la.periodEndMillis ?: JSONObject.NULL)
+                    put("claimedAmount", la.claimedAmount)
+                    put("linkedInstallmentIdsJoined", la.linkedInstallmentIdsJoined)
+                    put("linkedPaymentIdsJoined", la.linkedPaymentIdsJoined)
+                    put("status", la.status)
+                    put("actionDateMillis", la.actionDateMillis)
+                    put("nextFollowUpDateMillis", la.nextFollowUpDateMillis ?: JSONObject.NULL)
+                    put("closedAtMillis", la.closedAtMillis ?: JSONObject.NULL)
+                    put("notes", la.notes)
+                    put("attachmentsJoined", la.attachmentsJoined)
+                    put("createdAt", la.createdAt)
+                    put("updatedAt", la.updatedAt)
+                })
+            }
+        })
+
+        root.put("legalActionEvents", JSONArray().apply {
+            snapshot.legalActionEvents.forEach { ev ->
+                put(JSONObject().apply {
+                    put("id", ev.id)
+                    put("legalActionId", ev.legalActionId)
+                    put("tenantId", ev.tenantId)
+                    put("eventType", ev.eventType)
+                    put("eventTitle", ev.eventTitle)
+                    put("stageStatus", ev.stageStatus)
+                    put("resultSummary", ev.resultSummary)
+                    put("eventDateMillis", ev.eventDateMillis)
+                    put("nextFollowUpDateMillis", ev.nextFollowUpDateMillis ?: JSONObject.NULL)
+                    put("notes", ev.notes)
+                    put("attachmentsJoined", ev.attachmentsJoined)
+                    put("createdAt", ev.createdAt)
+                })
+            }
+        })
+
         return root.toString(2)
     }
 
@@ -718,6 +818,9 @@ object BackupManager {
             reportShowContractsSection = settingsObj.optBoolean("reportShowContractsSection", true),
             appFontKey = settingsObj.optString("appFontKey", "CAIRO"),
             customFontName = settingsObj.optString("customFontName", ""),
+            fontScale = normalizeAppFontScale(
+                settingsObj.optDouble("fontScale", DEFAULT_APP_FONT_SCALE.toDouble()).toFloat()
+            ),
             notificationsEnabled = settingsObj.optBoolean("notificationsEnabled", true),
             notifyRentDue = settingsObj.optBoolean("notifyRentDue", true),
             notifyContractExpiry = settingsObj.optBoolean("notifyContractExpiry", true),
@@ -729,6 +832,8 @@ object BackupManager {
             dashboardQuickShortcuts = DashboardQuickShortcut.parseStored(
                 settingsObj.optString("dashboardQuickShortcuts", "")
             ),
+            logoPath = settingsObj.optString("logoPath", ""),
+            customFontPath = settingsObj.optString("customFontPath", ""),
             hasCompletedOnboarding = true
         )
 
@@ -736,11 +841,14 @@ object BackupManager {
         val propArr = root.optJSONArray("properties") ?: JSONArray()
         for (i in 0 until propArr.length()) {
             val o = propArr.getJSONObject(i)
+            val rawLoc = o.optString("location", "")
+            val parsedCity = o.optString("city", "")
+            val parsedDistrict = o.optString("district", "")
             properties.add(
                 PropertyEntity(
                     id = o.getLong("id"),
                     name = o.getString("name"),
-                    location = o.optString("location", ""),
+                    location = PropertyEntity.composeLocation(parsedCity, parsedDistrict, rawLoc),
                     propertyType = o.optString("propertyType", "APARTMENT_BUILDING"),
                     floorsCount = o.optInt("floorsCount", 1).coerceAtLeast(1),
                     expectedUnitsCount = o.optInt("expectedUnitsCount", 1).coerceAtLeast(1),
@@ -748,6 +856,11 @@ object BackupManager {
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                     imagePath = o.optString("imagePath", ""),
                     cardColorKey = o.optString("cardColorKey", PropertyCardColor.DEFAULT.name),
+                    city = parsedCity,
+                    district = parsedDistrict,
+                    hideIneligibleUnits = o.optBoolean("hideIneligibleUnits", false),
+                    unitNumberingStyle = o.optString("unitNumberingStyle", "FLOOR_BASED"),
+                    floorUnitCountsJoined = o.optString("floorUnitCountsJoined", ""),
                     sourceSystem = o.optString("sourceSystem", ""),
                     sourceListId = o.optString("sourceListId", ""),
                     sourceKey = optNullableNonBlank(o, "sourceKey"),
@@ -772,6 +885,12 @@ object BackupManager {
                     rentAmount = o.optDouble("rentAmount", 0.0),
                     rentBasis = o.optString("rentBasis", "ANNUAL"),
                     notes = o.optString("notes", ""),
+                    roomsCount = if (!o.has("roomsCount") || o.isNull("roomsCount")) null else o.getInt("roomsCount"),
+                    bathroomsCount = if (!o.has("bathroomsCount") || o.isNull("bathroomsCount")) null else o.getInt("bathroomsCount"),
+                    kitchensCount = if (!o.has("kitchensCount") || o.isNull("kitchensCount")) null else o.getInt("kitchensCount"),
+                    hallsCount = if (!o.has("hallsCount") || o.isNull("hallsCount")) null else o.getInt("hallsCount"),
+                    hasAc = if (!o.has("hasAc") || o.isNull("hasAc")) null else o.getBoolean("hasAc"),
+                    acType = o.optString("acType", ""),
                     sourceSystem = o.optString("sourceSystem", ""),
                     sourceListId = o.optString("sourceListId", ""),
                     sourceTaskId = o.optString("sourceTaskId", ""),
@@ -825,7 +944,13 @@ object BackupManager {
                     sourceKey = optNullableNonBlank(o, "sourceKey"),
                     sourceContentHash = o.optString("sourceContentHash", ""),
                     lastSyncedAtMillis = optNullableLong(o, "lastSyncedAtMillis"),
-                    isManuallyEdited = o.optBoolean("isManuallyEdited", false)
+                    isManuallyEdited = o.optBoolean("isManuallyEdited", false),
+                    tenantType = o.optString("tenantType", TenantType.INDIVIDUAL.name),
+                    additionalPhonesJoined = o.optString("additionalPhonesJoined", ""),
+                    linkedUnitIdsJoined = o.optString("linkedUnitIdsJoined", ""),
+                    idDocumentPathsJoined = o.optString("idDocumentPathsJoined", ""),
+                    contractDocumentPathsJoined = o.optString("contractDocumentPathsJoined", ""),
+                    commercialRegistrationPathsJoined = o.optString("commercialRegistrationPathsJoined", "")
                 )
             )
         }
@@ -1086,7 +1211,8 @@ object BackupManager {
                     sourceSystem = o.optString("sourceSystem", "MICROSOFT_TODO"),
                     sourceTaskId = o.optString("sourceTaskId", ""),
                     sourceKey = optNullableNonBlank(o, "sourceKey"),
-                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    personName = o.optString("personName", "")
                 )
             )
         }
@@ -1338,6 +1464,64 @@ object BackupManager {
             )
         }
 
+        val legalActions = mutableListOf<LegalActionEntity>()
+        val laArr = root.optJSONArray("legalActions") ?: JSONArray()
+        for (i in 0 until laArr.length()) {
+            val o = laArr.getJSONObject(i)
+            legalActions.add(
+                LegalActionEntity(
+                    id = o.optLong("id", 0L),
+                    tenantId = o.getLong("tenantId"),
+                    propertyId = optNullableLong(o, "propertyId"),
+                    unitId = optNullableLong(o, "unitId"),
+                    leaseGroupId = optNullableLong(o, "leaseGroupId"),
+                    ejarContractNumberSnapshot = o.optString("ejarContractNumberSnapshot", ""),
+                    unitNumberSnapshot = o.optString("unitNumberSnapshot", ""),
+                    propertyNameSnapshot = o.optString("propertyNameSnapshot", ""),
+                    actionType = o.optString("actionType", "WARNING_NOTICE"),
+                    title = o.optString("title", ""),
+                    caseOrRequestNumber = o.optString("caseOrRequestNumber", ""),
+                    authorityName = o.optString("authorityName", ""),
+                    financialPeriodLabel = o.optString("financialPeriodLabel", ""),
+                    periodStartMillis = optNullableLong(o, "periodStartMillis"),
+                    periodEndMillis = optNullableLong(o, "periodEndMillis"),
+                    claimedAmount = o.optDouble("claimedAmount", 0.0),
+                    linkedInstallmentIdsJoined = o.optString("linkedInstallmentIdsJoined", ""),
+                    linkedPaymentIdsJoined = o.optString("linkedPaymentIdsJoined", ""),
+                    status = o.optString("status", "OPEN"),
+                    actionDateMillis = o.optLong("actionDateMillis", System.currentTimeMillis()),
+                    nextFollowUpDateMillis = optNullableLong(o, "nextFollowUpDateMillis"),
+                    closedAtMillis = optNullableLong(o, "closedAtMillis"),
+                    notes = o.optString("notes", ""),
+                    attachmentsJoined = o.optString("attachmentsJoined", ""),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val legalActionEvents = mutableListOf<LegalActionEventEntity>()
+        val laeArr = root.optJSONArray("legalActionEvents") ?: JSONArray()
+        for (i in 0 until laeArr.length()) {
+            val o = laeArr.getJSONObject(i)
+            legalActionEvents.add(
+                LegalActionEventEntity(
+                    id = o.optLong("id", 0L),
+                    legalActionId = o.getLong("legalActionId"),
+                    tenantId = o.getLong("tenantId"),
+                    eventType = o.optString("eventType", "STAGE_UPDATE"),
+                    eventTitle = o.optString("eventTitle", ""),
+                    stageStatus = o.optString("stageStatus", "OPEN"),
+                    resultSummary = o.optString("resultSummary", ""),
+                    eventDateMillis = o.optLong("eventDateMillis", System.currentTimeMillis()),
+                    nextFollowUpDateMillis = optNullableLong(o, "nextFollowUpDateMillis"),
+                    notes = o.optString("notes", ""),
+                    attachmentsJoined = o.optString("attachmentsJoined", ""),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+        }
+
         val hasV8Payload = parsedSchemaVersion >= CURRENT_SCHEMA_VERSION &&
             root.has("paymentSchedules") &&
             root.has("scheduledInstallments") &&
@@ -1368,6 +1552,8 @@ object BackupManager {
             scheduledInstallments = scheduledInstallments,
             paymentCollectionTransactions = paymentCollectionTransactions,
             contractScheduleAuditLogs = contractScheduleAuditLogs,
+            legalActions = legalActions,
+            legalActionEvents = legalActionEvents,
             sourceSchemaVersion = parsedSchemaVersion,
             hasV8SchedulePayload = hasV8Payload
         )
@@ -1381,5 +1567,397 @@ object BackupManager {
     private fun optNullableLong(obj: JSONObject, key: String): Long? {
         if (!obj.has(key) || obj.isNull(key)) return null
         return obj.optLong(key)
+    }
+
+    const val BACKUP_JSON_ENTRY = "backup.json"
+    const val BACKUP_MANIFEST_ENTRY = "manifest.json"
+    private const val ARCHIVE_FILES_DIR = "files/"
+    private const val ARCHIVE_PATH_PREFIX = "aqar_backup_files/"
+
+    private data class PackedFileEntry(
+        val token: String,
+        val zipEntry: String,
+        val sourceFile: File
+    )
+
+    fun isZipArchiveFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 4L) return false
+        return runCatching {
+            FileInputStream(file).use { input ->
+                val header = ByteArray(2)
+                val read = input.read(header)
+                read == 2 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    fun inspectBackupFile(file: File): BackupArchiveInspection {
+        if (isZipArchiveFile(file)) {
+            val jsonText = extractBackupJsonFromZip(file)
+                ?: throw IllegalStateException("Archive missing $BACKUP_JSON_ENTRY")
+            return BackupArchiveInspection(
+                isZipArchive = true,
+                inspection = inspectJson(jsonText)
+            )
+        }
+        val jsonText = file.readText(Charsets.UTF_8)
+        return BackupArchiveInspection(
+            isZipArchive = false,
+            inspection = inspectJson(jsonText)
+        )
+    }
+
+    fun writeBackupArchive(
+        outputStream: OutputStream,
+        snapshot: BackupSnapshot
+    ): BackupArchiveExportResult {
+        val tokenByCanonicalPath = linkedMapOf<String, String>()
+        val packedEntries = mutableListOf<PackedFileEntry>()
+        var missingFilesCount = 0
+
+        fun resolveLocalFile(rawPath: String): File? {
+            val trimmed = rawPath.trim()
+            if (trimmed.isBlank()) return null
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("content://", ignoreCase = true) ||
+                trimmed.startsWith(ARCHIVE_PATH_PREFIX)
+            ) {
+                return null
+            }
+            val candidate = if (trimmed.startsWith("file://", ignoreCase = true)) {
+                Uri.parse(trimmed).path?.let { File(it) } ?: File(trimmed)
+            } else {
+                File(trimmed)
+            }
+            return if (candidate.exists() && candidate.isFile && candidate.canRead() && candidate.length() > 0L) {
+                candidate
+            } else {
+                null
+            }
+        }
+
+        fun packPath(rawPath: String, category: String): String {
+            val trimmed = rawPath.trim()
+            if (trimmed.isBlank()) return rawPath
+            val file = resolveLocalFile(trimmed)
+            if (file == null) {
+                if (!trimmed.startsWith("http://", ignoreCase = true) &&
+                    !trimmed.startsWith("https://", ignoreCase = true) &&
+                    !trimmed.startsWith(ARCHIVE_PATH_PREFIX)
+                ) {
+                    missingFilesCount++
+                }
+                return rawPath
+            }
+            val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+            tokenByCanonicalPath[key]?.let { return it }
+
+            val ext = file.extension.lowercase().filter { it.isLetterOrDigit() }.take(10)
+            val safeBase = file.nameWithoutExtension
+                .replace(Regex("[^A-Za-z0-9_.-]"), "_")
+                .trim('_')
+                .take(40)
+                .ifBlank { "file" }
+            val index = packedEntries.size + 1
+            val relName = "$category/${index}_${safeBase}${if (ext.isNotBlank()) ".$ext" else ""}"
+            val token = "$ARCHIVE_PATH_PREFIX$relName"
+            val zipEntry = "$ARCHIVE_FILES_DIR$relName"
+            tokenByCanonicalPath[key] = token
+            packedEntries.add(PackedFileEntry(token = token, zipEntry = zipEntry, sourceFile = file))
+            return token
+        }
+
+        val rewrittenSnapshot = rewriteSnapshotPaths(snapshot) { raw, category -> packPath(raw, category) }
+        val jsonBytes = encodeToJson(rewrittenSnapshot).toByteArray(Charsets.UTF_8)
+
+        val manifestFiles = JSONArray()
+        ZipOutputStream(outputStream).use { zip ->
+            zip.putNextEntry(ZipEntry(BACKUP_JSON_ENTRY))
+            zip.write(jsonBytes)
+            zip.closeEntry()
+
+            val buffer = ByteArray(16 * 1024)
+            packedEntries.forEach { entry ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                var totalBytes = 0L
+                zip.putNextEntry(ZipEntry(entry.zipEntry))
+                FileInputStream(entry.sourceFile).use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        digest.update(buffer, 0, read)
+                        zip.write(buffer, 0, read)
+                        totalBytes += read
+                    }
+                }
+                zip.closeEntry()
+                val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+                manifestFiles.put(
+                    JSONObject().apply {
+                        put("token", entry.token)
+                        put("zipEntry", entry.zipEntry)
+                        put("sha256", shaHex)
+                        put("sizeBytes", totalBytes)
+                    }
+                )
+            }
+
+            val manifestObj = JSONObject().apply {
+                put("schemaVersion", SCHEMA_VERSION)
+                put("exportedAtMillis", snapshot.exportedAtMillis)
+                put("fileCount", packedEntries.size)
+                put("missingFilesCount", missingFilesCount)
+                put("files", manifestFiles)
+            }
+            zip.putNextEntry(ZipEntry(BACKUP_MANIFEST_ENTRY))
+            zip.write(manifestObj.toString(2).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            zip.finish()
+        }
+
+        return BackupArchiveExportResult(
+            includedFilesCount = packedEntries.size,
+            missingFilesCount = missingFilesCount
+        )
+    }
+
+    fun readBackupArchiveFromFile(
+        file: File,
+        targetFilesDir: File
+    ): BackupSnapshot {
+        if (!isZipArchiveFile(file)) {
+            return decodeFromJson(file.readText(Charsets.UTF_8))
+        }
+
+        val restoreBatchDir = File(
+            targetFilesDir,
+            "restored_backup_files/r_${System.currentTimeMillis()}_${System.nanoTime()}"
+        ).apply { mkdirs() }
+        val restoreDirCanonical = runCatching { restoreBatchDir.canonicalPath }.getOrDefault(restoreBatchDir.absolutePath)
+
+        try {
+            var jsonText: String? = null
+            var manifestText: String? = null
+            val restoredByZipEntry = linkedMapOf<String, File>()
+            val shaByZipEntry = linkedMapOf<String, String>()
+            val buffer = ByteArray(16 * 1024)
+
+            ZipInputStream(FileInputStream(file).buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (entry.isDirectory) {
+                        zip.closeEntry()
+                        continue
+                    }
+                    val entryName = entry.name.replace('\\', '/').trimStart('/')
+                    when (entryName) {
+                        BACKUP_JSON_ENTRY -> {
+                            jsonText = readSmallUtf8Entry(zip)
+                        }
+                        BACKUP_MANIFEST_ENTRY -> {
+                            manifestText = readSmallUtf8Entry(zip)
+                        }
+                        else -> {
+                            if (entryName.startsWith(ARCHIVE_FILES_DIR)) {
+                                val relPath = entryName.removePrefix(ARCHIVE_FILES_DIR)
+                                if (relPath.isNotBlank() && !relPath.contains("..")) {
+                                    val destFile = File(restoreBatchDir, relPath)
+                                    val destCanonical = runCatching { destFile.canonicalPath }.getOrDefault("")
+                                    if (!destCanonical.startsWith("$restoreDirCanonical${File.separator}")) {
+                                        throw SecurityException("Unsafe zip path traversal attempt: $entryName")
+                                    }
+                                    destFile.parentFile?.mkdirs()
+                                    val digest = MessageDigest.getInstance("SHA-256")
+                                    destFile.outputStream().use { out ->
+                                        while (true) {
+                                            val read = zip.read(buffer)
+                                            if (read <= 0) break
+                                            digest.update(buffer, 0, read)
+                                            out.write(buffer, 0, read)
+                                        }
+                                    }
+                                    restoredByZipEntry[entryName] = destFile
+                                    shaByZipEntry[entryName] = digest.digest().joinToString("") { "%02x".format(it) }
+                                }
+                            }
+                        }
+                    }
+                    zip.closeEntry()
+                }
+            }
+
+            val rawJson = jsonText ?: throw IllegalStateException("Backup archive missing $BACKUP_JSON_ENTRY")
+
+            val tokenToLocalPath = linkedMapOf<String, String>()
+            if (!manifestText.isNullOrBlank()) {
+                val manifestObj = JSONObject(manifestText!!)
+                val filesArr = manifestObj.optJSONArray("files") ?: JSONArray()
+                for (i in 0 until filesArr.length()) {
+                    val item = filesArr.getJSONObject(i)
+                    val token = item.optString("token", "")
+                    val zipEntry = item.optString("zipEntry", "").replace('\\', '/').trimStart('/')
+                    val expectedSha = item.optString("sha256", "")
+                    val restoredFile = restoredByZipEntry[zipEntry]
+                        ?: throw IllegalStateException("Backup archive missing file entry: $zipEntry")
+                    if (expectedSha.isNotBlank()) {
+                        val actualSha = shaByZipEntry[zipEntry].orEmpty()
+                        if (!expectedSha.equals(actualSha, ignoreCase = true)) {
+                            throw IllegalStateException("Checksum mismatch for restored file: $zipEntry")
+                        }
+                    }
+                    if (token.isNotBlank()) {
+                        tokenToLocalPath[token] = restoredFile.absolutePath
+                    }
+                }
+            } else {
+                restoredByZipEntry.forEach { (zipEntry, restoredFile) ->
+                    val token = "$ARCHIVE_PATH_PREFIX${zipEntry.removePrefix(ARCHIVE_FILES_DIR)}"
+                    tokenToLocalPath[token] = restoredFile.absolutePath
+                }
+            }
+
+            val decoded = decodeFromJson(rawJson)
+            return rewriteSnapshotPaths(decoded) { raw, _ ->
+                tokenToLocalPath[raw.trim()] ?: raw
+            }
+        } catch (t: Throwable) {
+            restoreBatchDir.deleteRecursively()
+            throw t
+        }
+    }
+
+    private fun extractBackupJsonFromZip(file: File): String? {
+        ZipInputStream(FileInputStream(file).buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = entry.name.replace('\\', '/').trimStart('/')
+                if (!entry.isDirectory && name == BACKUP_JSON_ENTRY) {
+                    val text = readSmallUtf8Entry(zip)
+                    zip.closeEntry()
+                    return text
+                }
+                zip.closeEntry()
+            }
+        }
+        return null
+    }
+
+    private fun readSmallUtf8Entry(input: InputStream): String {
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            baos.write(buf, 0, read)
+        }
+        return baos.toString(Charsets.UTF_8.name())
+    }
+
+    private fun rewriteSnapshotPaths(
+        snapshot: BackupSnapshot,
+        transform: (rawPath: String, category: String) -> String
+    ): BackupSnapshot {
+        fun rewritePipeJoined(joined: String, category: String): String {
+            if (joined.isBlank()) return joined
+            return joined.split("|")
+                .filter { it.isNotBlank() }
+                .joinToString("|") { transform(it, category) }
+        }
+
+        fun rewriteDoubleSemiPaths(joined: String, category: String): String {
+            if (joined.isBlank()) return joined
+            return joined.split(";;")
+                .filter { it.isNotBlank() }
+                .joinToString(";;") { transform(it, category) }
+        }
+
+        fun rewriteDoubleSemiPathMime(joined: String, category: String): String {
+            if (joined.isBlank()) return joined
+            return joined.split(";;")
+                .filter { it.isNotBlank() }
+                .joinToString(";;") { entry ->
+                    val idx = entry.indexOf('|')
+                    if (idx > 0) {
+                        val p = entry.substring(0, idx)
+                        val m = entry.substring(idx + 1)
+                        "${transform(p, category)}|$m"
+                    } else {
+                        transform(entry, category)
+                    }
+                }
+        }
+
+        fun rewriteDraftAttachmentsJson(json: String): String {
+            if (json.isBlank() || json.trim() == "{}" || json.trim() == "[]") return json
+            return runCatching {
+                val root = JSONObject(json)
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val fieldKey = keys.next()
+                    val arr = root.optJSONArray(fieldKey) ?: continue
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val uriOrPath = obj.optString("uriOrPath", "")
+                        if (uriOrPath.isNotBlank()) {
+                            obj.put("uriOrPath", transform(uriOrPath, "drafts"))
+                        }
+                    }
+                }
+                root.toString()
+            }.getOrDefault(json)
+        }
+
+        return snapshot.copy(
+            settings = snapshot.settings.copy(
+                logoPath = if (snapshot.settings.logoPath.isNotBlank()) transform(snapshot.settings.logoPath, "logo") else "",
+                customFontPath = if (snapshot.settings.customFontPath.isNotBlank()) transform(snapshot.settings.customFontPath, "fonts") else ""
+            ),
+            properties = snapshot.properties.map { p ->
+                p.copy(imagePath = if (p.imagePath.isNotBlank()) transform(p.imagePath, "properties") else "")
+            },
+            tenants = snapshot.tenants.map { t ->
+                t.copy(
+                    idDocumentPath = if (t.idDocumentPath.isNotBlank()) transform(t.idDocumentPath, "tenant_ids") else "",
+                    idDocumentPathsJoined = rewriteDoubleSemiPaths(t.idDocumentPathsJoined, "tenant_ids"),
+                    contractDocumentPath = if (t.contractDocumentPath.isNotBlank()) transform(t.contractDocumentPath, "tenant_contracts") else "",
+                    contractDocumentPathsJoined = rewriteDoubleSemiPathMime(t.contractDocumentPathsJoined, "tenant_contracts"),
+                    commercialRegistrationPathsJoined = rewriteDoubleSemiPathMime(t.commercialRegistrationPathsJoined, "tenant_commercial_regs"),
+                    extraDocumentsJoined = rewriteDoubleSemiPathMime(t.extraDocumentsJoined, "tenant_docs")
+                )
+            },
+            marketingOffers = snapshot.marketingOffers.map { offer ->
+                offer.copy(
+                    photoPathsJoined = rewritePipeJoined(offer.photoPathsJoined, "offers"),
+                    videoPath = rewritePipeJoined(offer.videoPath, "offers"),
+                    orderedMediaPathsJoined = rewritePipeJoined(offer.orderedMediaPathsJoined, "offers")
+                )
+            },
+            marketingLeads = snapshot.marketingLeads.map { lead ->
+                lead.copy(
+                    idDocumentPath = if (lead.idDocumentPath.isNotBlank()) transform(lead.idDocumentPath, "lead_ids") else ""
+                )
+            },
+            importedAttachments = snapshot.importedAttachments.map { att ->
+                att.copy(
+                    localPath = if (att.localPath.isNotBlank()) transform(att.localPath, "attachments") else ""
+                )
+            },
+            formDrafts = snapshot.formDrafts.map { draft ->
+                draft.copy(
+                    attachmentsJson = rewriteDraftAttachmentsJson(draft.attachmentsJson)
+                )
+            },
+            legalActions = snapshot.legalActions.map { la ->
+                la.copy(
+                    attachmentsJoined = rewriteDoubleSemiPathMime(la.attachmentsJoined, "legal_docs")
+                )
+            },
+            legalActionEvents = snapshot.legalActionEvents.map { ev ->
+                ev.copy(
+                    attachmentsJoined = rewriteDoubleSemiPathMime(ev.attachmentsJoined, "legal_event_docs")
+                )
+            }
+        )
     }
 }

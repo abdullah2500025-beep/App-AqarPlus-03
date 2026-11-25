@@ -182,7 +182,8 @@ class MsToDoImportCoordinator(
             }
             when (val res = oauthManager.signIn(activity, overrideClientId)) {
                 is OAuthExchangeResult.Error -> {
-                    appendDiagnostic("ERROR", "SIGNIN_FAILED", res.messageAr, res.messageEn)
+                    val diagSuffix = if (res.diagnosticDetail.isNotBlank()) " [${res.diagnosticDetail}]" else ""
+                    appendDiagnostic("ERROR", "SIGNIN_FAILED", "${res.messageAr}$diagSuffix", "${res.messageEn}$diagSuffix")
                     _state.update {
                         it.copy(
                             isBusy = false,
@@ -306,9 +307,8 @@ class MsToDoImportCoordinator(
                     errorMessage = when {
                         offlineLike && isEn -> "Unable to reach Microsoft servers; please check your internet connection."
                         offlineLike -> "تعذر الاتصال بخوادم Microsoft؛ يرجى التحقق من اتصال الإنترنت."
-                        rawMsg.isNotBlank() -> rawMsg
-                        isEn -> "Unable to analyze data"
-                        else -> "تعذر تحليل البيانات"
+                        isEn -> "Unable to fetch and analyze your lists right now. Please try again."
+                        else -> "تعذر قراءة وتحليل البيانات حالياً؛ يرجى المحاولة مجدداً."
                     }
                 )
             }
@@ -347,12 +347,17 @@ class MsToDoImportCoordinator(
                     )
                 }
             } catch (t: Throwable) {
+                val rawMsg = t.localizedMessage.orEmpty()
+                appendDiagnostic("ERROR", "RESUME_ERR", rawMsg, rawMsg)
                 _state.update {
                     it.copy(
                         isBusy = false,
                         stage = MsToDoMigrationStage.CONNECT,
-                        errorMessage = t.localizedMessage
-                            ?: if (isEnglish()) "Unable to resume import" else "تعذر استئناف الاستيراد"
+                        errorMessage = if (isEnglish()) {
+                            "Unable to resume the interrupted import cleanly. Please try fetching lists again."
+                        } else {
+                            "تعذر استئناف عملية الاستيراد المتوقفة؛ يرجى المحاولة مرة أخرى."
+                        }
                     )
                 }
             }
@@ -533,14 +538,18 @@ class MsToDoImportCoordinator(
                 }
             } catch (t: Throwable) {
                 val resumable = runCatching { importRepository.getLatestInProgressBatch() }.getOrNull()
-                appendDiagnostic("ERROR", "COMMIT_ERR", t.localizedMessage.orEmpty(), t.localizedMessage.orEmpty())
+                val rawMsg = t.localizedMessage.orEmpty()
+                appendDiagnostic("ERROR", "COMMIT_ERR", rawMsg, rawMsg)
                 _state.update {
                     it.copy(
                         isBusy = false,
                         resumableBatch = resumable,
                         stage = MsToDoMigrationStage.PREVIEW,
-                        errorMessage = t.localizedMessage
-                            ?: if (isEnglish()) "An error occurred during import" else "حدث خطأ أثناء الاستيراد"
+                        errorMessage = if (isEnglish()) {
+                            "An error occurred while saving imported data. No incomplete record was kept; you can resume safely."
+                        } else {
+                            "حدث خطأ أثناء حفظ البيانات المستوردة؛ لم يتم حفظ أي سجل ناقص ويمكنك المتابعة بأمان."
+                        }
                     )
                 }
             }

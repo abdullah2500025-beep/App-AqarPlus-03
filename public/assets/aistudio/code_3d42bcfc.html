@@ -1,0 +1,746 @@
+<!DOCTYPE html><html dir="rtl" lang="ar"><head>
+<meta charset="utf-8">
+<meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport">
+<title>عقار بلس - مصفوفة الواجهة الهندسية</title>
+<!-- Tailwind CSS CDN with plugins -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<!-- Google Fonts: Plus Jakarta Sans & Tajawal -->
+<link href="https://fonts.googleapis.com" rel="preconnect">
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&amp;family=Tajawal:wght@400;500;700;800;900&amp;display=swap" rel="stylesheet">
+<script id="tailwind-config">
+  tailwind.config = {
+    darkMode: "class",
+    theme: {
+      extend: {
+        colors: {
+          primary: "#004a2e",
+          "primary-container": "#146342",
+          "on-primary-container": "#92dcb3",
+          "primary-fixed": "#a8f3c8",
+          "primary-fixed-dim": "#8cd6ad",
+          "secondary": "#006c46",
+          "secondary-container": "#9cf5c3",
+          "surface": "#faf8ff",
+          "surface-container": "#eaedff",
+          "surface-container-high": "#e2e7ff",
+          "surface-container-highest": "#dae2fd",
+          "surface-container-low": "#f2f3ff",
+          "surface-container-lowest": "#ffffff",
+          "outline-variant": "#bfc9c0",
+          "outline": "#6f7972",
+          "tertiary": "#633300",
+          "tertiary-fixed": "#ffdcc3",
+          "tertiary-container": "#fed7aa",
+          "brand": {
+            emerald: '#146342',
+            'emerald-dark': '#0d422c',
+            'mint-light': '#98eec2',
+            'mint-bg': '#71e5ab',
+            'card-border': '#d8e2fd',
+            'amber-soft': '#fed7aa',
+            'amber-text': '#9a3412',
+          }
+        },
+        fontFamily: {
+          tajawal: ['Tajawal', 'sans-serif'],
+          sans: ['Tajawal', 'Plus Jakarta Sans', 'sans-serif'],
+          mono: ['Plus Jakarta Sans', 'monospace']
+        }
+      }
+    }
+  }
+</script>
+<style data-purpose="custom-animations-and-effects">
+  body {
+    font-family: 'Tajawal', sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+
+  /* Blueprint soft dashed border */
+  .dashed-border-soft {
+    border: 1.5px dashed #bfdbfe;
+    background-image: linear-gradient(to right, transparent, rgba(219, 234, 254, 0.2));
+  }
+
+  /* Smooth gentle transitions */
+  .spring-transition {
+    transition: all 0.25s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  /* Unit Subtle & Smooth entrance styles */
+  .unit-item {
+    transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1), 
+                opacity 0.2s ease, 
+                box-shadow 0.2s ease;
+    transform-origin: center right;
+    will-change: transform, opacity;
+  }
+
+  /* Subtle collapse pull towards right dock */
+  .floor-collapsing .unit-item {
+    transform: translateX(10px) scale(0.96);
+    opacity: 0;
+  }
+  .floor-collapsing .unit-item:nth-child(1) { transition-delay: 0ms; }
+  .floor-collapsing .unit-item:nth-child(2) { transition-delay: 20ms; }
+  .floor-collapsing .unit-item:nth-child(3) { transition-delay: 40ms; }
+  .floor-collapsing .unit-item:nth-child(4) { transition-delay: 60ms; }
+
+  /* Soft and smooth expansion entrance */
+  .floor-expanding .unit-item {
+    animation: unitGentleEntrance 0.26s cubic-bezier(0.2, 0, 0, 1) both;
+  }
+  .floor-expanding .unit-item:nth-child(1) { animation-delay: 15ms; }
+  .floor-expanding .unit-item:nth-child(2) { animation-delay: 35ms; }
+  .floor-expanding .unit-item:nth-child(3) { animation-delay: 55ms; }
+  .floor-expanding .unit-item:nth-child(4) { animation-delay: 75ms; }
+
+  @keyframes unitGentleEntrance {
+    0% {
+      transform: translateX(12px) scale(0.97);
+      opacity: 0;
+    }
+    100% {
+      transform: translateX(0) scale(1);
+      opacity: 1;
+    }
+  }
+
+  /* Soft Ambient Glows & Shadows */
+  .glass-card {
+    background: rgba(255, 255, 255, 0.95);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 4px 18px -2px rgba(20, 99, 66, 0.06), 0 2px 6px -1px rgba(19, 27, 46, 0.04);
+  }
+
+  .unit-glow-active {
+    box-shadow: 0 0 0 2px #146342, 0 6px 14px -3px rgba(20, 99, 66, 0.22);
+  }
+
+  /* Hide scrollbar */
+  ::-webkit-scrollbar { display: none; }
+  * { -ms-overflow-style: none; scrollbar-width: none; }
+</style>
+</head>
+<body class="bg-[#faf8ff] min-h-screen text-slate-800 flex justify-center items-start antialiased pb-28 select-none">
+<!-- Mobile Screen Viewport Container -->
+<div class="w-full max-w-[430px] min-h-screen bg-[#faf8ff] flex flex-col pt-3 px-3 relative" data-purpose="app-viewport">
+<!-- BEGIN: TopSegmentedNavigation -->
+<header class="w-full mb-3" data-purpose="segmented-tabs-header">
+<div class="bg-[#eaedff] p-1.5 rounded-2xl flex items-center justify-between text-xs font-bold text-slate-600 shadow-sm border border-[#d8e2fd]">
+<!-- Tab 1: الواجهة الرأسية (نشط) -->
+<button class="flex-1 py-2 px-2 bg-white rounded-xl shadow-sm text-primary flex items-center justify-center gap-1.5 transition-all transform active:scale-98" type="button">
+<svg class="w-4 h-4 text-primary" fill="currentColor" viewBox="0 0 24 24">
+<path d="M19 2H9c-1.1 0-2 .9-2 2v1h-2c-1.1 0-2 .9-2 2v13c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM5 18v-2h2v2H5zm0-4v-2h2v2H5zm0-4V8h2v2H5zm4 8v-2h2v2H9zm0-4v-2h2v2H9zm0-4V8h2v2H9zm0-4V4h2v2H9zm8 12h-2v-2h2v2zm0-4h-2v-2h2v2zm0-4h-2V8h2v2zm0-4h-2V4h2v2z"></path>
+</svg>
+<span class="leading-tight text-[11px] font-black">الواجهة<br>الرأسية</span>
+</button>
+<!-- Tab 2: مسقط الأدوار -->
+<button class="flex-1 py-2 px-2 rounded-xl text-slate-600 flex items-center justify-center gap-1 hover:text-slate-800 transition-all" type="button">
+<svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+<path d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+<span class="text-[11px] font-bold">مسقط الأدوار</span>
+</button>
+<!-- Tab 3: الشبكة الذكية -->
+<button class="flex-1 py-2 px-2 rounded-xl text-slate-600 flex items-center justify-center gap-1 hover:text-slate-800 transition-all" type="button">
+<svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+<path d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+<span class="text-[11px] font-bold">الشبكة الذكية</span>
+</button>
+</div>
+</header>
+<!-- END: TopSegmentedNavigation -->
+<!-- BEGIN: QuickFilterPills -->
+<section class="w-full flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1 mb-3" data-purpose="status-filters">
+<!-- الكل 32 -->
+<button class="bg-primary text-white px-3.5 py-1.5 rounded-full text-xs font-black flex items-center gap-1.5 shrink-0 shadow-sm transition active:scale-95 ring-1 ring-primary/20">
+<span>الكل</span>
+<span class="bg-[#146342] text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold text-white">32</span>
+</button>
+<!-- مؤجرة (28) -->
+<button class="bg-[#eaedff] text-slate-700 px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 hover:bg-[#e2e7ff] transition active:scale-95 border border-[#d8e2fd]">
+<span class="w-2 h-2 rounded-full bg-emerald-600 shadow-[0_0_6px_rgba(5,150,105,0.6)]"></span>
+<span>مؤجرة <span class="text-[10px] text-slate-500 font-mono">(28)</span></span>
+</button>
+<!-- شاغرة (2) -->
+<button class="bg-[#eaedff] text-slate-700 px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 hover:bg-[#e2e7ff] transition active:scale-95 border border-[#d8e2fd]">
+<span class="w-2 h-2 rounded-full border-[1.5px] border-slate-500"></span>
+<span>شاغرة <span class="text-[10px] text-slate-500 font-mono">(2)</span></span>
+</button>
+<!-- صيانة (1) -->
+<button class="bg-[#eaedff] text-slate-700 px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 shrink-0 hover:bg-[#e2e7ff] transition active:scale-95 border border-[#d8e2fd]">
+<span class="w-2 h-2 rounded-full bg-amber-600 shadow-[0_0_6px_rgba(217,119,6,0.6)]"></span>
+<span>صيانة <span class="text-[10px] text-slate-500 font-mono">(1)</span></span>
+</button>
+</section>
+<!-- END: QuickFilterPills -->
+<!-- BEGIN: MatrixHeaderInfo -->
+<div class="glass-card rounded-2xl p-3 border border-slate-200/90 shadow-sm mb-3.5 relative overflow-hidden" data-purpose="matrix-controls-bar">
+<div class="flex items-center justify-between">
+<!-- عنوان المصفوفة وأيقونة الفرجار -->
+<div class="flex items-start gap-2 text-right">
+<div class="w-7 h-7 rounded-xl bg-slate-100 flex items-center justify-center shrink-0 border border-slate-200/60 text-slate-600">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+<path d="M12 2v4m0 0l-5 16m5-16l5 16M9 15h6" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+<div>
+<h1 class="text-xs font-extrabold text-slate-800 leading-tight">مصفوفة الواجهة الهندسية</h1>
+<p class="text-[10px] font-bold text-slate-500">المعتمدة (B4 - G)</p>
+</div>
+</div>
+<!-- زر طي الأدوار ومؤشر عدد الشقق -->
+<div class="flex items-center gap-2">
+<!-- زر طي وتوسيع الأدوار الذكي -->
+<button class="flex items-center gap-1 text-[11px] font-extrabold text-slate-700 bg-slate-50/90 px-3 py-1.5 rounded-xl border border-slate-200/90 hover:bg-slate-100/90 transition active:scale-95 shadow-xs" id="toggle-all-floors">
+<span id="toggle-all-text">توسيع الأدوار</span>
+<svg class="w-3.5 h-3.5 text-slate-500 transition-transform duration-250 ease-out" fill="none" id="toggle-all-icon" stroke="currentColor" stroke-width="2.5" style="transform: rotate(180deg);" viewBox="0 0 24 24">
+<path d="M8 9l4-4 4 4m0 6l-4 4-4-4" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</button>
+<!-- مؤشر عدد الشقق لكل دور -->
+<div class="text-center pl-1 border-r border-slate-200 pr-2.5">
+<span class="block text-xs font-black text-slate-800 leading-none font-mono">4</span>
+<span class="text-[9px] font-bold text-slate-400 block mt-0.5">شقق / دور</span>
+</div>
+</div>
+</div>
+</div>
+<!-- END: MatrixHeaderInfo -->
+<!-- BEGIN: FloorsMatrixContent -->
+<main class="flex flex-col gap-3" data-purpose="floors-container">
+<!-- ================= FLOOR 4 (مطوي مبدئياً) ================= -->
+<section class="floor-wrapper relative transition-all duration-250" data-collapsed="true" data-floor-id="4"><!-- الحالة المطوية -->
+<div class="floor-collapsed-view flex items-center gap-2.5"> <!-- كبسولة الدور المدمجة والمصممة بدقة هندسية (يمين) -->
+<div class="floor-trigger flex flex-col items-center justify-between w-12 h-14 bg-primary text-white rounded-2xl p-1.5 cursor-pointer shadow-sm border border-emerald-700/40 shrink-0 transition-transform active:scale-95 group select-none relative"><span class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#146342] text-white text-[10px] font-bold font-mono flex items-center justify-center border-2 border-white shadow-sm ring-1 ring-emerald-600/30 select-none z-10 pointer-events-none">4</span>
+<span class="text-[9px] font-bold text-emerald-200/90 leading-none">الدور</span>
+<span class="text-base font-black text-white font-mono leading-none">4</span>
+<div class="flex items-center w-full px-1 text-emerald-200/80 justify-center">
+
+<svg class="floor-arrow-icon w-3 h-3 transition-transform duration-250 ease-out" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" style="transform: rotate(0deg);">
+<path d="M19 9l-7 7-7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div>
+<!-- شريط ملخص الدور المطوي بتصميم نظيف ومتناسق مع الصورة المرجعية -->
+<div class="flex-1 bg-white rounded-2xl p-2.5 border border-slate-200/80 shadow-xs flex items-center justify-between cursor-pointer floor-trigger hover:bg-slate-50 transition-all duration-200 group relative">
+<div class="flex items-center gap-2">
+<div class="flex items-center gap-1.5 bg-[#eaedff] px-2.5 py-1 rounded-xl border border-[#d8e2fd]">
+<div class="flex items-center gap-1">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full border border-slate-400"></span>
+</div>
+
+</div>
+<span class="text-[11px] font-bold text-slate-700 group-hover:text-primary transition-colors">4 شقق</span>
+</div>
+<div class="flex items-center gap-1 text-slate-400 group-hover:text-primary transition-colors pl-1">
+<span class="text-[10px] font-bold">توسيع</span>
+<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+<path d="M15 19l-7-7 7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div></div>
+<!-- الحالة المفتوحة -->
+<div class="floor-expanded-view flex items-center gap-2.5 hidden">
+<div class="floor-trigger w-12 h-20 bg-gradient-to-b from-[#f0f4ff] to-[#e4ebff] rounded-2xl border border-blue-200/90 flex flex-col items-center justify-between py-2 shrink-0 cursor-pointer shadow-sm active:scale-95 transition-transform duration-200">
+<div class="w-full flex items-center justify-center">
+<span class="text-[9px] font-bold text-slate-500 leading-none">الدور</span>
+</div>
+<span class="text-base font-black text-slate-900 font-mono leading-none">4</span>
+<div class="flex items-center w-full px-1 text-slate-400 justify-center">
+
+<svg class="floor-arrow-icon w-3 h-3 transition-transform duration-250 ease-out" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" style="transform: rotate(180deg);">
+<path d="M5 15l7-7 7 7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div>
+<div class="units-container flex-1 grid grid-cols-4 gap-1.5">
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="خالد م." data-type="سكني" data-unit="401">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">401</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">خالد م.</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="سامي ر." data-type="سكني" data-unit="402">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">402</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">سامي ر.</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="نواف أ." data-type="سكني" data-unit="403">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">403</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">نواف أ.</span>
+</div>
+<div class="unit-item unit-card bg-[#f8faff] hover:bg-[#f0f4ff] rounded-xl p-1.5 border border-dashed border-slate-300 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="شاغرة" data-tenant="شاغرة" data-type="سكني" data-unit="404">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full border border-slate-500"></span>
+<span class="text-[10px] font-black text-slate-700 font-mono">404</span>
+</div>
+<svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-500 truncate w-full">شاغرة</span>
+</div>
+</div>
+</div></section>
+<!-- ================= FLOOR 3 (مفتوح بالصورة الأصلية) ================= -->
+<section class="floor-wrapper relative transition-all duration-250" data-collapsed="true" data-floor-id="3"><!-- الحالة المطوية -->
+<div class="floor-collapsed-view flex items-center gap-2.5"> <!-- كبسولة الدور المدمجة والمصممة بدقة هندسية (يمين) -->
+<div class="floor-trigger flex flex-col items-center justify-between w-12 h-14 bg-primary text-white rounded-2xl p-1.5 cursor-pointer shadow-sm border border-emerald-700/40 shrink-0 transition-transform active:scale-95 group select-none relative"><span class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#146342] text-white text-[10px] font-bold font-mono flex items-center justify-center border-2 border-white shadow-sm ring-1 ring-emerald-600/30 select-none z-10 pointer-events-none">4</span>
+<span class="text-[9px] font-bold text-emerald-200/90 leading-none">الدور</span>
+<span class="text-base font-black text-white font-mono leading-none">3</span>
+<div class="flex items-center w-full px-1 text-emerald-200/80 justify-center">
+
+<svg class="floor-arrow-icon w-3 h-3 transition-transform duration-250 ease-out" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" style="transform: rotate(0deg);">
+<path d="M19 9l-7 7-7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div>
+<!-- شريط ملخص الدور المطوي -->
+<div class="flex-1 bg-white rounded-2xl p-2.5 border border-slate-200/80 shadow-xs flex items-center justify-between cursor-pointer floor-trigger hover:bg-slate-50 transition-all duration-200 group relative">
+<div class="flex items-center gap-2">
+<div class="flex items-center gap-1.5 bg-[#eaedff] px-2.5 py-1 rounded-xl border border-[#d8e2fd]">
+<div class="flex items-center gap-1">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+</div>
+
+</div>
+<span class="text-[11px] font-bold text-slate-700 group-hover:text-primary transition-colors">4 شقق (3 مؤجرة • 1 صيانة)</span>
+</div>
+<div class="flex items-center gap-1 text-slate-400 group-hover:text-primary transition-colors pl-1">
+<span class="text-[10px] font-bold">توسيع</span>
+<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+<path d="M15 19l-7-7 7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div></div>
+<!-- الحالة المفتوحة -->
+<div class="floor-expanded-view flex items-center gap-2.5 hidden">
+<div class="floor-trigger w-12 h-20 bg-gradient-to-b from-[#f0f4ff] to-[#e4ebff] rounded-2xl border border-blue-200/90 flex flex-col items-center justify-between py-2 shrink-0 cursor-pointer shadow-sm active:scale-95 transition-transform duration-200">
+<div class="w-full flex items-center justify-center">
+<span class="text-[9px] font-bold text-slate-500 leading-none">الدور</span>
+</div>
+<span class="text-base font-black text-slate-900 font-mono leading-none">3</span>
+<div class="flex items-center w-full px-1 text-slate-400 justify-center">
+
+<svg class="floor-arrow-icon w-3 h-3 transition-transform duration-250 ease-out" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+<path d="M5 15l7-7 7 7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div>
+<div class="units-container flex-1 grid grid-cols-4 gap-1.5">
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="منصور ع." data-type="شقة عائلية" data-unit="301">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">301</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">منصور ع.</span>
+</div>
+<div class="unit-item unit-card bg-[#fed7aa]/75 hover:bg-[#fed7aa] rounded-xl p-1.5 border border-amber-300 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="صيانة" data-tenant="صيانة مجدولة" data-type="سباكة وكهرباء" data-unit="302">
+<div class="flex items-center justify-between w-full px-0.5 text-amber-900">
+<svg class="w-2.5 h-2.5 text-amber-800" fill="currentColor" viewBox="0 0 24 24"><path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z"></path></svg>
+<span class="text-[10px] font-black font-mono">302</span>
+</div>
+<div class="text-amber-800 my-auto">
+<svg class="w-5 h-5 mx-auto" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+</div>
+<span class="text-[9px] font-extrabold text-amber-900">صيانة</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="فيصل ق." data-type="شقة عائلية" data-unit="303">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">303</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">فيصل ق.</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="طارق ش." data-type="شقة عائلية" data-unit="304">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">304</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">طارق ش.</span>
+</div>
+</div>
+</div></section>
+<!-- ================= FLOOR 2 (مطوي بالصورة الأصلية) ================= -->
+<section class="floor-wrapper relative transition-all duration-250" data-collapsed="true" data-floor-id="2"><!-- الحالة المطوية -->
+<div class="floor-collapsed-view flex items-center gap-2.5"> <!-- كبسولة الدور المدمجة والمصممة بدقة هندسية (يمين) -->
+<div class="floor-trigger flex flex-col items-center justify-between w-12 h-14 bg-primary text-white rounded-2xl p-1.5 cursor-pointer shadow-sm border border-emerald-700/40 shrink-0 transition-transform active:scale-95 group select-none relative"><span class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#146342] text-white text-[10px] font-bold font-mono flex items-center justify-center border-2 border-white shadow-sm ring-1 ring-emerald-600/30 select-none z-10 pointer-events-none">4</span>
+<span class="text-[9px] font-bold text-emerald-200/90 leading-none">الدور</span>
+<span class="text-base font-black text-white font-mono leading-none">2</span>
+<div class="flex items-center w-full px-1 text-emerald-200/80 justify-center">
+
+<svg class="floor-arrow-icon w-3 h-3 transition-transform duration-250 ease-out" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" style="transform: rotate(0deg);">
+<path d="M19 9l-7 7-7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div>
+<!-- شريط ملخص الدور المطوي مع تفاصيل الوحدات والشاغر -->
+<div class="flex-1 bg-white rounded-2xl p-2.5 border border-slate-200/80 shadow-xs flex items-center justify-between cursor-pointer floor-trigger hover:bg-slate-50 transition-all duration-200 group relative">
+<div class="flex items-center gap-2">
+<div class="flex items-center gap-1.5 bg-[#eaedff] px-2.5 py-1 rounded-xl border border-[#d8e2fd]">
+<div class="flex items-center gap-1">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full border border-slate-400"></span>
+</div>
+
+</div>
+<span class="text-[11px] font-bold text-slate-700 group-hover:text-primary transition-colors leading-tight">4 شقق (3 مؤجرة • 1 شاغرة)</span>
+</div>
+<div class="flex items-center gap-1 text-slate-400 group-hover:text-primary transition-colors pl-1 shrink-0">
+<span class="text-[10px] font-bold">توسيع</span>
+<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+<path d="M15 19l-7-7 7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div></div>
+<!-- الحالة المفتوحة -->
+<div class="floor-expanded-view flex items-center gap-2.5 hidden">
+<div class="floor-trigger w-12 h-20 bg-gradient-to-b from-[#f0f4ff] to-[#e4ebff] rounded-2xl border border-blue-200/90 flex flex-col items-center justify-between py-2 shrink-0 cursor-pointer shadow-sm active:scale-95 transition-transform duration-200">
+<div class="w-full flex items-center justify-center">
+<span class="text-[9px] font-bold text-slate-500 leading-none">الدور</span>
+</div>
+<span class="text-base font-black text-slate-900 font-mono leading-none">2</span>
+<div class="flex items-center w-full px-1 text-slate-400 justify-center">
+
+<svg class="floor-arrow-icon w-3 h-3 transition-transform duration-250 ease-out" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" style="transform: rotate(180deg);">
+<path d="M5 15l7-7 7 7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div>
+<div class="units-container flex-1 grid grid-cols-4 gap-1.5">
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="محمد س." data-type="شقة سكنية" data-unit="201">
+<div class="flex items-center justify-between w-full px-0.5"><span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span><span class="text-[10px] font-black text-slate-800 font-mono">201</span></div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">محمد س.</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="ريان ع." data-type="شقة سكنية" data-unit="202">
+<div class="flex items-center justify-between w-full px-0.5"><span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span><span class="text-[10px] font-black text-slate-800 font-mono">202</span></div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">ريان ع.</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="أحمد ك." data-type="شقة سكنية" data-unit="203">
+<div class="flex items-center justify-between w-full px-0.5"><span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span><span class="text-[10px] font-black text-slate-800 font-mono">203</span></div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">أحمد ك.</span>
+</div>
+<div class="unit-item unit-card bg-[#f8faff] hover:bg-[#f0f4ff] rounded-xl p-1.5 border border-dashed border-slate-300 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="شاغرة" data-tenant="شاغرة" data-type="شقة سكنية" data-unit="204">
+<div class="flex items-center justify-between w-full px-0.5"><span class="w-1.5 h-1.5 rounded-full border border-slate-500"></span><span class="text-[10px] font-black text-slate-700 font-mono">204</span></div>
+<svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect height="18" rx="1" width="12" x="6" y="3"></rect><circle cx="9" cy="12" fill="currentColor" r="1"></circle></svg>
+<span class="text-[9px] font-bold text-slate-500 truncate w-full">شاغرة</span>
+</div>
+</div>
+</div></section>
+<!-- ================= FLOOR 1 (مفتوح بالصورة الأصلية) ================= -->
+<section class="floor-wrapper relative transition-all duration-250" data-collapsed="true" data-floor-id="1"><!-- الحالة المطوية -->
+<div class="floor-collapsed-view flex items-center gap-2.5"> <!-- كبسولة الدور المدمجة والمصممة بدقة هندسية (يمين) -->
+<div class="floor-trigger flex flex-col items-center justify-between w-12 h-14 bg-primary text-white rounded-2xl p-1.5 cursor-pointer shadow-sm border border-emerald-700/40 shrink-0 transition-transform active:scale-95 group select-none relative">
+<span class="text-[9px] font-bold text-emerald-200/90 leading-none">الدور</span>
+<span class="text-base font-black text-white font-mono leading-none">1</span>
+<div class="flex items-center w-full px-1 text-emerald-200/80 justify-center">
+
+<svg class="floor-arrow-icon w-3 h-3 transition-transform duration-250 ease-out" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" style="transform: rotate(0deg);">
+<path d="M19 9l-7 7-7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div>
+<!-- شريط ملخص الدور المطوي -->
+<div class="flex-1 bg-white rounded-2xl p-2.5 border border-slate-200/80 shadow-xs flex items-center justify-between cursor-pointer floor-trigger hover:bg-slate-50 transition-all duration-200 group relative">
+<div class="flex items-center gap-2">
+<div class="flex items-center gap-1.5 bg-[#eaedff] px-2.5 py-1 rounded-xl border border-[#d8e2fd]">
+<div class="flex items-center gap-1">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+</div>
+
+</div>
+<span class="text-[11px] font-bold text-slate-700 group-hover:text-primary transition-colors">4 شقق (مستودع • 3 مكاتب)</span>
+</div>
+<div class="flex items-center gap-1 text-slate-400 group-hover:text-primary transition-colors pl-1 shrink-0">
+<span class="text-[10px] font-bold">توسيع</span>
+<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+<path d="M15 19l-7-7 7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div></div>
+<!-- الحالة المفتوحة -->
+<div class="floor-expanded-view flex items-center gap-2.5 hidden">
+<div class="floor-trigger w-12 h-20 bg-gradient-to-b from-[#f0f4ff] to-[#e4ebff] rounded-2xl border border-blue-200/90 flex flex-col items-center justify-between py-2 shrink-0 cursor-pointer shadow-sm active:scale-95 transition-transform duration-200">
+<div class="w-full flex items-center justify-center">
+<span class="text-[9px] font-bold text-slate-500 leading-none">الدور</span>
+</div>
+<span class="text-base font-black text-slate-900 font-mono leading-none">1</span>
+<div class="flex items-center w-full px-1 text-slate-400 justify-center">
+
+<svg class="floor-arrow-icon w-3 h-3 transition-transform duration-250 ease-out" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" style="transform: rotate(180deg);">
+<path d="M5 15l7-7 7 7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+</div>
+<div class="units-container flex-1 grid grid-cols-4 gap-1.5">
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs unit-glow-active scale-[1.02]" data-status="مؤجرة" data-tenant="إدارة المبنى" data-type="مكتب إداري" data-unit="101">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">101</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+<rect height="16" rx="2" width="18" x="3" y="4"></rect>
+<path d="M10 8h4m-5 4h6m-4 4h2" stroke-linecap="round"></path>
+</svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">إدارة الـ...</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="صالح ب." data-type="مكتب تجاري" data-unit="102">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">102</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+<rect height="18" rx="1" width="12" x="6" y="3"></rect>
+<circle cx="9" cy="12" fill="currentColor" r="1"></circle>
+</svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">صالح ب.</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="شركة الروافد" data-type="مقر شركة" data-unit="103">
+<div class="flex items-center justify-between w-full px-0.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-600 shadow-[0_0_4px_rgba(5,150,105,0.8)]"></span>
+<span class="text-[10px] font-black text-slate-800 font-mono">103</span>
+</div>
+<svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+<rect height="18" rx="1" width="12" x="6" y="3"></rect>
+<circle cx="9" cy="12" fill="currentColor" r="1"></circle>
+</svg>
+<span class="text-[9px] font-bold text-slate-700 truncate w-full">الروافد</span>
+</div>
+<div class="unit-item unit-card bg-[#eaf0ff] hover:bg-[#e2ecff] rounded-xl p-1.5 border border-blue-200/80 flex flex-col items-center justify-between h-20 text-center cursor-pointer transition active:scale-95 shadow-xs" data-status="مؤجرة" data-tenant="مستودع رئيسي" data-type="مستودع تخزين" data-unit="104">
+<div class="flex items-center justify-between w-full px-0.5">
+<svg class="w-2.5 h-2.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+<rect height="11" rx="2" ry="2" width="18" x="3" y="11"></rect>
+<path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+</svg>
+<span class="text-[10px] font-black text-slate-700 font-mono">104</span>
+</div>
+<svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+<path d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+<span class="text-[9px] font-bold text-slate-600 truncate w-full">مستودع</span>
+</div>
+</div>
+</div></section>
+</main>
+<!-- END: FloorsMatrixContent -->
+<!-- BEGIN: Interactive Bottom Quick Inspection Drawer -->
+<aside class="fixed bottom-3 inset-x-3 max-w-[406px] mx-auto bg-white/95 backdrop-blur-md rounded-2xl p-3 border border-emerald-900/10 shadow-2xl transition-all duration-250 ease-out transform z-50 translate-y-0 opacity-100 pointer-events-auto" id="unit-detail-drawer">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2.5">
+<div class="w-10 h-10 rounded-xl bg-primary text-white flex flex-col items-center justify-center font-mono font-black text-xs shadow-sm" id="drawer-badge">
+<span id="drawer-unit-num">101</span>
+</div>
+<div class="text-right">
+<div class="flex items-center gap-1.5">
+<h4 class="text-xs font-black text-slate-800" id="drawer-tenant-name">إدارة المبنى</h4>
+<span class="text-[9px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300" id="drawer-status-pill">مؤجرة</span>
+</div>
+<p class="text-[10px] text-slate-500 font-medium" id="drawer-type-desc">مكتب إداري • وحدة تفاعلية</p>
+</div>
+</div>
+<div class="flex items-center gap-1.5">
+<button class="bg-[#146342] text-white text-[11px] font-bold px-3 py-1.5 rounded-xl shadow-xs hover:bg-emerald-900 transition flex items-center gap-1">
+<span>التفاصيل</span>
+<svg class="w-3 h-3 rotate-180" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+</button>
+<button class="w-7 h-7 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center hover:bg-slate-200 transition" id="close-drawer-btn">
+<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"></path></svg>
+</button>
+</div>
+</div>
+</aside>
+<!-- END: Interactive Bottom Quick Inspection Drawer -->
+</div>
+<!-- BEGIN: Manual Physics Collapse JS -->
+<script data-purpose="physics-collapse-and-interaction-engine">
+  document.addEventListener('DOMContentLoaded', () => {
+    const floorWrappers = document.querySelectorAll('.floor-wrapper');
+    const toggleAllBtn = document.getElementById('toggle-all-floors');
+    const toggleAllText = document.getElementById('toggle-all-text');
+    const toggleAllIcon = document.getElementById('toggle-all-icon');
+
+    // Quick drawer elements
+    const drawer = document.getElementById('unit-detail-drawer');
+    const drawerUnitNum = document.getElementById('drawer-unit-num');
+    const drawerTenantName = document.getElementById('drawer-tenant-name');
+    const drawerStatusPill = document.getElementById('drawer-status-pill');
+    const drawerTypeDesc = document.getElementById('drawer-type-desc');
+    const closeDrawerBtn = document.getElementById('close-drawer-btn');
+    let allCollapsed = false;
+
+    // Smooth subtle collapse function
+    function collapseFloorWithPhysics(wrapper) {
+      const expandedView = wrapper.querySelector('.floor-expanded-view');
+      const collapsedView = wrapper.querySelector('.floor-collapsed-view');
+      const arrow = collapsedView.querySelector('.floor-arrow-icon');
+
+      wrapper.classList.remove('floor-expanding');
+      wrapper.classList.add('floor-collapsing');
+
+      // Subtle quick transition timing
+      setTimeout(() => {
+        expandedView.classList.add('hidden');
+        collapsedView.classList.remove('hidden');
+        wrapper.dataset.collapsed = 'true';
+        wrapper.classList.remove('floor-collapsing');
+
+        if (arrow) {
+          arrow.style.transform = 'rotate(0deg)';
+        }
+        checkAllFloorsState();
+      }, 160);
+    }
+
+    // Smooth subtle expansion function
+    function expandFloorWithPhysics(wrapper) {
+      const expandedView = wrapper.querySelector('.floor-expanded-view');
+      const collapsedView = wrapper.querySelector('.floor-collapsed-view');
+      const arrow = expandedView.querySelector('.floor-arrow-icon');
+
+      collapsedView.classList.add('hidden');
+      expandedView.classList.remove('hidden');
+      wrapper.dataset.collapsed = 'false';
+
+      wrapper.classList.remove('floor-collapsing');
+      wrapper.classList.add('floor-expanding');
+
+      if (arrow) {
+        arrow.style.transform = 'rotate(180deg)';
+      }
+
+      setTimeout(() => {
+        wrapper.classList.remove('floor-expanding');
+        checkAllFloorsState();
+      }, 260);
+    }
+
+    // Toggle single floor
+    function toggleFloor(wrapper) {
+      const isCollapsed = wrapper.dataset.collapsed === 'true';
+      if (isCollapsed) {
+        expandFloorWithPhysics(wrapper);
+      } else {
+        collapseFloorWithPhysics(wrapper);
+      }
+    }
+
+    // Bind triggers on floors
+    floorWrappers.forEach(wrapper => {
+      const triggers = wrapper.querySelectorAll('.floor-trigger');
+      triggers.forEach(trigger => {
+        trigger.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleFloor(wrapper);
+        });
+      });
+    });
+
+    // Check overall state and update master button
+    function checkAllFloorsState() {
+      const collapsedCount = document.querySelectorAll('.floor-wrapper[data-collapsed="true"]').length;
+      if (collapsedCount === floorWrappers.length) {
+        allCollapsed = true;
+        toggleAllText.textContent = 'توسيع الأدوار';
+        toggleAllIcon.style.transform = 'rotate(180deg)';
+      } else {
+        allCollapsed = false;
+        toggleAllText.textContent = 'طي الأدوار';
+        toggleAllIcon.style.transform = 'rotate(0deg)';
+      }
+    }
+
+    // Toggle All Floors Button (gentle smooth stagger)
+    toggleAllBtn.addEventListener('click', () => {
+      allCollapsed = !allCollapsed;
+      floorWrappers.forEach((wrapper, index) => {
+        setTimeout(() => {
+          if (allCollapsed) {
+            collapseFloorWithPhysics(wrapper);
+          } else {
+            expandFloorWithPhysics(wrapper);
+          }
+        }, index * 35);
+      });
+      toggleAllText.textContent = allCollapsed ? 'توسيع الأدوار' : 'طي الأدوار';
+      toggleAllIcon.style.transform = allCollapsed ? 'rotate(180deg)' : 'rotate(0deg)';
+    });
+
+    // Unit cards click & quick inspect drawer
+    const unitCards = document.querySelectorAll('.unit-card');
+    unitCards.forEach(card => {
+      card.addEventListener('click', (e) => {
+        e.stopPropagation();
+
+        // Clear active states
+        unitCards.forEach(c => c.classList.remove('unit-glow-active', 'scale-[1.02]'));
+        card.classList.add('unit-glow-active', 'scale-[1.02]');
+
+        // Extract unit details
+        const unit = card.dataset.unit || '---';
+        const tenant = card.dataset.tenant || 'غير محدد';
+        const status = card.dataset.status || 'شاغرة';
+        const type = card.dataset.type || 'سكني';
+
+        drawerUnitNum.textContent = unit;
+        drawerTenantName.textContent = tenant;
+        drawerStatusPill.textContent = status;
+        drawerTypeDesc.textContent = `${type} • وحدة تفاعلية`;
+
+        // Update badge pill styling based on status
+        if (status === 'صيانة') {
+          drawerStatusPill.className = 'text-[9px] font-extrabold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300';
+        } else if (status === 'شاغرة') {
+          drawerStatusPill.className = 'text-[9px] font-extrabold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300';
+        } else {
+          drawerStatusPill.className = 'text-[9px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300';
+        }
+
+        // Show drawer
+        drawer.classList.remove('translate-y-36', 'opacity-0', 'pointer-events-none');
+        drawer.classList.add('translate-y-0', 'opacity-100', 'pointer-events-auto');
+      });
+    });
+
+    // Close drawer
+    closeDrawerBtn.addEventListener('click', () => {
+      drawer.classList.add('translate-y-36', 'opacity-0', 'pointer-events-none');
+      drawer.classList.remove('translate-y-0', 'opacity-100', 'pointer-events-auto');
+      unitCards.forEach(c => c.classList.remove('unit-glow-active', 'scale-[1.02]'));
+    });
+
+    // Initial state check
+    checkAllFloorsState();
+  });
+</script>
+<!-- END: Manual Physics Collapse JS -->
+
+
+</body></html>

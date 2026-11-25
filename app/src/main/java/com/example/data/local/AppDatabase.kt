@@ -37,9 +37,11 @@ import java.io.File
         PaymentScheduleEntity::class,
         ScheduledInstallmentEntity::class,
         PaymentCollectionTransactionEntity::class,
-        ContractScheduleAuditLogEntity::class
+        ContractScheduleAuditLogEntity::class,
+        LegalActionEntity::class,
+        LegalActionEventEntity::class
     ],
-    version = 14,
+    version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -64,14 +66,19 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun scheduledInstallmentDao(): ScheduledInstallmentDao
     abstract fun paymentCollectionDao(): PaymentCollectionDao
     abstract fun contractScheduleAuditDao(): ContractScheduleAuditDao
+    abstract fun legalActionDao(): LegalActionDao
+    abstract fun legalActionEventDao(): LegalActionEventDao
 
     companion object {
         private const val TAG = "AppDatabase"
         internal const val DATABASE_NAME = "emerald_estate_db"
-        internal const val CURRENT_DB_VERSION = 14
+        internal const val CURRENT_DB_VERSION = 17
         internal const val EXPECTED_V12_IDENTITY_HASH = "e3f12a0894d14cdc12c3dc1a60346c2b"
         internal const val EXPECTED_V13_IDENTITY_HASH = "df3b51c7855f1a4b02dd6b68d28ffe1a"
         internal const val EXPECTED_V14_IDENTITY_HASH = "55482358f7b32533ed13e69ad2a56f5e"
+        internal const val EXPECTED_V15_IDENTITY_HASH = "b4032648f5229da79546b411e3e3aee3"
+        internal const val EXPECTED_V16_IDENTITY_HASH = "2979a1571b3de4db9872a729a7869a1f"
+        internal const val EXPECTED_V17_IDENTITY_HASH = "e6e886fbfec3d1b0e04b5871d2d2d643"
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -525,6 +532,120 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private fun addColumnIfMissing(
+            db: SupportSQLiteDatabase,
+            tableName: String,
+            columnName: String,
+            columnDefinition: String
+        ) {
+            val existingColumns = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0) existingColumns.add(cursor.getString(nameIdx))
+                }
+            }
+            if (columnName !in existingColumns) {
+                db.execSQL("ALTER TABLE `$tableName` ADD COLUMN `$columnName` $columnDefinition")
+            }
+        }
+
+        internal val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "properties", "city", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "properties", "district", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "properties", "hideIneligibleUnits", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "properties", "unitNumberingStyle", "TEXT NOT NULL DEFAULT 'FLOOR_BASED'")
+                addColumnIfMissing(db, "properties", "floorUnitCountsJoined", "TEXT NOT NULL DEFAULT ''")
+
+                addColumnIfMissing(db, "units", "roomsCount", "INTEGER")
+                addColumnIfMissing(db, "units", "bathroomsCount", "INTEGER")
+                addColumnIfMissing(db, "units", "kitchensCount", "INTEGER")
+                addColumnIfMissing(db, "units", "hallsCount", "INTEGER")
+                addColumnIfMissing(db, "units", "hasAc", "INTEGER")
+                addColumnIfMissing(db, "units", "acType", "TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        internal val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "tenants", "tenantType", "TEXT NOT NULL DEFAULT 'INDIVIDUAL'")
+                addColumnIfMissing(db, "tenants", "additionalPhonesJoined", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tenants", "linkedUnitIdsJoined", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tenants", "idDocumentPathsJoined", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tenants", "contractDocumentPathsJoined", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tenants", "commercialRegistrationPathsJoined", "TEXT NOT NULL DEFAULT ''")
+
+                addColumnIfMissing(db, "person_unit_roles", "personName", "TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        internal val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `legal_actions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `tenantId` INTEGER NOT NULL,
+                        `propertyId` INTEGER,
+                        `unitId` INTEGER,
+                        `leaseGroupId` INTEGER,
+                        `ejarContractNumberSnapshot` TEXT NOT NULL,
+                        `unitNumberSnapshot` TEXT NOT NULL,
+                        `propertyNameSnapshot` TEXT NOT NULL,
+                        `actionType` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `caseOrRequestNumber` TEXT NOT NULL,
+                        `authorityName` TEXT NOT NULL,
+                        `financialPeriodLabel` TEXT NOT NULL,
+                        `periodStartMillis` INTEGER,
+                        `periodEndMillis` INTEGER,
+                        `claimedAmount` REAL NOT NULL,
+                        `linkedInstallmentIdsJoined` TEXT NOT NULL,
+                        `linkedPaymentIdsJoined` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `actionDateMillis` INTEGER NOT NULL,
+                        `nextFollowUpDateMillis` INTEGER,
+                        `closedAtMillis` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        `attachmentsJoined` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`tenantId`) REFERENCES `tenants`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_legal_actions_tenantId` ON `legal_actions` (`tenantId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_legal_actions_propertyId` ON `legal_actions` (`propertyId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_legal_actions_unitId` ON `legal_actions` (`unitId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_legal_actions_status` ON `legal_actions` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_legal_actions_actionDateMillis` ON `legal_actions` (`actionDateMillis`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `legal_action_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `legalActionId` INTEGER NOT NULL,
+                        `tenantId` INTEGER NOT NULL,
+                        `eventType` TEXT NOT NULL,
+                        `eventTitle` TEXT NOT NULL,
+                        `stageStatus` TEXT NOT NULL,
+                        `resultSummary` TEXT NOT NULL,
+                        `eventDateMillis` INTEGER NOT NULL,
+                        `nextFollowUpDateMillis` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        `attachmentsJoined` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`legalActionId`) REFERENCES `legal_actions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_legal_action_events_legalActionId` ON `legal_action_events` (`legalActionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_legal_action_events_tenantId` ON `legal_action_events` (`tenantId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_legal_action_events_eventDateMillis` ON `legal_action_events` (`eventDateMillis`)")
+            }
+        }
+
         internal val V14_INTEGRITY_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -563,7 +684,10 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15,
+                        MIGRATION_15_16,
+                        MIGRATION_16_17
                     )
                     .build()
                 if (legacyStagingFile != null) {
@@ -618,13 +742,28 @@ abstract class AppDatabase : RoomDatabase() {
                     return null
                 }
 
-                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V14_IDENTITY_HASH) {
+                if (userVersion == 14 && diskHash == EXPECTED_V14_IDENTITY_HASH) {
+                    // Canonical v14 schema: leave untouched for Room MIGRATION_14_15
+                    return null
+                }
+
+                if (userVersion == 15 && diskHash == EXPECTED_V15_IDENTITY_HASH) {
+                    // Canonical v15 schema: leave untouched for Room MIGRATION_15_16
+                    return null
+                }
+
+                if (userVersion == 16 && diskHash == EXPECTED_V16_IDENTITY_HASH) {
+                    // Canonical v16 schema: leave untouched for Room MIGRATION_16_17
+                    return null
+                }
+
+                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V17_IDENTITY_HASH) {
                     return null
                 }
 
                 Log.w(
                     TAG,
-                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V14_IDENTITY_HASH). Staging snapshot for reconciliation."
+                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V17_IDENTITY_HASH). Staging snapshot for reconciliation."
                 )
                 runCatching {
                     rawDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
@@ -706,7 +845,9 @@ abstract class AppDatabase : RoomDatabase() {
                     "payment_schedules",
                     "scheduled_installments",
                     "payment_collection_transactions",
-                    "contract_schedule_audit_logs"
+                    "contract_schedule_audit_logs",
+                    "legal_actions",
+                    "legal_action_events"
                 )
 
                 targetDb.execSQL("PRAGMA foreign_keys = OFF")
@@ -818,6 +959,9 @@ abstract class AppDatabase : RoomDatabase() {
                 "propertyType" -> values.put(col.name, PropertyType.APARTMENT_BUILDING.name)
                 "floorsCount", "expectedUnitsCount" -> values.put(col.name, 1)
                 "cardColorKey" -> values.put(col.name, PropertyCardColor.DEFAULT.name)
+                "unitNumberingStyle" -> values.put(col.name, UnitNumberingStyle.FLOOR_BASED.name)
+                "hideIneligibleUnits" -> values.put(col.name, 0)
+                "tenantType" -> values.put(col.name, TenantType.INDIVIDUAL.name)
                 "floor" -> values.put(col.name, "الأرضي")
                 "status" -> values.put(
                     col.name,
@@ -880,6 +1024,10 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("UPDATE scheduled_installments SET scheduleId = NULL WHERE scheduleId IS NOT NULL AND scheduleId NOT IN (SELECT id FROM payment_schedules)")
             db.execSQL("UPDATE payment_collection_transactions SET installmentId = NULL, allocationStatus = 'UNALLOCATED_REVIEW' WHERE installmentId IS NOT NULL AND installmentId NOT IN (SELECT id FROM scheduled_installments)")
             db.execSQL("UPDATE contract_schedule_audit_logs SET scheduleId = NULL WHERE scheduleId IS NOT NULL AND scheduleId NOT IN (SELECT id FROM payment_schedules)")
+            db.execSQL("DELETE FROM legal_actions WHERE tenantId NOT IN (SELECT id FROM tenants)")
+            db.execSQL("UPDATE legal_actions SET propertyId = NULL WHERE propertyId IS NOT NULL AND propertyId NOT IN (SELECT id FROM properties)")
+            db.execSQL("UPDATE legal_actions SET unitId = NULL WHERE unitId IS NOT NULL AND unitId NOT IN (SELECT id FROM units)")
+            db.execSQL("DELETE FROM legal_action_events WHERE legalActionId NOT IN (SELECT id FROM legal_actions)")
         }
     }
 }

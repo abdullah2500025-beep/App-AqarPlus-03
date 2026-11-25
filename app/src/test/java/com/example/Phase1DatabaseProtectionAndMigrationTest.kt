@@ -525,7 +525,7 @@ class Phase1DatabaseProtectionAndMigrationTest {
         helper.writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14)
+            .addMigrations(AppDatabase.MIGRATION_11_12, AppDatabase.MIGRATION_12_13, AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
             .allowMainThreadQueries()
             .build()
 
@@ -609,7 +609,7 @@ class Phase1DatabaseProtectionAndMigrationTest {
             verifyIntegrityAndForeignKeys(sqlDb)
             sqlDb.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
                 assertTrue(c.moveToFirst())
-                assertEquals(AppDatabase.EXPECTED_V14_IDENTITY_HASH, c.getString(0))
+                assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, c.getString(0))
             }
             val dbFile = context.getDatabasePath(AppDatabase.DATABASE_NAME)
             val stagingFile = File(dbFile.parentFile ?: context.filesDir, "${AppDatabase.DATABASE_NAME}_legacy_reconcile.db")

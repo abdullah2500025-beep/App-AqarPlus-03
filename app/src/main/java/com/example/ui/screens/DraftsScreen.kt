@@ -81,14 +81,6 @@ fun DraftsScreen(
     var selectedTypeFilter by remember { mutableStateOf<String?>(null) }
     var pendingDeleteDraft by remember { mutableStateOf<FormDraftEntity?>(null) }
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    ) {
-        selectedTypeFilter = null
-        pendingDeleteDraft = null
-    }
-
     val availableFormTypes = remember(drafts) {
         drafts.map { it.formType }.distinct()
     }

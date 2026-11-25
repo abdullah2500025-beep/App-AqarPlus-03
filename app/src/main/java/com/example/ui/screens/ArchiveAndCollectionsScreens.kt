@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,33 +20,56 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.EventBusy
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
@@ -89,27 +113,81 @@ fun ContractsArchiveScreen(
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
     val currency = uiState.settings.currencySymbol
-    var selectedTab by remember { mutableStateOf(ContractArchiveTab.ACTIVE) }
+    var selectedTab by rememberSaveable { mutableStateOf(ContractArchiveTab.ACTIVE) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var isSearchVisible by rememberSaveable { mutableStateOf(false) }
+    var selectedPropertyFilterId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var sortByProperty by rememberSaveable { mutableStateOf(false) }
+    var showPropertyFilterMenu by remember { mutableStateOf(false) }
+    var pullDownAccumulated by remember { mutableFloatStateOf(0f) }
     val listState = rememberLazyListState()
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    ) {
-        selectedTab = ContractArchiveTab.ACTIVE
+    val pullToSearchConnection = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < 0f && pullDownAccumulated > 0f) {
+                    pullDownAccumulated = 0f
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val atListTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                if (available.y > 0f && consumed.y == 0f && atListTop) {
+                    pullDownAccumulated += available.y
+                    if (pullDownAccumulated >= 18f) {
+                        isSearchVisible = true
+                    }
+                } else if (available.y <= 0f) {
+                    pullDownAccumulated = 0f
+                }
+                return Offset.Zero
+            }
+        }
     }
 
-    val now = System.currentTimeMillis()
+    val propMap = remember(uiState.properties) { uiState.properties.associateBy { it.id } }
+    val unitMap = remember(uiState.units) { uiState.units.associateBy { it.id } }
+
+    val now = remember(uiState.tenants) { System.currentTimeMillis() }
     val thirtyDaysMillis = 30L * 86_400_000L
 
-    val activeList = remember(uiState.tenants) {
-        uiState.tenants.filter { it.isActive && it.leaseEndMillis > now + thirtyDaysMillis }
+    val matchingTenants = remember(uiState.tenants, searchQuery, selectedPropertyFilterId, sortByProperty, unitMap, propMap) {
+        val base = uiState.tenants.filter { tenant ->
+            val matchesSearch = searchQuery.isBlank() ||
+                tenant.fullName.contains(searchQuery, ignoreCase = true) ||
+                tenant.allPhones.any { it.contains(searchQuery) } ||
+                tenant.nationalIdNumber.contains(searchQuery, ignoreCase = true) ||
+                tenant.ejarContractNumber.contains(searchQuery, ignoreCase = true)
+            val matchesProperty = selectedPropertyFilterId == null ||
+                selectedPropertyFilterId in tenant.allPropertyIds(unitMap)
+            matchesSearch && matchesProperty
+        }
+        if (sortByProperty) {
+            base.sortedWith(
+                compareBy<TenantEntity>(
+                    { t ->
+                        val propId = t.propertyId ?: t.allUnitIds.firstNotNullOfOrNull { unitMap[it]?.propertyId }
+                        propMap[propId]?.name ?: "\uFFFF"
+                    },
+                    { t -> t.fullName }
+                )
+            )
+        } else {
+            base
+        }
     }
-    val expiringList = remember(uiState.tenants) {
-        uiState.tenants.filter { it.isActive && it.leaseEndMillis >= now && it.leaseEndMillis <= now + thirtyDaysMillis }
+
+    val activeList = remember(matchingTenants, now) {
+        matchingTenants.filter { it.isActive && it.evictedAtMillis == null && it.leaseEndMillis > now + thirtyDaysMillis }
     }
-    val endedList = remember(uiState.tenants) {
-        uiState.tenants.filter { !it.isActive || it.leaseEndMillis < now }
+    val expiringList = remember(matchingTenants, now) {
+        matchingTenants
+            .filter { it.isActive && it.evictedAtMillis == null && it.leaseEndMillis >= now && it.leaseEndMillis <= now + thirtyDaysMillis }
+            .let { list -> if (sortByProperty) list else list.sortedBy { it.leaseEndMillis } }
+    }
+    val endedList = remember(matchingTenants, now) {
+        matchingTenants.filter { !it.isActive || it.evictedAtMillis != null || it.leaseEndMillis < now }
     }
 
     val displayed = when (selectedTab) {
@@ -118,130 +196,367 @@ fun ContractsArchiveScreen(
         ContractArchiveTab.ENDED -> endedList
     }
 
-    val propMap = remember(uiState.properties) { uiState.properties.associateBy { it.id } }
-    val unitMap = remember(uiState.units) { uiState.units.associateBy { it.id } }
+    val selectedFilterPropName = selectedPropertyFilterId?.let { propMap[it]?.name }
 
-    LazyColumn(
-        state = listState,
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvasBg),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(colors.canvasBg)
+            .nestedScroll(pullToSearchConnection)
+            .testTag("contracts_archive_root")
     ) {
-        item {
+        AnimatedVisibility(
+            visible = isSearchVisible || searchQuery.isNotBlank() || selectedPropertyFilterId != null || sortByProperty
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ContractArchiveTab.entries.forEach { tab ->
-                    val count = when (tab) {
-                        ContractArchiveTab.ACTIVE -> activeList.size
-                        ContractArchiveTab.EXPIRING_SOON -> expiringList.size
-                        ContractArchiveTab.ENDED -> endedList.size
-                    }
-                    FilterChip(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        label = { Text("${tab.localizedLabel(lang)} ($count)", maxLines = 1) },
-                        colors = emeraldFilterChipColors(),
-                        border = emeraldFilterChipBorder(selectedTab == tab),
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.fieldContainer,
+                    border = BorderStroke(1.dp, colors.inputBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    val searchFocusManager = LocalFocusManager.current
+                    val searchKeyboard = LocalSoftwareKeyboardController.current
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                tr("بحث في العقود بالاسم أو الجوال أو رقم إيجار...", "Search contracts by name, phone, or Ejar..."),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted)
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    searchQuery = ""
+                                    selectedPropertyFilterId = null
+                                    sortByProperty = false
+                                    showPropertyFilterMenu = false
+                                    isSearchVisible = false
+                                    pullDownAccumulated = 0f
+                                    searchKeyboard?.hide()
+                                    searchFocusManager.clearFocus()
+                                },
+                                modifier = Modifier.testTag("archive_search_close")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = tr("إغلاق البحث", "Close search"),
+                                    tint = colors.textMuted
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                searchKeyboard?.hide()
+                                searchFocusManager.clearFocus()
+                            }
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedContainerColor = colors.fieldContainer,
+                            unfocusedContainerColor = colors.fieldContainer,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
+                            cursorColor = colors.primaryAccent
+                        ),
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("archive_tab_${tab.name}")
+                            .fillMaxWidth()
+                            .testTag("archive_search_input")
                     )
+                }
+
+                Box {
+                    val isFilterActive = selectedPropertyFilterId != null || sortByProperty
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isFilterActive) colors.primaryAccent.copy(alpha = 0.14f) else colors.fieldContainer,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isFilterActive) colors.primaryAccent else colors.inputBorder
+                        ),
+                        modifier = Modifier.size(54.dp)
+                    ) {
+                        IconButton(
+                            onClick = { showPropertyFilterMenu = true },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("archive_property_filter_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterList,
+                                contentDescription = tr("الفرز حسب العمارة", "Filter & Sort by Property"),
+                                tint = if (isFilterActive) colors.primaryAccent else colors.textPrimary
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showPropertyFilterMenu,
+                        onDismissRequest = { showPropertyFilterMenu = false },
+                        modifier = Modifier.background(colors.surface)
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FilterList,
+                                        contentDescription = null,
+                                        tint = colors.primaryAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = tr("ترتيب حسب العمارة", "Sort by Building"),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (sortByProperty) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            onClick = {
+                                sortByProperty = !sortByProperty
+                                showPropertyFilterMenu = false
+                            },
+                            modifier = Modifier.testTag("archive_property_sort_toggle")
+                        )
+                        HorizontalDivider(color = colors.border)
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Apartment,
+                                        contentDescription = null,
+                                        tint = colors.primaryAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = tr("جميع العمائر والعقارات", "All Properties"),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selectedPropertyFilterId == null) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            onClick = {
+                                selectedPropertyFilterId = null
+                                showPropertyFilterMenu = false
+                            },
+                            modifier = Modifier.testTag("archive_property_filter_all")
+                        )
+                        uiState.properties.forEach { prop ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = prop.name,
+                                            color = colors.textPrimary,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (selectedPropertyFilterId == prop.id) {
+                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    selectedPropertyFilterId = prop.id
+                                    showPropertyFilterMenu = false
+                                },
+                                modifier = Modifier.testTag("archive_property_filter_${prop.id}")
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        if (displayed.isEmpty()) {
-            item {
-                val (icon, title, subtitle) = when (selectedTab) {
-                    ContractArchiveTab.ACTIVE -> Triple(
-                        Icons.Rounded.EventAvailable,
-                        tr("لا توجد عقود نشطة", "No Active Contracts"),
-                        tr("أضف مستأجراً جديداً لبدء متابعة العقود النشطة.", "Add a new tenant to start tracking active contracts.")
-                    )
-                    ContractArchiveTab.EXPIRING_SOON -> Triple(
-                        Icons.Rounded.EventBusy,
-                        tr("لا توجد عقود قريبة الانتهاء", "No Contracts Expiring Soon"),
-                        tr("جميع العقود النشطة الحالية سارية لأكثر من 30 يوماً.", "All current active contracts remain valid for more than 30 days.")
-                    )
-                    ContractArchiveTab.ENDED -> Triple(
-                        Icons.Rounded.History,
-                        tr("الأرشيف فارغ", "Archive Is Empty"),
-                        tr("ستظهر هنا العقود المنتهية أو المفسوخة للرجوع إليها في أي وقت.", "Ended or terminated contracts will appear here for reference.")
-                    )
-                }
-                EmptyStateCard(icon = icon, title = title, subtitle = subtitle)
-            }
-        } else {
-            items(displayed, key = { it.id }) { tenant ->
-                val linkedUnit = tenant.unitId?.let { unitMap[it] }
-                val linkedProperty = (tenant.propertyId ?: linkedUnit?.propertyId)?.let { propMap[it] }
-                val propName = linkedProperty?.name ?: lLang(lang, "غير محدد", "Unspecified")
-                val unitNum = linkedUnit?.unitNumber?.let { formatUnitDisplayNumber(it, lang) } ?: "-"
-                val daysLeft = Formatters.daysRemaining(tenant.leaseEndMillis)
-                val cardColors = resolvePropertyCardColors(
-                    colorEnum = linkedProperty?.cardColorEnum ?: PropertyCardColor.DEFAULT,
-                    palette = colors
-                )
-
+        if (selectedFilterPropName != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = cardColors.container,
-                    border = BorderStroke(1.dp, cardColors.border),
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.primaryAccent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onOpenTenantDetail(tenant) }
-                        .testTag("archive_contract_card_${tenant.id}")
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { selectedPropertyFilterId = null }
+                        .testTag("archive_selected_property_chip")
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (linkedProperty != null) {
-                                    PropertyAvatar(
-                                        imagePath = linkedProperty.imagePath,
-                                        accentColor = cardColors.accent,
-                                        contentDescription = linkedProperty.name,
-                                        size = 38.dp,
-                                        cornerRadius = 10.dp
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(tenant.fullName, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                                    Text(
-                                        if (lang == "en") "$propName • Unit $unitNum" else "$propName • وحدة $unitNum",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.textMuted
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            when (selectedTab) {
-                                ContractArchiveTab.ACTIVE -> StatusPill(
-                                    if (lang == "en") "Active (${daysLeft}d)" else "ساري ($daysLeft يوم)",
-                                    colors.successBg, colors.successText, colors.successBorder
-                                )
-                                ContractArchiveTab.EXPIRING_SOON -> StatusPill(
-                                    if (lang == "en") "Ends in ${daysLeft}d" else "ينتهي خلال $daysLeft يوم",
-                                    colors.amberBackground, colors.amberText, colors.amberBorder
-                                )
-                                ContractArchiveTab.ENDED -> StatusPill(
-                                    tr("منتهي / مؤرشف", "Ended / Archived"),
-                                    colors.errorContainer, colors.error
-                                )
-                            }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Apartment, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(14.dp))
+                        Text(selectedFilterPropName, style = MaterialTheme.typography.labelMedium, color = colors.primaryAccent)
+                        Icon(Icons.Rounded.Close, contentDescription = tr("مسح الفرز", "Clear filter"), tint = colors.primaryAccent, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ContractArchiveTab.entries.forEach { tab ->
+                        val count = when (tab) {
+                            ContractArchiveTab.ACTIVE -> activeList.size
+                            ContractArchiveTab.EXPIRING_SOON -> expiringList.size
+                            ContractArchiveTab.ENDED -> endedList.size
                         }
+                        FilterChip(
+                            selected = selectedTab == tab,
+                            onClick = { selectedTab = tab },
+                            label = { Text("${tab.localizedLabel(lang)} ($count)", maxLines = 1) },
+                            colors = emeraldFilterChipColors(),
+                            border = emeraldFilterChipBorder(selectedTab == tab),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("archive_tab_${tab.name}")
+                        )
+                    }
+                }
+            }
+
+            if (displayed.isEmpty()) {
+                item {
+                    val (icon, title, subtitle) = when (selectedTab) {
+                        ContractArchiveTab.ACTIVE -> Triple(
+                            Icons.Rounded.EventAvailable,
+                            tr("لا توجد عقود نشطة", "No Active Contracts"),
+                            tr("أضف مستأجراً جديداً لبدء متابعة العقود النشطة.", "Add a new tenant to start tracking active contracts.")
+                        )
+                        ContractArchiveTab.EXPIRING_SOON -> Triple(
+                            Icons.Rounded.EventBusy,
+                            tr("لا توجد عقود قريبة الانتهاء", "No Contracts Expiring Soon"),
+                            tr("جميع العقود النشطة الحالية سارية لأكثر من 30 يوماً.", "All current active contracts remain valid for more than 30 days.")
+                        )
+                        ContractArchiveTab.ENDED -> Triple(
+                            Icons.Rounded.History,
+                            tr("الأرشيف فارغ", "Archive Is Empty"),
+                            tr("ستظهر هنا العقود المنتهية أو المفسوخة للرجوع إليها في أي وقت.", "Ended or terminated contracts will appear here for reference.")
+                        )
+                    }
+                    EmptyStateCard(icon = icon, title = title, subtitle = subtitle)
+                }
+            } else {
+                items(displayed, key = { it.id }) { tenant ->
+                    val linkedUnits = tenant.allUnitIds.mapNotNull { unitMap[it] }
+                    val linkedUnit = linkedUnits.firstOrNull()
+                    val linkedProperty = (tenant.propertyId ?: linkedUnit?.propertyId)?.let { propMap[it] }
+                    val propName = linkedProperty?.name ?: lLang(lang, "غير محدد", "Unspecified")
+                    val unitNum = if (linkedUnits.isNotEmpty()) {
+                        linkedUnits.joinToString(if (lang == "en") ", " else "، ") { formatUnitDisplayNumber(it.unitNumber, lang) }
+                    } else "-"
+                    val daysLeft = Formatters.daysRemaining(tenant.leaseEndMillis)
+                    val cardColors = resolvePropertyCardColors(
+                        colorEnum = linkedProperty?.cardColorEnum ?: PropertyCardColor.DEFAULT,
+                        palette = colors
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = cardColors.container,
+                        border = BorderStroke(1.dp, cardColors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onOpenTenantDetail(tenant) }
+                            .testTag("archive_contract_card_${tenant.id}")
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (linkedProperty != null) {
+                                        PropertyAvatar(
+                                            imagePath = linkedProperty.imagePath,
+                                            accentColor = cardColors.accent,
+                                            contentDescription = linkedProperty.name,
+                                            size = 38.dp,
+                                            cornerRadius = 10.dp
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(tenant.fullName, style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                                        Text(
+                                            text = if (linkedUnits.size > 1) {
+                                                if (lang == "en") "$propName • Units $unitNum" else "$propName • وحدات $unitNum"
+                                            } else {
+                                                if (lang == "en") "$propName • Unit $unitNum" else "$propName • وحدة $unitNum"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                when (selectedTab) {
+                                    ContractArchiveTab.ACTIVE -> StatusPill(
+                                        if (lang == "en") "Active (${daysLeft}d)" else "ساري ($daysLeft يوم)",
+                                        colors.successBg, colors.successText, colors.successBorder
+                                    )
+                                    ContractArchiveTab.EXPIRING_SOON -> StatusPill(
+                                        if (lang == "en") "Ends in ${daysLeft}d" else "ينتهي خلال $daysLeft يوم",
+                                        colors.amberBackground, colors.amberText, colors.amberBorder
+                                    )
+                                    ContractArchiveTab.ENDED -> StatusPill(
+                                        tr("منتهي / مؤرشف", "Ended / Archived"),
+                                        colors.errorContainer, colors.error
+                                    )
+                                }
+                            }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -284,7 +599,7 @@ fun ContractsArchiveScreen(
                             OutlinedButton(
                                 onClick = {
                                     val newEnd = Calendar.getInstance().apply {
-                                        timeInMillis = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
+                                        timeInMillis = tenant.leaseEndMillis
                                         add(Calendar.YEAR, 1)
                                     }.timeInMillis
                                     onRenewContract(tenant, newEnd, tenant.rentAmount)
@@ -314,6 +629,7 @@ fun ContractsArchiveScreen(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+        }
     }
 }
 
@@ -329,11 +645,6 @@ fun ExpectedCollectionsScreen(
     val currency = uiState.settings.currencySymbol
     val metrics = uiState.metrics
     val listState = rememberLazyListState()
-
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    )
 
     val pendingAndOverdue = remember(uiState.payments) {
         uiState.payments

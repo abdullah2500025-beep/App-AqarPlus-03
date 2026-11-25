@@ -263,10 +263,13 @@ object NotificationPlanner {
                     val leaseEndDayStart = startOfDay(tenant.leaseEndMillis)
                     val leaseEndDayEpoch = dayEpoch(tenant.leaseEndMillis)
                     val formattedEndDate = Formatters.formatDate(tenant.leaseEndMillis)
-                    val unitInfo = tenant.unitId?.let { uid -> units.find { it.id == uid } }
-                    val propInfo = tenant.propertyId?.let { pid -> propertyById[pid] }
+                    val linkedUnits = tenant.allUnitIds.mapNotNull { uid -> units.find { it.id == uid } }
+                    val propInfo = (tenant.propertyId ?: linkedUnits.firstOrNull()?.propertyId)?.let { pid -> propertyById[pid] }
                     val locationSuffix = buildString {
-                        if (unitInfo != null) append(if (isEn) " • Unit ${unitInfo.unitNumber}" else " • وحدة ${unitInfo.unitNumber}")
+                        if (linkedUnits.isNotEmpty()) {
+                            val joined = linkedUnits.joinToString(if (isEn) ", " else "، ") { it.unitNumber }
+                            append(if (isEn) " • Unit $joined" else " • وحدة $joined")
+                        }
                         if (propInfo != null) append(" (${propInfo.name})")
                     }
 

@@ -18,14 +18,50 @@ object Formatters {
     @Volatile
     private var currentLanguageCode: String = "ar"
 
+    @Volatile
+    private var configVersion: Int = 0
+
+    private class ThreadFormatterCache(
+        var version: Int = -1,
+        var numberFormat: DecimalFormat? = null,
+        var percentFormat: DecimalFormat? = null,
+        var dateFormat: SimpleDateFormat? = null,
+        var timeFormat: SimpleDateFormat? = null,
+        var monthYearFormat: SimpleDateFormat? = null,
+        var fileTimestampFormat: SimpleDateFormat? = null
+    )
+
+    private val threadCache = object : ThreadLocal<ThreadFormatterCache>() {
+        override fun initialValue(): ThreadFormatterCache = ThreadFormatterCache()
+    }
+
+    private fun localCache(): ThreadFormatterCache {
+        val cache = threadCache.get()!!
+        val ver = configVersion
+        if (cache.version != ver) {
+            cache.version = ver
+            cache.numberFormat = null
+            cache.percentFormat = null
+            cache.dateFormat = null
+            cache.timeFormat = null
+            cache.monthYearFormat = null
+        }
+        return cache
+    }
+
     fun configure(
         dateFormatKey: String,
         numberFormatKey: String,
         languageCode: String
     ) {
-        currentDateOption = DateFormatOption.fromKey(dateFormatKey)
-        currentNumberOption = NumberFormatOption.fromKey(numberFormatKey)
-        currentLanguageCode = languageCode
+        val nextDate = DateFormatOption.fromKey(dateFormatKey)
+        val nextNum = NumberFormatOption.fromKey(numberFormatKey)
+        if (currentDateOption != nextDate || currentNumberOption != nextNum || currentLanguageCode != languageCode) {
+            currentDateOption = nextDate
+            currentNumberOption = nextNum
+            currentLanguageCode = languageCode
+            configVersion++
+        }
     }
 
     fun isRtl(): Boolean = currentLanguageCode != "en"
@@ -34,8 +70,8 @@ object Formatters {
 
     fun numberFormatMode(): NumberFormatOption = currentNumberOption
 
-    private fun buildNumberFormat(): DecimalFormat {
-        val symbols = if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
+    private fun buildSymbols(): DecimalFormatSymbols {
+        return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
             DecimalFormatSymbols(Locale("ar", "EG")).apply {
                 zeroDigit = '\u0660'
                 groupingSeparator = '\u066C'
@@ -44,7 +80,20 @@ object Formatters {
         } else {
             DecimalFormatSymbols(Locale.US)
         }
-        return DecimalFormat("#,##0.##", symbols)
+    }
+
+    private fun getNumberFormat(): DecimalFormat {
+        val cache = localCache()
+        return cache.numberFormat ?: DecimalFormat("#,##0.##", buildSymbols()).also {
+            cache.numberFormat = it
+        }
+    }
+
+    private fun getPercentFormat(): DecimalFormat {
+        val cache = localCache()
+        return cache.percentFormat ?: DecimalFormat("#,##0.#", buildSymbols()).also {
+            cache.percentFormat = it
+        }
     }
 
     fun formatAmount(amount: Double, currencySymbol: String): String {
@@ -54,21 +103,12 @@ object Formatters {
 
     fun formatNumber(amount: Double): String {
         val safeAmount = if (amount.isFinite()) amount else 0.0
-        return buildNumberFormat().format(safeAmount)
+        return getNumberFormat().format(safeAmount)
     }
 
     fun formatPercent(percent: Double): String {
         val safeValue = if (percent.isFinite()) percent else 0.0
-        val symbols = if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
-            DecimalFormatSymbols(Locale("ar", "EG")).apply {
-                zeroDigit = '\u0660'
-                groupingSeparator = '\u066C'
-                decimalSeparator = '\u066B'
-            }
-        } else {
-            DecimalFormatSymbols(Locale.US)
-        }
-        val formatted = DecimalFormat("#,##0.#", symbols).format(safeValue)
+        val formatted = getPercentFormat().format(safeValue)
         return "$formatted%"
     }
 
@@ -90,12 +130,16 @@ object Formatters {
     }
 
     fun formatDate(millis: Long): String {
-        val locale = if (currentDateOption == DateFormatOption.DD_MMM_YYYY) {
-            Locale(if (currentLanguageCode == "en") "en" else "ar")
-        } else {
-            Locale.US
+        val cache = localCache()
+        val sdf = cache.dateFormat ?: run {
+            val locale = if (currentDateOption == DateFormatOption.DD_MMM_YYYY) {
+                Locale(if (currentLanguageCode == "en") "en" else "ar")
+            } else {
+                Locale.US
+            }
+            SimpleDateFormat(currentDateOption.pattern, locale).also { cache.dateFormat = it }
         }
-        val formatted = SimpleDateFormat(currentDateOption.pattern, locale).format(Date(millis))
+        val formatted = sdf.format(Date(millis))
         return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
             toEasternDigits(formatted)
         } else {
@@ -104,8 +148,12 @@ object Formatters {
     }
 
     fun formatDateTime(millis: Long): String {
-        val locale = Locale(if (currentLanguageCode == "en") "en" else "ar")
-        val timeFormatted = SimpleDateFormat("hh:mm a", locale).format(Date(millis))
+        val cache = localCache()
+        val sdf = cache.timeFormat ?: run {
+            val locale = Locale(if (currentLanguageCode == "en") "en" else "ar")
+            SimpleDateFormat("hh:mm a", locale).also { cache.timeFormat = it }
+        }
+        val timeFormatted = sdf.format(Date(millis))
         val timeDisplay = if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
             toEasternDigits(timeFormatted)
         } else {
@@ -115,8 +163,12 @@ object Formatters {
     }
 
     fun formatMonthYear(millis: Long): String {
-        val locale = Locale(if (currentLanguageCode == "en") "en" else "ar")
-        val formatted = SimpleDateFormat("MMMM yyyy", locale).format(Date(millis))
+        val cache = localCache()
+        val sdf = cache.monthYearFormat ?: run {
+            val locale = Locale(if (currentLanguageCode == "en") "en" else "ar")
+            SimpleDateFormat("MMMM yyyy", locale).also { cache.monthYearFormat = it }
+        }
+        val formatted = sdf.format(Date(millis))
         return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
             toEasternDigits(formatted)
         } else {
@@ -125,7 +177,11 @@ object Formatters {
     }
 
     fun formatFileTimestamp(millis: Long = System.currentTimeMillis()): String {
-        return SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(millis))
+        val cache = threadCache.get()!!
+        val sdf = cache.fileTimestampFormat ?: SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).also {
+            cache.fileTimestampFormat = it
+        }
+        return sdf.format(Date(millis))
     }
 
     fun sanitizeFileName(raw: String, fallback: String = "AqarPlus_File"): String {

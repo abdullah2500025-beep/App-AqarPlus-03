@@ -8,11 +8,16 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.data.local.AppFontOption
+import com.example.data.local.DEFAULT_APP_FONT_SCALE
+import com.example.data.local.normalizeAppFontScale
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 val SaudiRiyalFontFamily = FontFamily(
     Font(R.font.saudi_riyal, FontWeight.Normal),
@@ -172,42 +177,50 @@ object SaudiRiyalFontSupport {
 
 val CairoFontFamily = FontFamily(
     Font(R.font.cairo, FontWeight.Normal),
-    Font(R.font.cairo, FontWeight.Medium),
-    Font(R.font.cairo, FontWeight.SemiBold),
-    Font(R.font.cairo, FontWeight.Bold),
-    Font(R.font.cairo, FontWeight.ExtraBold)
+    Font(R.font.cairo_medium, FontWeight.Medium),
+    Font(R.font.cairo_semibold, FontWeight.SemiBold),
+    Font(R.font.cairo_bold, FontWeight.Bold),
+    Font(R.font.cairo_bold, FontWeight.ExtraBold)
 )
 
 val TajawalFontFamily = FontFamily(
     Font(R.font.tajawal, FontWeight.Normal),
-    Font(R.font.tajawal, FontWeight.Medium),
-    Font(R.font.tajawal, FontWeight.SemiBold),
-    Font(R.font.tajawal, FontWeight.Bold),
-    Font(R.font.tajawal, FontWeight.ExtraBold)
+    Font(R.font.tajawal_medium, FontWeight.Medium),
+    Font(R.font.tajawal_medium, FontWeight.SemiBold),
+    Font(R.font.tajawal_bold, FontWeight.Bold),
+    Font(R.font.tajawal_bold, FontWeight.ExtraBold)
 )
 
 val AlmaraiFontFamily = FontFamily(
     Font(R.font.almarai, FontWeight.Normal),
     Font(R.font.almarai, FontWeight.Medium),
-    Font(R.font.almarai, FontWeight.SemiBold),
-    Font(R.font.almarai, FontWeight.Bold),
-    Font(R.font.almarai, FontWeight.ExtraBold)
+    Font(R.font.almarai_bold, FontWeight.SemiBold),
+    Font(R.font.almarai_bold, FontWeight.Bold),
+    Font(R.font.almarai_extrabold, FontWeight.ExtraBold)
 )
 
 val ReadexProFontFamily = FontFamily(
     Font(R.font.readex_pro, FontWeight.Normal),
-    Font(R.font.readex_pro, FontWeight.Medium),
-    Font(R.font.readex_pro, FontWeight.SemiBold),
-    Font(R.font.readex_pro, FontWeight.Bold),
-    Font(R.font.readex_pro, FontWeight.ExtraBold)
+    Font(R.font.readex_pro_medium, FontWeight.Medium),
+    Font(R.font.readex_pro_semibold, FontWeight.SemiBold),
+    Font(R.font.readex_pro_bold, FontWeight.Bold),
+    Font(R.font.readex_pro_bold, FontWeight.ExtraBold)
 )
 
 val AmiriFontFamily = FontFamily(
     Font(R.font.amiri, FontWeight.Normal),
     Font(R.font.amiri, FontWeight.Medium),
-    Font(R.font.amiri, FontWeight.SemiBold),
-    Font(R.font.amiri, FontWeight.Bold),
-    Font(R.font.amiri, FontWeight.ExtraBold)
+    Font(R.font.amiri_bold, FontWeight.SemiBold),
+    Font(R.font.amiri_bold, FontWeight.Bold),
+    Font(R.font.amiri_bold, FontWeight.ExtraBold)
+)
+
+val SaudiFontFamily = FontFamily(
+    Font(R.font.saudi, FontWeight.Normal),
+    Font(R.font.saudi_medium, FontWeight.Medium),
+    Font(R.font.saudi_semibold, FontWeight.SemiBold),
+    Font(R.font.saudi_bold, FontWeight.Bold),
+    Font(R.font.saudi_bold, FontWeight.ExtraBold)
 )
 
 val JakartaFontFamily = FontFamily(
@@ -218,13 +231,34 @@ val JakartaFontFamily = FontFamily(
     Font(R.font.plus_jakarta_sans, FontWeight.ExtraBold)
 )
 
+private val customFontCache = ConcurrentHashMap<String, Pair<Long, FontFamily>>()
+
 fun loadCustomFontFamily(customFontPath: String): FontFamily? {
     if (customFontPath.isBlank()) return null
     val file = File(customFontPath)
-    if (!file.exists()) return null
-    return runCatching {
+    if (!file.exists()) {
+        customFontCache.remove(customFontPath)
+        return null
+    }
+    val modified = file.lastModified()
+    customFontCache[customFontPath]?.let { (cachedTime, cachedFamily) ->
+        if (cachedTime == modified) return cachedFamily
+    }
+    val loaded = runCatching {
+        FontFamily(
+            Font(file, weight = FontWeight.Normal),
+            Font(file, weight = FontWeight.Medium),
+            Font(file, weight = FontWeight.SemiBold),
+            Font(file, weight = FontWeight.Bold),
+            Font(file, weight = FontWeight.ExtraBold)
+        )
+    }.getOrNull() ?: runCatching {
         FontFamily(Typeface.createFromFile(file))
     }.getOrNull()
+    if (loaded != null) {
+        customFontCache[customFontPath] = modified to loaded
+    }
+    return loaded
 }
 
 fun fontFamilyForOption(appFontKey: String, customFontPath: String = ""): FontFamily {
@@ -234,82 +268,78 @@ fun fontFamilyForOption(appFontKey: String, customFontPath: String = ""): FontFa
         AppFontOption.ALMARAI -> AlmaraiFontFamily
         AppFontOption.READEX_PRO -> ReadexProFontFamily
         AppFontOption.AMIRI -> AmiriFontFamily
+        AppFontOption.SAUDI -> SaudiFontFamily
         AppFontOption.SYSTEM -> FontFamily.Default
         AppFontOption.CUSTOM -> loadCustomFontFamily(customFontPath) ?: CairoFontFamily
     }
 }
 
-fun typographyForAppFont(appFontKey: String, customFontPath: String = ""): Typography {
-    val bodyFamily = fontFamilyForOption(appFontKey, customFontPath)
-    val displayFamily = if (appFontKey == AppFontOption.CAIRO.key) JakartaFontFamily else bodyFamily
+private val DefaultBilingualLineHeightStyle = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.None
+)
+
+fun typographyForAppFont(
+    appFontKey: String,
+    customFontPath: String = "",
+    fontScale: Float = DEFAULT_APP_FONT_SCALE,
+    languageCode: String = "ar"
+): Typography {
+    val option = AppFontOption.fromKey(appFontKey)
+    val activeFamily = fontFamilyForOption(appFontKey, customFontPath)
+    val normalizedScale = normalizeAppFontScale(fontScale)
+
+    // Optical balance per typeface: classic Naskh serif (Amiri) and compact Tajawal have
+    // smaller optical x-height / taller Arabic ascenders & diacritics.
+    val opticalSizeMultiplier = when (option) {
+        AppFontOption.AMIRI -> 1.05f
+        AppFontOption.TAJAWAL -> 1.03f
+        else -> 1.0f
+    }
+    val lineHeightMultiplier = when (option) {
+        AppFontOption.AMIRI -> 1.06f
+        else -> 1.0f
+    }
+    val effectiveScale = normalizedScale * opticalSizeMultiplier
+
+    // Never add non-zero letterSpacing to cursive Arabic text so glyph joining stays seamless.
+    val isEnglish = languageCode == "en"
+    fun ls(enSp: Float): TextUnit = if (isEnglish) enSp.sp else 0.sp
+
+    fun role(
+        baseSizeSp: Float,
+        baseLineHeightSp: Float,
+        weight: FontWeight,
+        enLetterSpacingSp: Float = 0f
+    ): TextStyle {
+        val sz = (baseSizeSp * effectiveScale).sp
+        val lh = (baseLineHeightSp * effectiveScale * lineHeightMultiplier).sp
+        return TextStyle(
+            fontFamily = activeFamily,
+            fontWeight = weight,
+            fontSize = sz,
+            lineHeight = lh,
+            letterSpacing = ls(enLetterSpacingSp),
+            lineHeightStyle = DefaultBilingualLineHeightStyle
+        )
+    }
 
     return Typography(
-        displayLarge = TextStyle(
-            fontFamily = displayFamily,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 32.sp,
-            lineHeight = 40.sp
-        ),
-        displayMedium = TextStyle(
-            fontFamily = displayFamily,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 26.sp,
-            lineHeight = 34.sp
-        ),
-        headlineLarge = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 22.sp,
-            lineHeight = 32.sp
-        ),
-        headlineMedium = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            lineHeight = 28.sp
-        ),
-        titleLarge = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 17.sp,
-            lineHeight = 26.sp
-        ),
-        titleMedium = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp,
-            lineHeight = 24.sp
-        ),
-        bodyLarge = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.Medium,
-            fontSize = 15.sp,
-            lineHeight = 24.sp
-        ),
-        bodyMedium = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.Normal,
-            fontSize = 14.sp,
-            lineHeight = 22.sp
-        ),
-        labelLarge = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp,
-            lineHeight = 18.sp
-        ),
-        labelMedium = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 12.sp,
-            lineHeight = 18.sp
-        ),
-        labelSmall = TextStyle(
-            fontFamily = bodyFamily,
-            fontWeight = FontWeight.Medium,
-            fontSize = 11.sp,
-            lineHeight = 16.sp
-        )
+        displayLarge = role(30f, 40f, FontWeight.ExtraBold, -0.25f),
+        displayMedium = role(26f, 35f, FontWeight.ExtraBold, -0.15f),
+        displaySmall = role(24f, 32f, FontWeight.Bold, 0f),
+        headlineLarge = role(22f, 31f, FontWeight.Bold, 0f),
+        headlineMedium = role(20f, 28f, FontWeight.Bold, 0f),
+        headlineSmall = role(18f, 26f, FontWeight.Bold, 0f),
+        titleLarge = role(17f, 25f, FontWeight.Bold, 0f),
+        titleMedium = role(16f, 23f, FontWeight.SemiBold, 0.05f),
+        titleSmall = role(14f, 21f, FontWeight.SemiBold, 0.05f),
+        bodyLarge = role(15f, 23f, FontWeight.Normal, 0.1f),
+        bodyMedium = role(14f, 21f, FontWeight.Normal, 0.1f),
+        bodySmall = role(12.5f, 18f, FontWeight.Normal, 0.15f),
+        labelLarge = role(13.5f, 19f, FontWeight.SemiBold, 0.1f),
+        labelMedium = role(12f, 17f, FontWeight.SemiBold, 0.2f),
+        labelSmall = role(11f, 16f, FontWeight.Medium, 0.25f)
     )
 }
 

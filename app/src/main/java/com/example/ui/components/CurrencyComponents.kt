@@ -124,6 +124,56 @@ object CurrencyDisplayHelper {
         )
     }
 
+    fun resolveCurrencyBadgeSpec(
+        context: Context,
+        currencySymbol: String = SaudiRiyalFontSupport.FALLBACK_SYMBOL,
+        forceFallback: Boolean = false
+    ): Pair<String, Boolean> {
+        val clean = currencySymbol.trim()
+        if (clean.isEmpty()) return "" to false
+        val isRiyal = SaudiRiyalFontSupport.isSaudiRiyalCurrency(clean)
+        val glyphOk = isRiyal && SaudiRiyalFontSupport.isGlyphSupported(
+            context = context,
+            forceFallback = forceFallback
+        )
+        return when {
+            glyphOk -> SaudiRiyalFontSupport.SYMBOL_STRING to true
+            isRiyal -> SaudiRiyalFontSupport.FALLBACK_SYMBOL to false
+            else -> clean to false
+        }
+    }
+
+    fun buildAnnotatedTextWithSaudiRiyal(
+        text: String,
+        baseFontSize: TextUnit = TextUnit.Unspecified,
+        symbolScale: Float = 1.15f,
+        symbolWeight: FontWeight = FontWeight.Bold,
+        symbolColor: Color = Color.Unspecified
+    ): AnnotatedString = buildAnnotatedString {
+        val targetChar = SaudiRiyalFontSupport.SYMBOL_CHAR
+        if (!text.contains(targetChar)) {
+            append(text)
+            return@buildAnnotatedString
+        }
+        val scaledSize = if (baseFontSize.isSpecified) baseFontSize * symbolScale else TextUnit.Unspecified
+        text.forEach { ch ->
+            if (ch == targetChar) {
+                withStyle(
+                    SpanStyle(
+                        fontFamily = SaudiRiyalFontFamily,
+                        fontWeight = symbolWeight,
+                        fontSize = scaledSize,
+                        color = symbolColor
+                    )
+                ) {
+                    append(ch)
+                }
+            } else {
+                append(ch)
+            }
+        }
+    }
+
     fun buildComposeCurrencyAnnotatedString(
         spec: CurrencyDisplaySpec,
         baseTextStyle: TextStyle,
@@ -247,17 +297,20 @@ fun SaudiRiyalBadgePill(
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.25f)),
         modifier = modifier
     ) {
+        val badgeTextStyle = if (glyphSupported) {
+            val baseLabel = MaterialTheme.typography.labelLarge
+            baseLabel.copy(
+                fontFamily = SaudiRiyalFontFamily,
+                fontSize = baseLabel.fontSize * 1.15f,
+                lineHeight = baseLabel.lineHeight * 1.15f,
+                fontWeight = FontWeight.Bold
+            )
+        } else {
+            MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+        }
         Text(
             text = symbolText,
-            style = if (glyphSupported) {
-                MaterialTheme.typography.labelLarge.copy(
-                    fontFamily = SaudiRiyalFontFamily,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            } else {
-                MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-            },
+            style = badgeTextStyle,
             color = accentColor,
             maxLines = 1,
             modifier = Modifier

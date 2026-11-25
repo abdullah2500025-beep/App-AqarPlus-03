@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
@@ -53,10 +55,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -65,6 +70,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,24 +79,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.AppFontOption
+import com.example.data.local.AppFontScaleOption
 import com.example.data.local.AppLanguageOption
 import com.example.data.local.AvailableCountries
 import com.example.data.local.AvailableCurrencies
 import com.example.data.local.CompanySettings
+import com.example.data.local.DEFAULT_APP_FONT_SCALE
 import com.example.data.local.DateFormatOption
+import com.example.data.local.MAX_APP_FONT_SCALE
+import com.example.data.local.MIN_APP_FONT_SCALE
 import com.example.data.local.NumberFormatOption
+import com.example.data.local.normalizeAppFontScale
 import com.example.notifications.NotificationPermissionHelper
 import com.example.notifications.NotificationPermissionState
+import com.example.ui.components.CurrencyDisplayHelper
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.ResetOnRouteLeaveEffect
+import com.example.ui.components.SaudiRiyalBadgePill
+import com.example.ui.components.StatusPill
 import com.example.ui.components.emeraldFilterChipBorder
 import com.example.ui.components.emeraldFilterChipColors
 import com.example.ui.components.emeraldSwitchColors
@@ -104,10 +122,15 @@ import com.example.ui.theme.AppColors
 import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalThemeController
+import com.example.ui.theme.SaudiRiyalFontFamily
+import com.example.ui.theme.SaudiRiyalFontSupport
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.fontFamilyForOption
 import com.example.ui.theme.paletteForPreset
+import com.example.ui.theme.typographyForAppFont
 import com.example.utils.Formatters
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -122,6 +145,7 @@ fun SettingsScreen(
         currencySymbol: String
     ) -> Unit,
     onSelectFont: (String) -> Unit,
+    onFontScaleChange: (Float) -> Unit = {},
     onImportCustomFont: (Uri) -> Unit,
     onRemoveCustomFont: () -> Unit,
     onUpdatePinSecurity: (Boolean, String) -> Unit,
@@ -221,30 +245,6 @@ fun SettingsScreen(
 
     val listState = rememberLazyListState()
     val effectiveRouteActive = LocalRouteActive.current && isRouteActive
-
-    ResetOnRouteLeaveEffect(
-        isRouteActive = effectiveRouteActive,
-        listState = listState
-    ) {
-        selectedLang = AppLanguageOption.fromCode(settings.languageCode)
-        selectedDateFmt = DateFormatOption.fromKey(settings.dateFormatPattern)
-        selectedNumFmt = NumberFormatOption.fromKey(settings.numberFormatMode)
-        selectedCountry = AvailableCountries.find { it.code == settings.countryCode } ?: AvailableCountries.first()
-        selectedCurrency = AvailableCurrencies.find { it.code == settings.currencyCode } ?: AvailableCurrencies.first()
-        currencySymbolText = settings.currencySymbol
-        pinEnabled = settings.pinEnabled
-        pinCode = settings.pinCode
-        pinError = null
-        showClearConfirm = false
-        notificationsEnabled = settings.notificationsEnabled
-        notifyRentDue = settings.notifyRentDue
-        notifyContractExpiry = settings.notifyContractExpiry
-        notifyTasks = settings.notifyTasks
-        notifyMaintenance = settings.notifyMaintenance
-        rentLeadDays = settings.rentReminderDaysBefore
-        contractLeadDays = settings.contractReminderDaysBefore
-        reminderHour = settings.reminderHourOfDay
-    }
 
     CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
     LazyColumn(
@@ -401,9 +401,31 @@ fun SettingsScreen(
                         }
                     }
 
+                    val riyalGlyphSupportedInFonts = remember { SaudiRiyalFontSupport.isGlyphSupported(context) }
                     AppFontOption.entries.filter { it != AppFontOption.CUSTOM }.forEach { fontOpt ->
                         val isSelected = activeFontOption == fontOpt
                         val previewFamily = fontFamilyForOption(fontOpt.name, settings.customFontPath)
+                        val currencyTokenSpec = CurrencyDisplayHelper.resolveSpec(
+                            context = context,
+                            amount = 123450.0,
+                            currencySymbol = if (fontOpt == AppFontOption.SAUDI && riyalGlyphSupportedInFonts) {
+                                SaudiRiyalFontSupport.SYMBOL_STRING
+                            } else {
+                                settings.currencySymbol
+                            }
+                        )
+                        val previewPrefix = tr("معاينة", "Preview")
+                        val previewBodyText = buildAnnotatedString {
+                            append("${fontOpt.localizedDescription(lang)} • $previewPrefix: ")
+                            append(
+                                CurrencyDisplayHelper.buildComposeCurrencyAnnotatedString(
+                                    spec = currencyTokenSpec,
+                                    baseTextStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = previewFamily),
+                                    symbolWeight = FontWeight.Bold,
+                                    symbolScale = 1.2f
+                                )
+                            )
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isSelected) colors.primaryAccent.copy(alpha = 0.1f) else colors.canvasBg,
@@ -426,15 +448,25 @@ fun SettingsScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = colors.textPrimary
                                     )
-                                    val previewPrefix = tr("معاينة", "Preview")
                                     Text(
-                                        text = "${fontOpt.localizedDescription(lang)} • $previewPrefix: 123,450 ${settings.currencySymbol}",
+                                        text = previewBodyText,
                                         style = MaterialTheme.typography.bodyMedium.copy(fontFamily = previewFamily),
                                         color = colors.textMuted
                                     )
                                 }
-                                if (isSelected) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = tr("مفعل", "Active"), tint = colors.primaryAccent)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (fontOpt == AppFontOption.SAUDI && riyalGlyphSupportedInFonts) {
+                                        SaudiRiyalBadgePill(
+                                            currencySymbol = SaudiRiyalFontSupport.SYMBOL_STRING,
+                                            accentColor = colors.primaryAccent
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = tr("مفعل", "Active"), tint = colors.primaryAccent)
+                                    }
                                 }
                             }
                         }
@@ -494,12 +526,259 @@ fun SettingsScreen(
                         border = BorderStroke(1.dp, colors.primaryAccent),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("import_custom_font_button")
                     ) {
                         Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(tr("استيراد وتثبيت خط جديد (.ttf / .otf)", "Import & Install Custom Font (.ttf / .otf)"), color = colors.primaryAccent)
+                        Text(
+                            text = tr("استيراد وتثبيت خط جديد (.ttf / .otf)", "Import & Install Custom Font (.ttf / .otf)"),
+                            color = colors.primaryAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+                    // App Font Scale Controls (works identically across built-in & custom fonts)
+                    var selectedFontScale by remember(settings.fontScale) {
+                        mutableFloatStateOf(normalizeAppFontScale(settings.fontScale))
+                    }
+                    val scalePercent = (selectedFontScale * 100f).roundToInt()
+                    val isDefaultScale = abs(selectedFontScale - DEFAULT_APP_FONT_SCALE) < 0.015f
+                    val previewTypography = remember(
+                        settings.appFontKey,
+                        settings.customFontPath,
+                        selectedFontScale,
+                        lang
+                    ) {
+                        typographyForAppFont(
+                            appFontKey = settings.appFontKey,
+                            customFontPath = settings.customFontPath,
+                            fontScale = selectedFontScale,
+                            languageCode = lang
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.canvasBg,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_font_scale_section")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.FormatSize,
+                                            contentDescription = null,
+                                            tint = colors.primaryAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = tr("حجم خط التطبيق", "App Font Size"),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = tr(
+                                                "يطبق على الخط المحدد سواء المدمج أو المخصص",
+                                                "Applies to both built-in and custom fonts"
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = colors.primaryAccent.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.30f)),
+                                        modifier = Modifier.testTag("settings_font_scale_badge")
+                                    ) {
+                                        Text(
+                                            text = "$scalePercent%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.primaryAccent,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    if (!isDefaultScale) {
+                                        TextButton(
+                                            onClick = {
+                                                selectedFontScale = DEFAULT_APP_FONT_SCALE
+                                                onFontScaleChange(DEFAULT_APP_FONT_SCALE)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.testTag("settings_font_scale_reset")
+                                        ) {
+                                            Text(
+                                                text = tr("إعادة", "Reset"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.primaryAccent
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AppFontScaleOption.entries.forEach { presetOpt ->
+                                    val isPresetSelected = abs(selectedFontScale - presetOpt.scale) < 0.03f
+                                    FilterChip(
+                                        selected = isPresetSelected,
+                                        onClick = {
+                                            selectedFontScale = presetOpt.scale
+                                            onFontScaleChange(presetOpt.scale)
+                                        },
+                                        label = {
+                                            Text(
+                                                text = "${tr(presetOpt.arabicLabel, presetOpt.englishLabel)} ${(presetOpt.scale * 100f).roundToInt()}%",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        colors = emeraldFilterChipColors(),
+                                        border = emeraldFilterChipBorder(isPresetSelected),
+                                        modifier = Modifier.testTag("settings_font_scale_${presetOpt.name}")
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "A-",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textMuted
+                                )
+                                Slider(
+                                    value = selectedFontScale,
+                                    onValueChange = { raw ->
+                                        val snapped = normalizeAppFontScale((raw * 100f).roundToInt() / 100f)
+                                        selectedFontScale = snapped
+                                        onFontScaleChange(snapped)
+                                    },
+                                    valueRange = MIN_APP_FONT_SCALE..MAX_APP_FONT_SCALE,
+                                    steps = 8,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = colors.primaryAccent,
+                                        activeTrackColor = colors.primaryAccent,
+                                        inactiveTrackColor = colors.border
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_font_scale_slider")
+                                )
+                                Text(
+                                    text = "A+",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.primaryAccent
+                                )
+                            }
+
+                            // Live Typography Hierarchy + Bilingual + Currency Preview
+                            val activeFontLabel = if (activeFontOption == AppFontOption.CUSTOM) {
+                                settings.customFontName.ifBlank { tr("خط مخصص", "Custom Font") }
+                            } else {
+                                activeFontOption.localizedName(lang)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.8f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_font_live_preview")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = tr("معاينة فورية للهرمية البصرية", "Live Typography Preview"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        StatusPill(
+                                            text = activeFontLabel,
+                                            containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                                            contentColor = colors.primaryAccent
+                                        )
+                                    }
+                                    Text(
+                                        text = tr("إجمالي التحصيل الشهري • Aqar Plus", "Monthly Collection Overview • Aqar Plus"),
+                                        style = previewTypography.titleLarge,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = tr(
+                                            "تفاصيل العقد والوحدة السكنية مع أرقام واضحة 123,450",
+                                            "Lease details and property metrics with crisp digits 123,450"
+                                        ),
+                                        style = previewTypography.bodyMedium,
+                                        color = colors.textMuted
+                                    )
+                                    val liveCurrencySpec = CurrencyDisplayHelper.resolveSpec(
+                                        context = context,
+                                        amount = 123450.0,
+                                        currencySymbol = settings.currencySymbol
+                                    )
+                                    Text(
+                                        text = CurrencyDisplayHelper.buildComposeCurrencyAnnotatedString(
+                                            spec = liveCurrencySpec,
+                                            baseTextStyle = previewTypography.headlineMedium,
+                                            symbolWeight = FontWeight.Bold,
+                                            symbolColor = colors.primaryAccent
+                                        ),
+                                        style = previewTypography.headlineMedium,
+                                        color = colors.primaryAccent
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -605,8 +884,12 @@ fun SettingsScreen(
                     // Currency Symbol Selector + Custom Symbol Input + Live Preview
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(tr("رمز العملة المعروض (اختر الرمز أو اكتب رمزاً مخصصاً)", "Displayed Currency Symbol (Pick or enter custom)"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
-                        val quickSymbols = remember(selectedCurrency) {
-                            (selectedCurrency.altSymbols + listOf("﷼", "$", "€", "£", "₺")).distinct()
+                        val riyalGlyphOk = remember { SaudiRiyalFontSupport.isGlyphSupported(context) }
+                        val quickSymbols = remember(selectedCurrency, riyalGlyphOk) {
+                            val newRiyal = if (riyalGlyphOk) listOf(SaudiRiyalFontSupport.SYMBOL_STRING) else emptyList()
+                            (newRiyal + selectedCurrency.altSymbols + listOf("﷼", "$", "€", "£", "₺"))
+                                .distinct()
+                                .filter { it != SaudiRiyalFontSupport.SYMBOL_STRING || riyalGlyphOk }
                         }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -614,12 +897,42 @@ fun SettingsScreen(
                         ) {
                             quickSymbols.forEach { sym ->
                                 val isSymbolSelected = currencySymbolText == sym
+                                val isNewRiyal = sym == SaudiRiyalFontSupport.SYMBOL_STRING
+                                val newRiyalSpoken = tr("رمز الريال السعودي الجديد", "New Saudi Riyal Symbol")
                                 FilterChip(
                                     selected = isSymbolSelected,
                                     onClick = { currencySymbolText = sym },
-                                    label = { Text(sym, fontWeight = FontWeight.Bold) },
+                                    label = {
+                                        if (isNewRiyal) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Text(
+                                                    text = sym,
+                                                    fontFamily = SaudiRiyalFontFamily,
+                                                    fontSize = MaterialTheme.typography.titleMedium.fontSize * 1.15f,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = tr("جديد", "New"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        } else {
+                                            Text(sym, fontWeight = FontWeight.Bold)
+                                        }
+                                    },
                                     colors = emeraldFilterChipColors(),
-                                    border = emeraldFilterChipBorder(isSymbolSelected)
+                                    border = emeraldFilterChipBorder(isSymbolSelected),
+                                    modifier = if (isNewRiyal) {
+                                        Modifier
+                                            .semantics { contentDescription = newRiyalSpoken }
+                                            .testTag("settings_currency_chip_saudi_riyal_new")
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                             }
                         }
@@ -627,11 +940,43 @@ fun SettingsScreen(
                             value = currencySymbolText,
                             onValueChange = { currencySymbolText = it },
                             label = tr("رمز العملة المخصص", "Custom Currency Symbol"),
-                            placeholder = tr("مثال: ﷼ أو ر.س أو $", "e.g., ﷼, SAR, or $"),
+                            placeholder = tr("مثال: ر.س أو ﷼ أو $", "e.g., SAR, ﷼, or $"),
                             leadingIcon = Icons.Rounded.CurrencyExchange,
+                            trailingIcon = if (SaudiRiyalFontSupport.isSaudiRiyalCurrency(activeCurrencySymbol)) {
+                                {
+                                    SaudiRiyalBadgePill(
+                                        currencySymbol = activeCurrencySymbol,
+                                        accentColor = colors.primaryAccent,
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             imeAction = ImeAction.Done,
                             testTag = "settings_custom_currency_symbol_input"
                         )
+                        val previewSpec = remember(activeCurrencySymbol, lang) {
+                            CurrencyDisplayHelper.resolveSpec(
+                                context = context,
+                                amount = 3500.0,
+                                currencySymbol = activeCurrencySymbol
+                            )
+                        }
+                        val previewLabelStyle = MaterialTheme.typography.labelLarge
+                        val amountPreviewText = remember(previewSpec, previewLabelStyle, lang) {
+                            buildAnnotatedString {
+                                append(if (lang == "en") "Amount Preview: " else "معاينة التنسيق المالي: ")
+                                append(
+                                    CurrencyDisplayHelper.buildComposeCurrencyAnnotatedString(
+                                        spec = previewSpec,
+                                        baseTextStyle = previewLabelStyle,
+                                        symbolWeight = FontWeight.Bold,
+                                        symbolScale = 1.25f
+                                    )
+                                )
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = colors.primaryAccent.copy(alpha = 0.09f),
@@ -639,7 +984,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = tr("معاينة التنسيق المالي: ", "Amount Preview: ") + Formatters.formatAmount(3500.0, activeCurrencySymbol),
+                                text = amountPreviewText,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.primaryAccent,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -73,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,6 +98,8 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.forms.PropertySmartSelectionField
+import com.example.forms.UnitSmartSelectionField
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
@@ -111,6 +115,7 @@ import com.example.ui.components.emeraldFilterChipColors
 import com.example.localization.lLang
 import com.example.localization.localizedLabel
 import com.example.localization.tr
+import com.example.domain.payments.RiyadhDate
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
@@ -131,21 +136,11 @@ fun MarketingLeadsTab(
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
-    var searchQuery by remember { mutableStateOf("") }
-    var statusFilter by remember { mutableStateOf<LeadStatus?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var statusFilter by rememberSaveable { mutableStateOf<LeadStatus?>(null) }
     var pendingDeleteLead by remember { mutableStateOf<MarketingLeadEntity?>(null) }
     val listState = rememberLazyListState()
     val filterRowScrollState = rememberScrollState()
-
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current,
-        listState = listState,
-        scrollStates = listOf(filterRowScrollState)
-    ) {
-        searchQuery = ""
-        statusFilter = null
-        pendingDeleteLead = null
-    }
 
     val leads = uiState.marketingLeads
     val activeCount = remember(leads) { leads.count { it.statusEnum.isActionable } }
@@ -902,24 +897,12 @@ fun MarketingLeadFormSheet(
             color = colors.textPrimary
         )
 
-        val unitOptionLabel: (UnitEntity?) -> String = { u ->
-            if (u == null) lLang(lang, "غير محددة بعد (اهتمام عام)", "Not specified yet (general inquiry)")
-            else {
-                val prop = properties.find { it.id == u.propertyId }
-                if (lang == "en") {
-                    "${prop?.name ?: "Property"} - Unit ${u.unitNumber} (${u.statusEnum.localizedLabel(lang)})"
-                } else {
-                    "${prop?.name ?: "عقار"} - وحدة ${u.unitNumber} (${u.statusEnum.arabicLabel})"
-                }
-            }
-        }
-
-        EmeraldDropdownSelector(
+        UnitSmartSelectionField(
             label = tr("الوحدة المطلوبة", "Requested Unit"),
-            selectedText = unitOptionLabel(selectedUnit),
-            options = listOf<UnitEntity?>(null) + leasableUnits,
-            optionLabel = unitOptionLabel,
-            onSelect = { chosen ->
+            units = leasableUnits,
+            properties = properties,
+            selectedUnitId = selectedUnit?.id,
+            onSelectUnit = { chosen ->
                 selectedUnit = chosen
                 if (chosen != null) {
                     selectedProperty = properties.find { it.id == chosen.propertyId } ?: selectedProperty
@@ -928,18 +911,21 @@ fun MarketingLeadFormSheet(
                     }
                 }
             },
+            allowUnassignedOption = true,
+            unassignedTitle = lLang(lang, "غير محددة بعد (اهتمام عام)", "Not specified yet (general inquiry)"),
             leadingIcon = Icons.Rounded.Home,
             testTag = "lead_form_unit_dropdown"
         )
 
         if (selectedUnit == null && properties.isNotEmpty()) {
-            EmeraldDropdownSelector(
+            PropertySmartSelectionField(
                 label = tr("العقار المهتم به", "Property of Interest"),
-                selectedText = selectedProperty?.name ?: tr("اختر العقار", "Select Property"),
-                options = properties,
-                optionLabel = { "${it.name} (${it.location})" },
-                onSelect = { selectedProperty = it },
-                leadingIcon = Icons.Rounded.Apartment
+                properties = properties,
+                selectedPropertyId = selectedProperty?.id,
+                onSelectProperty = { selectedProperty = it },
+                placeholder = tr("اختر العقار", "Select Property"),
+                leadingIcon = Icons.Rounded.Apartment,
+                testTag = "lead_form_property_dropdown"
             )
         }
 
@@ -1240,7 +1226,20 @@ fun ApproveLeadBottomSheet(
         earlyCancellationFee: Double,
         approvalNote: String,
         onResult: (LeadApprovalResult) -> Unit
-    ) -> Unit
+    ) -> Unit,
+    onConfirmApproveWithFirstDue: ((
+        targetUnitId: Long?,
+        leaseStartMillis: Long,
+        leaseEndMillis: Long,
+        rentAmountOverride: Double?,
+        paymentCycle: PaymentCycle,
+        brokerageFee: Double,
+        securityDeposit: Double,
+        earlyCancellationFee: Double,
+        approvalNote: String,
+        firstDueDateMillis: Long?,
+        onResult: (LeadApprovalResult) -> Unit
+    ) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -1255,6 +1254,8 @@ fun ApproveLeadBottomSheet(
         )
     }
     var leaseStartMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var firstDueDateMillis by remember { mutableStateOf(leaseStartMillis) }
+    var firstDueManuallyEdited by remember { mutableStateOf(false) }
     var selectedMonths by remember { mutableStateOf(12) }
     var leaseEndMillis by remember {
         mutableStateOf(
@@ -1386,30 +1387,22 @@ fun ApproveLeadBottomSheet(
                 )
             }
         } else {
-            val unitLabel: (UnitEntity?) -> String = { u ->
-                if (u == null) lLang(lang, "اختر الوحدة الشاغرة", "Select Vacant Unit")
-                else {
-                    val prop = properties.find { it.id == u.propertyId }
-                    if (lang == "en") {
-                        "${prop?.name ?: "Property"} - Unit ${u.unitNumber} (${Formatters.formatAmount(u.rentAmount, currency)})"
-                    } else {
-                        "${prop?.name ?: "عقار"} - وحدة ${u.unitNumber} (${Formatters.formatAmount(u.rentAmount, currency)})"
-                    }
-                }
-            }
-            EmeraldDropdownSelector(
+            UnitSmartSelectionField(
                 label = tr("الوحدة الشاغرة للربط والتأجير", "Vacant Unit for Lease"),
-                selectedText = unitLabel(selectedUnit),
-                options = vacantUnits,
-                optionLabel = { u -> unitLabel(u) },
-                onSelect = { chosen ->
+                units = vacantUnits,
+                properties = properties,
+                selectedUnitId = selectedUnit?.id,
+                onSelectUnit = { chosen ->
                     selectedUnit = chosen
-                    if (rentText.isBlank() && chosen.rentAmount > 0.0) {
+                    if (chosen != null && rentText.isBlank() && chosen.rentAmount > 0.0) {
                         rentText = chosen.rentAmount.toInt().toString()
                     }
                     errorMsg = null
                 },
+                placeholder = lLang(lang, "اختر الوحدة الشاغرة", "Select Vacant Unit"),
                 required = true,
+                showRentInSubtitle = true,
+                currencySymbol = currency,
                 leadingIcon = Icons.Rounded.Home,
                 testTag = "approve_lead_unit_dropdown"
             )
@@ -1487,6 +1480,15 @@ fun ApproveLeadBottomSheet(
             onSelect = { paymentCycle = it },
             leadingIcon = Icons.Rounded.EventRepeat
         )
+
+        AnimatedVisibility(visible = paymentCycle != PaymentCycle.CUSTOM) {
+            DatePickerField(
+                label = tr("تاريخ استحقاق أول دفعة", "First Payment Due Date"),
+                dateMillis = firstDueDateMillis,
+                onClick = { showDateTarget = "FIRST_DUE" },
+                testTag = "approve_lead_first_due_field"
+            )
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             EmeraldTextField(
@@ -1570,17 +1572,17 @@ fun ApproveLeadBottomSheet(
                     errorMsg = lLang(lang, "يرجى إدخال قيمة إيجار صحيحة أكبر من صفر", "Please enter a valid rent amount greater than zero")
                     return@Button
                 }
-                onConfirmApprove(
-                    chosenUnit.id,
-                    leaseStartMillis,
-                    leaseEndMillis,
-                    parsedRent,
-                    paymentCycle,
-                    brokerageText.toDoubleOrNull() ?: 0.0,
-                    securityText.toDoubleOrNull() ?: 0.0,
-                    earlyCancelText.toDoubleOrNull() ?: 0.0,
-                    approvalNote
-                ) { result ->
+                if (leaseEndMillis <= leaseStartMillis) {
+                    errorMsg = lLang(lang, "تاريخ نهاية العقد يجب أن يكون بعد تاريخ البداية", "Lease end date must be after start date")
+                    return@Button
+                }
+                if (paymentCycle != PaymentCycle.CUSTOM &&
+                    RiyadhDate.fromEpochMillis(firstDueDateMillis) > RiyadhDate.fromEpochMillis(leaseEndMillis)
+                ) {
+                    errorMsg = lLang(lang, "تاريخ استحقاق أول دفعة لا يمكن أن يتجاوز تاريخ نهاية العقد", "First payment due date cannot exceed lease end date")
+                    return@Button
+                }
+                val resultHandler: (LeadApprovalResult) -> Unit = { result ->
                     when (result) {
                         is LeadApprovalResult.Success -> onDismiss()
                         is LeadApprovalResult.ValidationError -> errorMsg = result.message
@@ -1592,6 +1594,35 @@ fun ApproveLeadBottomSheet(
                         is LeadApprovalResult.AlreadyApproved -> errorMsg = lLang(lang, "تم اعتماد هذا المهتم مسبقاً", "This lead is already approved")
                         is LeadApprovalResult.UnitNotAvailable -> errorMsg = result.reason
                     }
+                }
+                val resolvedFirstDue = if (paymentCycle != PaymentCycle.CUSTOM) firstDueDateMillis else null
+                if (onConfirmApproveWithFirstDue != null) {
+                    onConfirmApproveWithFirstDue(
+                        chosenUnit.id,
+                        leaseStartMillis,
+                        leaseEndMillis,
+                        parsedRent,
+                        paymentCycle,
+                        brokerageText.toDoubleOrNull() ?: 0.0,
+                        securityText.toDoubleOrNull() ?: 0.0,
+                        earlyCancelText.toDoubleOrNull() ?: 0.0,
+                        approvalNote,
+                        resolvedFirstDue,
+                        resultHandler
+                    )
+                } else {
+                    onConfirmApprove(
+                        chosenUnit.id,
+                        leaseStartMillis,
+                        leaseEndMillis,
+                        parsedRent,
+                        paymentCycle,
+                        brokerageText.toDoubleOrNull() ?: 0.0,
+                        securityText.toDoubleOrNull() ?: 0.0,
+                        earlyCancelText.toDoubleOrNull() ?: 0.0,
+                        approvalNote,
+                        resultHandler
+                    )
                 }
             },
             enabled = vacantUnits.isNotEmpty() && preDetectedDupTenant == null,
@@ -1609,23 +1640,45 @@ fun ApproveLeadBottomSheet(
     }
 
     showDateTarget?.let { target ->
+        val pickerTitle = when (target) {
+            "START" -> tr("بداية العقد", "Lease Start")
+            "FIRST_DUE" -> tr("تاريخ استحقاق أول دفعة", "First Payment Due Date")
+            else -> tr("نهاية العقد", "Lease End")
+        }
+        val initialMillis = when (target) {
+            "START" -> leaseStartMillis
+            "FIRST_DUE" -> firstDueDateMillis
+            else -> leaseEndMillis
+        }
         EmeraldDatePickerDialog(
-            title = if (target == "START") tr("بداية العقد", "Lease Start") else tr("نهاية العقد", "Lease End"),
-            initialDateMillis = if (target == "START") leaseStartMillis else leaseEndMillis,
+            title = pickerTitle,
+            initialDateMillis = initialMillis,
+            minYear = 1990,
             onDismiss = { showDateTarget = null },
             onConfirm = { picked ->
-                if (target == "START") {
-                    leaseStartMillis = picked
-                    if (selectedMonths > 0) {
-                        leaseEndMillis = Calendar.getInstance().apply {
-                            timeInMillis = picked
-                            add(Calendar.MONTH, selectedMonths)
-                        }.timeInMillis
+                when (target) {
+                    "START" -> {
+                        leaseStartMillis = picked
+                        if (!firstDueManuallyEdited) {
+                            firstDueDateMillis = picked
+                        }
+                        if (selectedMonths > 0) {
+                            leaseEndMillis = Calendar.getInstance().apply {
+                                timeInMillis = picked
+                                add(Calendar.MONTH, selectedMonths)
+                            }.timeInMillis
+                        }
                     }
-                } else {
-                    leaseEndMillis = picked
-                    selectedMonths = 0
+                    "FIRST_DUE" -> {
+                        firstDueDateMillis = picked
+                        firstDueManuallyEdited = true
+                    }
+                    else -> {
+                        leaseEndMillis = picked
+                        selectedMonths = 0
+                    }
                 }
+                errorMsg = null
                 showDateTarget = null
             }
         )

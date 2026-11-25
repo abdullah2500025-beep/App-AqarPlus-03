@@ -50,9 +50,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.rounded.Apartment
+import androidx.compose.material.icons.rounded.Home
+import com.example.data.local.PropertyEntity
+import com.example.data.local.UnitEntity
+import com.example.localization.formatFloorDisplay
+import com.example.localization.formatUnitDisplayNumber
+import com.example.localization.lLang
+import com.example.localization.localizedLabel
 import com.example.localization.tr
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AppColors
+import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 
 data class SmartSelectableItem(
@@ -419,4 +428,166 @@ fun SmartSelectionField(
             }
         )
     }
+}
+
+@Composable
+fun PropertySmartSelectionField(
+    label: String,
+    properties: List<PropertyEntity>,
+    selectedPropertyId: Long?,
+    onSelectProperty: (PropertyEntity?) -> Unit,
+    placeholder: String = tr("اختر العقار", "Select Property"),
+    allowUnassignedOption: Boolean = false,
+    unassignedTitle: String = tr("غير محدد", "Unspecified"),
+    unassignedSubtitle: String = "",
+    required: Boolean = false,
+    leadingIcon: ImageVector? = Icons.Rounded.Apartment,
+    searchable: Boolean = true,
+    isError: Boolean = false,
+    errorText: String? = null,
+    modifier: Modifier = Modifier,
+    testTag: String = ""
+) {
+    val lang = LocalAppLanguage.current
+    val items = remember(properties, allowUnassignedOption, unassignedTitle, unassignedSubtitle, lang) {
+        val base = if (allowUnassignedOption) {
+            listOf(
+                SmartSelectableItem(
+                    id = "",
+                    title = unassignedTitle,
+                    subtitle = unassignedSubtitle
+                )
+            )
+        } else {
+            emptyList()
+        }
+        base + properties.map { prop ->
+            SmartSelectableItem(
+                id = prop.id.toString(),
+                title = prop.name,
+                subtitle = prop.effectiveLocation,
+                badge = prop.typeEnum.localizedLabel(lang)
+            )
+        }
+    }
+    val selectedItem = remember(items, selectedPropertyId, allowUnassignedOption) {
+        when {
+            selectedPropertyId != null -> items.find { it.id == selectedPropertyId.toString() }
+            allowUnassignedOption -> items.firstOrNull { it.id.isEmpty() }
+            else -> null
+        }
+    }
+
+    SmartSelectionField(
+        label = label,
+        selectedItem = selectedItem,
+        items = items,
+        onSelect = { chosen ->
+            val prop = chosen.id.toLongOrNull()?.let { id -> properties.find { it.id == id } }
+            onSelectProperty(prop)
+        },
+        placeholder = placeholder,
+        required = required,
+        leadingIcon = leadingIcon,
+        searchable = searchable,
+        isError = isError,
+        errorText = errorText,
+        modifier = modifier,
+        testTag = testTag
+    )
+}
+
+@Composable
+fun UnitSmartSelectionField(
+    label: String,
+    units: List<UnitEntity>,
+    properties: List<PropertyEntity>,
+    selectedUnitId: Long?,
+    onSelectUnit: (UnitEntity?) -> Unit,
+    placeholder: String = tr("اختر الوحدة", "Select Unit"),
+    allowUnassignedOption: Boolean = false,
+    unassignedTitle: String = tr("بدون وحدة محددة", "No specific unit"),
+    unassignedSubtitle: String = "",
+    required: Boolean = false,
+    leadingIcon: ImageVector? = Icons.Rounded.Home,
+    searchable: Boolean = true,
+    showRentInSubtitle: Boolean = false,
+    currencySymbol: String = "",
+    isError: Boolean = false,
+    errorText: String? = null,
+    modifier: Modifier = Modifier,
+    testTag: String = ""
+) {
+    val lang = LocalAppLanguage.current
+    val propMap = remember(properties) { properties.associateBy { it.id } }
+    val items = remember(
+        units,
+        propMap,
+        allowUnassignedOption,
+        unassignedTitle,
+        unassignedSubtitle,
+        showRentInSubtitle,
+        currencySymbol,
+        lang
+    ) {
+        val base = if (allowUnassignedOption) {
+            listOf(
+                SmartSelectableItem(
+                    id = "",
+                    title = unassignedTitle,
+                    subtitle = unassignedSubtitle
+                )
+            )
+        } else {
+            emptyList()
+        }
+        base + units.map { unit ->
+            val prop = propMap[unit.propertyId]
+            val unitNum = formatUnitDisplayNumber(unit.unitNumber, lang)
+            val floorText = formatFloorDisplay(unit.floor, lang)
+            val title = if (lang == "en") {
+                "${prop?.name ?: "Property"} • Unit $unitNum"
+            } else {
+                "${prop?.name ?: "عقار"} • وحدة $unitNum"
+            }
+            val sub = buildString {
+                append(lLang(lang, "الدور $floorText", "Floor $floorText"))
+                if (showRentInSubtitle && unit.rentAmount > 0.0 && currencySymbol.isNotBlank()) {
+                    append(" • ")
+                    append(Formatters.formatAmount(unit.rentAmount, currencySymbol))
+                }
+            }
+            SmartSelectableItem(
+                id = unit.id.toString(),
+                title = title,
+                subtitle = sub,
+                badge = unit.statusEnum.localizedLabel(lang)
+            )
+        }
+    }
+    val selectedItem = remember(items, selectedUnitId, allowUnassignedOption) {
+        when {
+            selectedUnitId != null -> items.find { it.id == selectedUnitId.toString() }
+            allowUnassignedOption -> items.firstOrNull { it.id.isEmpty() }
+            else -> null
+        }
+    }
+
+    SmartSelectionField(
+        label = label,
+        selectedItem = selectedItem,
+        items = items,
+        onSelect = { chosen ->
+            val unit = chosen.id.toLongOrNull()?.let { id -> units.find { it.id == id } }
+            onSelectUnit(unit)
+        },
+        placeholder = placeholder,
+        required = required,
+        leadingIcon = leadingIcon,
+        searchable = searchable,
+        isError = isError,
+        errorText = errorText,
+        modifier = modifier,
+        testTag = testTag
+    )
 }

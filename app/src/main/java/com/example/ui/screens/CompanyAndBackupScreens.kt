@@ -146,25 +146,6 @@ fun CompanyInfoScreen(
     val listState = rememberLazyListState()
     val effectiveRouteActive = LocalRouteActive.current && isRouteActive
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = effectiveRouteActive,
-        listState = listState
-    ) {
-        officeName = settings.officeName
-        ownerName = settings.ownerName
-        phone = settings.companyPhone
-        email = settings.companyEmail
-        address = settings.companyAddress
-        crNumber = settings.crNumber
-        vatNumber = settings.vatNumber
-        taxRateText = settings.taxRatePercent.toString()
-        footerNote = settings.receiptFooterNote
-        leadRecipientPhone = settings.leadRecipientPhone
-        leadGroupLink = settings.leadGroupLink
-        selectedCountry = AvailableCountries.find { it.code == settings.countryCode } ?: AvailableCountries.first()
-        selectedCurrency = AvailableCurrencies.find { it.code == settings.currencyCode } ?: AvailableCurrencies.first()
-    }
-
     val officeFocus = remember { FocusRequester() }
     val ownerFocus = remember { FocusRequester() }
     val phoneFocus = remember { FocusRequester() }
@@ -219,9 +200,12 @@ fun CompanyInfoScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (settings.logoPath.isNotBlank() && File(settings.logoPath).exists()) {
+                            val logoFile = remember(settings.logoPath) {
+                                settings.logoPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                            }
+                            if (logoFile != null) {
                                 AsyncImage(
-                                    model = File(settings.logoPath),
+                                    model = logoFile,
                                     contentDescription = tr("شعار الشركة", "Company Logo"),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -528,15 +512,8 @@ fun BackupScreen(
     val listState = rememberLazyListState()
     var showMsToDoSheet by remember { mutableStateOf(false) }
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState
-    ) {
-        showMsToDoSheet = false
-    }
-
     val createBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
+        contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) onExportBackupToUri(uri)
     }
@@ -620,13 +597,13 @@ fun BackupScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(tr("النسخ الاحتياطي على الجهاز", "Device Local Backup"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                            Text(tr("حفظ ملف JSON مشمل لجميع البيانات في مجلد التنزيلات أو ذاكرة الهاتف", "Save a complete JSON backup file to Downloads or device storage"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("حفظ أرشيف ZIP شامل للبيانات والصور والمستندات والخطوط في ذاكرة الهاتف", "Save a complete ZIP backup with all data, images, documents, and fonts to device storage"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
                     Button(
                         onClick = {
-                            createBackupLauncher.launch("AqarPlus_Backup_${Formatters.formatFileTimestamp()}.json")
+                            createBackupLauncher.launch("AqarPlus_Backup_${Formatters.formatFileTimestamp()}.zip")
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
@@ -685,7 +662,7 @@ fun BackupScreen(
 
                     OutlinedButton(
                         onClick = {
-                            createBackupLauncher.launch("AqarPlus_Drive_Backup_${Formatters.formatFileTimestamp()}.json")
+                            createBackupLauncher.launch("AqarPlus_Drive_Backup_${Formatters.formatFileTimestamp()}.zip")
                         },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, colors.inputBorder),
@@ -721,13 +698,13 @@ fun BackupScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(tr("استعادة نسخة احتياطية", "Restore Backup"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                            Text(tr("اختر ملف النسخة (.json) من ذاكرة الجهاز أو من Google Drive", "Select a (.json) backup file from device storage or Google Drive"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("اختر ملف النسخة (.zip أو .json) من ذاكرة الجهاز أو من Google Drive", "Select a (.zip or .json) backup file from device storage or Google Drive"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
                     OutlinedButton(
                         onClick = {
-                            restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                            restoreBackupLauncher.launch(arrayOf("application/zip", "application/json", "*/*"))
                         },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, colors.primaryAccent),

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,9 +24,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Bathtub
+import androidx.compose.material.icons.rounded.Bed
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -34,12 +40,15 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Kitchen
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Weekend
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +92,7 @@ import com.example.localization.lLang
 import com.example.localization.localizedLabel
 import com.example.localization.tr
 import com.example.ui.MainUiState
+import com.example.ui.components.DetailTopBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
@@ -123,41 +133,45 @@ fun UnitDetailScreen(
     val statusChipScrollState = rememberScrollState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState,
-        scrollStates = listOf(statusChipScrollState)
-    ) {
-        showDeleteConfirm = false
-    }
-
     val unit = uiState.units.find { it.id == unitId }
     if (unit == null) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.canvasBg)
-                .padding(20.dp),
-            contentAlignment = Alignment.Center
         ) {
-            EmptyStateCard(
-                icon = Icons.Rounded.WarningAmber,
-                title = tr("الوحدة غير موجودة", "Unit Not Found"),
-                subtitle = tr("ربما تم حذف هذه الوحدة من النظام.", "This unit may have been deleted."),
-                actionLabel = tr("رجوع", "Back"),
-                onActionClick = onBack
+            DetailTopBar(
+                title = tr("تفاصيل الوحدة", "Unit Details"),
+                onBack = onBack
             )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyStateCard(
+                    icon = Icons.Rounded.WarningAmber,
+                    title = tr("الوحدة غير موجودة", "Unit Not Found"),
+                    subtitle = tr("ربما تم حذف هذه الوحدة من النظام.", "This unit may have been deleted."),
+                    actionLabel = tr("رجوع", "Back"),
+                    onActionClick = onBack
+                )
+            }
         }
         return
     }
 
     val property = uiState.properties.find { it.id == unit.propertyId }
-    val activeTenant = uiState.tenants.find { it.unitId == unit.id && it.isActive }
+    val activeTenant = uiState.tenants.find { it.isActive && unit.id in it.allUnitIds }
     val unitExpenses = remember(uiState.expenses, unit.id) {
         uiState.expenses.filter { it.unitId == unit.id }
     }
     val unitPayments = remember(uiState.payments, unit.id) {
-        uiState.payments.filter { it.unitId == unit.id }
+        uiState.payments
+            .filter { it.unitId == unit.id }
+            .sortedWith(compareBy({ it.dueDateMillis }, { it.createdAt }, { it.id }))
     }
     val unitRoles = remember(uiState.personUnitRoles, unit.id) {
         uiState.personUnitRoles.filter { it.unitId == unit.id }
@@ -171,17 +185,36 @@ fun UnitDetailScreen(
     val unitImportedAttachments = remember(uiState.importedAttachments, unit.id) {
         uiState.importedAttachments.filter { it.unitId == unit.id }
     }
+    val unitLegalActions = remember(uiState.legalActions, unit.id) {
+        uiState.legalActions.filter { it.unitId == unit.id }
+    }
     val pendingMaintenanceCount = unitExpenses.count { it.statusEnum == ExpenseStatus.PENDING }
     val totalMaintenanceCost = unitExpenses.sumOf { it.amount }
 
-    LazyColumn(
-        state = listState,
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvasBg),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(colors.canvasBg)
     ) {
+        DetailTopBar(
+            title = if (isEn) "Unit ${formatUnitDisplayNumber(unit.unitNumber, lang)}" else "تفاصيل وحدة ${unit.unitNumber}",
+            subtitle = property?.name,
+            onBack = onBack,
+            onEdit = { onEditUnit(unit) },
+            onDelete = { showDeleteConfirm = true },
+            editLabel = tr("تعديل الوحدة", "Edit Unit"),
+            deleteLabel = tr("حذف الوحدة", "Delete Unit"),
+            titleTag = "unit_detail_title"
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         // 1. Unit Overview Hero Card
         item {
             Surface(
@@ -267,35 +300,81 @@ fun UnitDetailScreen(
                         }
                     }
 
+                    if (unit.hasAnyPhysicalSpecs) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceSubtle,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("unit_detail_specs_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = tr("مواصفات الوحدة", "Unit Specifications"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textPrimary
+                                )
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    unit.roomsCount?.let { count ->
+                                        UnitSpecBadge(
+                                            icon = Icons.Rounded.Bed,
+                                            text = if (isEn) "${Formatters.formatCount(count)} Rooms" else "$count غرف"
+                                        )
+                                    }
+                                    unit.bathroomsCount?.let { count ->
+                                        UnitSpecBadge(
+                                            icon = Icons.Rounded.Bathtub,
+                                            text = if (isEn) "${Formatters.formatCount(count)} Bath" else "$count حمام"
+                                        )
+                                    }
+                                    unit.kitchensCount?.let { count ->
+                                        UnitSpecBadge(
+                                            icon = Icons.Rounded.Kitchen,
+                                            text = if (isEn) "${Formatters.formatCount(count)} Kitchen" else "$count مطبخ"
+                                        )
+                                    }
+                                    unit.hallsCount?.let { count ->
+                                        UnitSpecBadge(
+                                            icon = Icons.Rounded.Weekend,
+                                            text = if (isEn) "${Formatters.formatCount(count)} Hall" else "$count صالة"
+                                        )
+                                    }
+                                    unit.hasAc?.let { hasAc ->
+                                        val acLabel = if (hasAc) {
+                                            val typeText = unit.acTypeEnum?.localizedLabel(lang)
+                                            if (typeText != null) {
+                                                if (isEn) "AC: $typeText" else "مكيف: $typeText"
+                                            } else {
+                                                tr("يتوفر مكيف", "AC Available")
+                                            }
+                                        } else {
+                                            tr("بدون مكيف", "No AC")
+                                        }
+                                        UnitSpecBadge(
+                                            icon = Icons.Rounded.AcUnit,
+                                            text = acLabel,
+                                            highlighted = hasAc
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (unit.notes.isNotBlank()) {
                         Text(
                             if (isEn) "Notes: ${unit.notes}" else "ملاحظات: ${unit.notes}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { onEditUnit(unit) },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.primaryAccent),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(tr("تعديل الوحدة", "Edit Unit"), color = colors.primaryAccent)
-                        }
-                        OutlinedButton(
-                            onClick = { showDeleteConfirm = true },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(tr("حذف الوحدة", "Delete Unit"), color = colors.error)
-                        }
                     }
 
                     if (onChangeUnitStatus != null && activeTenant == null) {
@@ -383,20 +462,24 @@ fun UnitDetailScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
+                            UnitActionPrimaryButton(
+                                text = tr("اتصال", "Call"),
+                                iconVector = Icons.Rounded.Call,
                                 onClick = {
                                     val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${activeTenant.primaryPhone}"))
                                     context.startActivity(dial)
                                 },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Call, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(tr("اتصال", "Call"), color = colors.onPrimary)
-                            }
-                            OutlinedButton(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("unit_detail_call_button")
+                            )
+                            UnitActionSecondaryButton(
+                                text = tr("واتساب", "WhatsApp"),
+                                accentColor = colors.primaryAccent,
+                                borderColor = colors.primaryAccent,
+                                leadingIconContent = {
+                                    WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                },
                                 onClick = {
                                     ReportExporter.shareTextToWhatsApp(
                                         context = context,
@@ -408,22 +491,19 @@ fun UnitDetailScreen(
                                         targetPhone = activeTenant.primaryPhone
                                     )
                                 },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.primaryAccent),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(tr("واتساب", "WhatsApp"), color = colors.primaryAccent)
-                            }
-                            OutlinedButton(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("unit_detail_whatsapp_button")
+                            )
+                            UnitActionSecondaryButton(
+                                text = tr("ملف المستأجر", "Profile"),
+                                accentColor = colors.textPrimary,
+                                borderColor = colors.border,
                                 onClick = { onOpenTenantDetail(activeTenant) },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(tr("ملف المستأجر", "Profile"), color = colors.textPrimary, maxLines = 1)
-                            }
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("unit_detail_profile_button")
+                            )
                         }
                     }
                 }
@@ -446,25 +526,14 @@ fun UnitDetailScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (onChangeUnitStatus != null) {
-                                Button(
-                                    onClick = { onChangeUnitStatus(unit, UnitStatus.VACANT) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(tr("إتاحة للتأجير (شاغرة)", "Make Vacant"), color = colors.onPrimary)
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { onEditUnit(unit) },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(tr("تعديل الوحدة", "Edit Unit"), color = colors.textPrimary)
-                            }
+                        if (onChangeUnitStatus != null) {
+                            UnitActionPrimaryButton(
+                                text = tr("إتاحة للتأجير (شاغرة)", "Make Vacant"),
+                                onClick = { onChangeUnitStatus(unit, UnitStatus.VACANT) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("unit_detail_make_vacant_button")
+                            )
                         }
                     }
                 }
@@ -489,23 +558,23 @@ fun UnitDetailScreen(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (onChangeUnitStatus != null) {
-                                Button(
+                                UnitActionPrimaryButton(
+                                    text = tr("تعيين كشاغرة", "Mark Vacant"),
                                     onClick = { onChangeUnitStatus(unit, UnitStatus.VACANT) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(tr("تعيين كشاغرة", "Mark Vacant"), color = colors.onPrimary)
-                                }
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("unit_detail_mark_vacant_button")
+                                )
                             }
-                            OutlinedButton(
+                            UnitActionSecondaryButton(
+                                text = tr("تسجيل صيانة", "Log Maintenance"),
+                                accentColor = colors.error,
+                                borderColor = colors.error.copy(alpha = 0.5f),
                                 onClick = { onAddExpenseForUnit(unit) },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(tr("تسجيل صيانة", "Log Maintenance"), color = colors.error)
-                            }
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("unit_detail_log_maintenance_button")
+                            )
                         }
                     }
                 }
@@ -520,17 +589,21 @@ fun UnitDetailScreen(
                         Text(tr("الوحدة شاغرة حالياً", "Unit Currently Vacant"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.amberText)
                         Text(tr("لا يوجد مستأجر مرتبط بهذه الوحدة. يمكنك تسكين مستأجر جديد أو مشاركة عرض الوحدة للتأجير.", "No tenant is assigned to this unit. Assign a tenant or share this listing."), style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
+                            UnitActionPrimaryButton(
+                                text = tr("تسكين مستأجر", "Assign Tenant"),
+                                iconVector = Icons.Rounded.PersonAdd,
                                 onClick = { onAssignTenantToUnit(unit) },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(tr("تسكين مستأجر", "Assign Tenant"), color = colors.onPrimary)
-                            }
-                            OutlinedButton(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("unit_detail_assign_button")
+                            )
+                            UnitActionSecondaryButton(
+                                text = tr("مشاركة العرض", "Share Offer"),
+                                accentColor = colors.primaryAccent,
+                                borderColor = colors.primaryAccent,
+                                leadingIconContent = {
+                                    WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                },
                                 onClick = {
                                     val msg = if (isEn) {
                                         "Unit available for rent: ${property?.name ?: ""} - Unit ${unit.unitNumber} (${formatFloorDisplay(unit.floor, lang)}) at ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)})"
@@ -539,14 +612,10 @@ fun UnitDetailScreen(
                                     }
                                     ReportExporter.shareTextToWhatsApp(context, msg)
                                 },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.primaryAccent),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(tr("مشاركة العرض", "Share Offer"), color = colors.primaryAccent)
-                            }
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("unit_detail_share_offer_button")
+                            )
                         }
                     }
                 }
@@ -618,82 +687,152 @@ fun UnitDetailScreen(
                         )
                         unitRoles.forEach { roleEntry ->
                             val person = uiState.tenants.find { it.id == roleEntry.tenantId }
-                            if (person != null) {
-                                val phoneToUse = roleEntry.phoneOverride.ifBlank { person.primaryPhone }
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.canvasBg,
-                                    border = BorderStroke(1.dp, colors.border),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onOpenTenantDetail(person) }
+                            val displayName = roleEntry.personName.ifBlank {
+                                person?.fullName ?: tr("مسؤول", "Contact")
+                            }
+                            val phoneToUse = roleEntry.phoneOverride.ifBlank { person?.primaryPhone.orEmpty() }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.canvasBg,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .then(
+                                        if (person != null) Modifier.clickable { onOpenTenantDetail(person) } else Modifier
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(person.fullName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                            StatusPill(
+                                                text = roleEntry.roleEnum.localizedLabel(lang),
+                                                containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                                                contentColor = colors.primaryAccent
+                                            )
+                                            if (roleEntry.isPrimaryContact) {
                                                 StatusPill(
-                                                    text = roleEntry.roleEnum.localizedLabel(lang),
-                                                    containerColor = colors.primaryAccent.copy(alpha = 0.14f),
-                                                    contentColor = colors.primaryAccent
-                                                )
-                                                if (roleEntry.isPrimaryContact) {
-                                                    StatusPill(
-                                                        text = tr("رئيسي", "Primary"),
-                                                        containerColor = colors.successBg,
-                                                        contentColor = colors.successText
-                                                    )
-                                                }
-                                            }
-                                            if (phoneToUse.isNotBlank()) {
-                                                Text(
-                                                    text = Formatters.formatDisplayDigits(phoneToUse),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = colors.textMuted
+                                                    text = tr("رئيسي", "Primary"),
+                                                    containerColor = colors.successBg,
+                                                    contentColor = colors.successText
                                                 )
                                             }
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            if (phoneToUse.isNotBlank()) {
-                                                IconButton(
-                                                    onClick = {
-                                                        runCatching {
-                                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneToUse")))
-                                                        }
-                                                    },
-                                                    modifier = Modifier.size(40.dp)
-                                                ) {
-                                                    Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                                                }
+                                        if (phoneToUse.isNotBlank()) {
+                                            Text(
+                                                text = Formatters.formatDisplayDigits(phoneToUse),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        if (phoneToUse.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneToUse")))
+                                                    }
+                                                },
+                                                modifier = Modifier.size(40.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                             }
-                                            if (roleEntry.whatsappLink.isNotBlank() || phoneToUse.isNotBlank()) {
-                                                IconButton(
-                                                    onClick = {
-                                                        val waUrl = roleEntry.whatsappLink
-                                                        if (waUrl.isNotBlank()) {
-                                                            runCatching {
-                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)))
-                                                            }
-                                                        } else {
-                                                            ReportExporter.shareTextToWhatsApp(
-                                                                context,
-                                                                lLang(lang, "مرحباً ${person.fullName}، بخصوص الوحدة ${unit.unitNumber}.", "Hello ${person.fullName}, regarding Unit ${unit.unitNumber}."),
-                                                                phoneToUse
-                                                            )
+                                        }
+                                        if (roleEntry.whatsappLink.isNotBlank() || phoneToUse.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
+                                                    val waUrl = roleEntry.whatsappLink
+                                                    if (waUrl.isNotBlank()) {
+                                                        runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)))
                                                         }
-                                                    },
-                                                    modifier = Modifier.size(40.dp)
-                                                ) {
-                                                    WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                                                }
+                                                    } else {
+                                                        ReportExporter.shareTextToWhatsApp(
+                                                            context,
+                                                            lLang(lang, "مرحباً $displayName، بخصوص الوحدة ${unit.unitNumber}.", "Hello $displayName, regarding Unit ${unit.unitNumber}."),
+                                                            phoneToUse
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.size(40.dp)
+                                            ) {
+                                                WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (unitLegalActions.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unit_legal_actions_card")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Gavel, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = tr("الإجراءات القانونية المرتبطة بالوحدة (${unitLegalActions.size})", "Legal Procedures Linked to Unit (${unitLegalActions.size})"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                        }
+                        unitLegalActions.forEach { action ->
+                            val actionTenant = uiState.tenants.find { it.id == action.tenantId }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.canvasBg,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .then(
+                                        if (actionTenant != null) Modifier.clickable { onOpenTenantDetail(actionTenant) } else Modifier
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = action.title.ifBlank { action.actionTypeEnum.localizedLabel(lang) },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = listOfNotNull(
+                                                actionTenant?.fullName,
+                                                action.caseOrRequestNumber.takeIf { it.isNotBlank() }?.let { "#$it" }
+                                            ).joinToString(" • ").ifBlank { Formatters.formatDate(action.actionDateMillis) },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                    StatusPill(
+                                        text = action.statusEnum.localizedLabel(lang),
+                                        containerColor = if (action.isClosed) colors.successBg else colors.amberBackground,
+                                        contentColor = if (action.isClosed) colors.successText else colors.amberText
+                                    )
                                 }
                             }
                         }
@@ -718,7 +857,9 @@ fun UnitDetailScreen(
                             color = colors.textPrimary
                         )
                         unitImportedAttachments.forEach { att ->
-                            val isVerified = att.validationStatus == "VERIFIED" && att.localPath.isNotBlank() && File(att.localPath).exists()
+                            val isVerified = remember(att.id, att.validationStatus, att.localPath) {
+                                att.validationStatus == "VERIFIED" && att.localPath.isNotBlank() && File(att.localPath).exists()
+                            }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (isVerified) colors.canvasBg else colors.errorContainer,
@@ -794,16 +935,12 @@ fun UnitDetailScreen(
                         )
                     }
                 }
-                Button(
+                UnitActionPrimaryButton(
+                    text = tr("تسجيل صيانة", "Log Maint."),
+                    iconVector = Icons.Rounded.Add,
                     onClick = { onAddExpenseForUnit(unit) },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                     modifier = Modifier.testTag("unit_add_maintenance_button")
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(tr("تسجيل صيانة", "Log Maint."), color = colors.onPrimary)
-                }
+                )
             }
         }
 
@@ -859,19 +996,27 @@ fun UnitDetailScreen(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (exp.statusEnum != ExpenseStatus.PAID) {
-                                TextButton(onClick = { onMarkExpensePaid(exp) }) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(tr("اعتماد السداد والإنجاز", "Mark Paid & Completed"), color = colors.primaryAccent)
-                                }
+                                UnitActionSecondaryButton(
+                                    text = tr("اعتماد السداد والإنجاز", "Mark Paid & Completed"),
+                                    accentColor = colors.primaryAccent,
+                                    borderColor = colors.primaryAccent,
+                                    leadingIconContent = {
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = { onMarkExpensePaid(exp) },
+                                    modifier = Modifier.weight(1f)
+                                )
                             } else {
-                                Spacer(modifier = Modifier.width(1.dp))
+                                Spacer(modifier = Modifier.weight(1f))
                             }
-                            IconButton(onClick = { onDeleteExpense(exp) }) {
+                            IconButton(
+                                onClick = { onDeleteExpense(exp) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error)
                             }
                         }
@@ -927,6 +1072,7 @@ fun UnitDetailScreen(
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
+    }
 
     if (showDeleteConfirm) {
         AlertDialog(
@@ -952,5 +1098,102 @@ fun UnitDetailScreen(
                 TextButton(onClick = { showDeleteConfirm = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
+    }
+}
+
+@Composable
+private fun UnitActionPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconVector: androidx.compose.ui.graphics.vector.ImageVector? = null
+) {
+    val colors = AppColors.current
+    Button(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        modifier = modifier.height(48.dp)
+    ) {
+        if (iconVector != null) {
+            Icon(iconVector, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun UnitActionSecondaryButton(
+    text: String,
+    accentColor: Color,
+    borderColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIconContent: (@Composable () -> Unit)? = null
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, borderColor),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        modifier = modifier.height(48.dp)
+    ) {
+        if (leadingIconContent != null) {
+            leadingIconContent()
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = accentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun UnitSpecBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    highlighted: Boolean = false
+) {
+    val colors = AppColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (highlighted) colors.primaryAccent.copy(alpha = 0.12f) else colors.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (highlighted) colors.primaryAccent.copy(alpha = 0.35f) else colors.border
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (highlighted) colors.primaryAccent else colors.textMuted,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (highlighted) colors.primaryAccent else colors.textPrimary
+            )
+        }
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -196,7 +197,24 @@ class FormsInteractionRobolectricTest {
         composeTestRule.onNodeWithTag("tenant_primary_phone_input").performImeAction()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("tenant_secondary_phone_input")
+        // When extraPhones is empty, Next moves straight to National ID
+        composeTestRule.onNodeWithTag("tenant_national_id_input")
+            .assertIsFocused()
+            .assert(expectImeAction(ImeAction.Next))
+
+        // Adding a dynamic extra phone row inserts it into the Next focus chain after primary phone
+        composeTestRule.onNodeWithTag("tenant_add_phone_button")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("tenant_primary_phone_input")
+            .performScrollTo()
+            .performClick()
+            .performImeAction()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("tenant_extra_phone_input_0")
             .assertIsFocused()
             .assert(expectImeAction(ImeAction.Next))
 
@@ -274,10 +292,15 @@ class FormsInteractionRobolectricTest {
             .performTextInput("برج الياسمين")
         composeTestRule.onNodeWithTag("property_name_input").performImeAction()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("property_location_input")
+        composeTestRule.onNodeWithTag("property_city_input")
             .assertIsFocused()
             .performTextInput("جدة")
-        composeTestRule.onNodeWithTag("property_location_input").performImeAction()
+        composeTestRule.onNodeWithTag("property_city_input").performImeAction()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("property_district_input")
+            .assertIsFocused()
+            .performTextInput("الروضة")
+        composeTestRule.onNodeWithTag("property_district_input").performImeAction()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("property_units_count_input")
             .assertIsFocused()
@@ -289,6 +312,7 @@ class FormsInteractionRobolectricTest {
             .assertIsDisplayed()
             .performClick()
         assertEquals("برج الياسمين", savedProperty?.name)
+        assertEquals("جدة - الروضة", savedProperty?.location)
     }
 
     @Test
@@ -304,8 +328,6 @@ class FormsInteractionRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("unit_number_input").performClick().performTextInput("205")
         composeTestRule.onNodeWithTag("unit_number_input").performImeAction()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("unit_floor_input").assertIsFocused().performImeAction()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("unit_rent_input")
             .assertIsFocused()
@@ -628,5 +650,105 @@ class FormsInteractionRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("suggestion_text_input").assertIsDisplayed()
         composeTestRule.onNodeWithText("إرسال على الواتساب").assertIsDisplayed()
+    }
+
+    @Test
+    fun `pin unlock screen in arabic rtl keeps keypad and indicator dots in standard ltr order`() {
+        var verifiedPin: String? = null
+        composeTestRule.setContent {
+            EmeraldEstateTheme(languageCode = "ar") {
+                AuthScreen(
+                    settings = CompanySettings(
+                        hasCompletedOnboarding = true,
+                        pinEnabled = true,
+                        pinCode = "1590",
+                        languageCode = "ar"
+                    ),
+                    pinError = null,
+                    onClearPinError = {},
+                    onVerifyPin = { verifiedPin = it },
+                    onCompleteOnboarding = { _, _, _, _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val key1Bounds = composeTestRule.onNodeWithTag("pin_key_1").fetchSemanticsNode().boundsInRoot
+        val key2Bounds = composeTestRule.onNodeWithTag("pin_key_2").fetchSemanticsNode().boundsInRoot
+        val key3Bounds = composeTestRule.onNodeWithTag("pin_key_3").fetchSemanticsNode().boundsInRoot
+        val key0Bounds = composeTestRule.onNodeWithTag("pin_key_0").fetchSemanticsNode().boundsInRoot
+        val backspaceBounds = composeTestRule.onNodeWithTag("pin_backspace").fetchSemanticsNode().boundsInRoot
+
+        assertTrue("Expected key 1 to the left of key 2 in Arabic RTL", key1Bounds.left < key2Bounds.left)
+        assertTrue("Expected key 2 to the left of key 3 in Arabic RTL", key2Bounds.left < key3Bounds.left)
+        assertTrue("Expected key 0 to the left of backspace in Arabic RTL", key0Bounds.right <= backspaceBounds.left)
+
+        val dot0Bounds = composeTestRule.onNodeWithTag("pin_dot_0").fetchSemanticsNode().boundsInRoot
+        val dot3Bounds = composeTestRule.onNodeWithTag("pin_dot_3").fetchSemanticsNode().boundsInRoot
+        assertTrue("Expected PIN dot 0 to the left of dot 3", dot0Bounds.left < dot3Bounds.left)
+
+        // Verify interaction: tap 1, 2, DEL, 5, 9, 0 -> submits "1590"
+        composeTestRule.onNodeWithTag("pin_key_1").performClick()
+        composeTestRule.onNodeWithTag("pin_key_2").performClick()
+        composeTestRule.onNodeWithTag("pin_backspace").performClick()
+        composeTestRule.onNodeWithTag("pin_key_5").performClick()
+        composeTestRule.onNodeWithTag("pin_key_9").performClick()
+        composeTestRule.onNodeWithTag("pin_key_0").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("1590", verifiedPin)
+    }
+
+    @Test
+    fun `tenant form sheet accepts past first payment due date without resetting to today`() {
+        var savedTenant: TenantEntity? = null
+        var capturedFirstDue: Long? = null
+        var capturedGenerateFlag: Boolean? = null
+
+        composeTestRule.setContent {
+            EmeraldEstateTheme(languageCode = "ar") {
+                TenantFormSheet(
+                    existing = null,
+                    preselectedUnitId = 10L,
+                    existingCustomItems = emptyList(),
+                    properties = listOf(sampleProperty()),
+                    units = listOf(sampleUnit()),
+                    onCopyDocumentUri = { _, _, _ -> },
+                    onDismiss = {},
+                    onSave = { _, _, _ -> },
+                    onSaveWithFirstDue = { tenant, _, gen, firstDue ->
+                        savedTenant = tenant
+                        capturedGenerateFlag = gen
+                        capturedFirstDue = firstDue
+                    }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("tenant_name_input").performScrollTo().performClick().performTextInput("عادل الحربي")
+        composeTestRule.onNodeWithTag("tenant_primary_phone_input").performScrollTo().performClick().performTextInput("0557788990")
+        composeTestRule.onNodeWithTag("tenant_first_due_date_field").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Navigate back 2 months in the date picker and choose day 15
+        composeTestRule.onNodeWithContentDescription("الشهر السابق").performClick()
+        composeTestRule.onNodeWithContentDescription("الشهر السابق").performClick()
+        composeTestRule.onNodeWithText("15").performClick()
+        composeTestRule.onNodeWithTag("date_picker_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("tenant_past_due_notice").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("save_tenant_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        assertNotNull(savedTenant)
+        assertEquals(true, capturedGenerateFlag)
+        assertNotNull(capturedFirstDue)
+        val dayStart = com.example.notifications.NotificationPlanner.startOfDay(System.currentTimeMillis())
+        assertTrue(
+            "Expected past first due date < today start, got $capturedFirstDue vs $dayStart",
+            capturedFirstDue!! < dayStart
+        )
     }
 }

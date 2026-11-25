@@ -2,9 +2,8 @@ package com.example
 
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
+import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -13,12 +12,15 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.WorkManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.CommunicationTemplateEntity
 import com.example.data.local.CompanySettings
@@ -70,6 +72,7 @@ import com.example.forms.FormDataSnapshot
 import com.example.forms.FormSessionStatus
 import com.example.forms.FormType
 import com.example.forms.PropertyFormSchemaFactory
+import com.example.notifications.LocalNotificationScheduler
 import com.example.ui.MainViewModel
 import com.example.ui.screens.DraftsScreen
 import com.example.ui.screens.ExpenseFormSheet
@@ -79,7 +82,13 @@ import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.BackupManager
 import com.example.utils.BackupSnapshot
 import com.example.utils.Formatters
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -93,6 +102,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -106,6 +116,13 @@ class PhaseEDraftsAndMigrationTest {
     private lateinit var context: Application
     private lateinit var settingsStore: SettingsDataStore
     private val createdDbNames = mutableListOf<String>()
+    private val viewModelStore = ViewModelStore()
+    private var viewModelCounter = 0
+
+    private fun createTestViewModel(): MainViewModel {
+        val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context)
+        return ViewModelProvider(viewModelStore, factory)["phaseE_vm_${viewModelCounter++}", MainViewModel::class.java]
+    }
 
     private val all18V12Tables = listOf(
         "properties",
@@ -133,18 +150,27 @@ class PhaseEDraftsAndMigrationTest {
         context = ApplicationProvider.getApplicationContext()
         settingsStore = SettingsDataStore(context)
         Formatters.configure("YYYY_MM_DD", NumberFormatOption.LATIN.name, "ar")
+        runCatching { WorkManager.getInstance(context).cancelAllWork() }
+        runCatching { LocalNotificationScheduler.cancelScheduledAlarm(context) }
+        runBlocking(Dispatchers.IO) { settingsStore.clearAllSettings() }
         AppDatabase.resetInstanceForTest()
         context.deleteDatabase(AppDatabase.DATABASE_NAME)
     }
 
     @After
     fun tearDown() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        viewModelStore.clear()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        runCatching { WorkManager.getInstance(context).cancelAllWork() }
+        runCatching { LocalNotificationScheduler.cancelScheduledAlarm(context) }
         AppDatabase.resetInstanceForTest()
         context.deleteDatabase(AppDatabase.DATABASE_NAME)
         createdDbNames.forEach { dbName ->
             context.deleteDatabase(dbName)
         }
         createdDbNames.clear()
+        runBlocking(Dispatchers.IO) { settingsStore.clearAllSettings() }
         File(context.filesDir, "smart_form_attachments").deleteRecursively()
     }
 
@@ -336,7 +362,8 @@ class PhaseEDraftsAndMigrationTest {
 
         composeTestRule.onNodeWithTag("form_status_pill").assertIsDisplayed()
         composeTestRule.onNodeWithText("عمارة المرجان المستعادة").assertIsDisplayed()
-        composeTestRule.onNodeWithText("جدة - الشاطئ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("جدة").assertIsDisplayed()
+        composeTestRule.onNodeWithText("الشاطئ").assertIsDisplayed()
         composeTestRule.onNodeWithTag("property_selected_color_label").performScrollTo().assertIsDisplayed()
     }
 
@@ -770,16 +797,36 @@ class PhaseEDraftsAndMigrationTest {
             draft1
         }
 
-        val vm = MainViewModel(context)
-        var capturedState: com.example.ui.MainUiState? = null
-        composeTestRule.setContent {
-            val s by vm.uiState.collectAsState()
-            capturedState = s
+        val vm = createTestViewModel()
+        val readyDeferred = CompletableDeferred<com.example.ui.MainUiState>()
+        val collectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val state = try {
+            collectScope.launch {
+                try {
+                    val ready = withTimeout(15_000L) {
+                        vm.uiState.first { it.isReady }
+                    }
+                    readyDeferred.complete(ready)
+                } catch (t: Throwable) {
+                    readyDeferred.completeExceptionally(t)
+                }
+            }
+
+            val deadlineNs = System.nanoTime() + 15_000_000_000L
+            while (!readyDeferred.isCompleted && System.nanoTime() < deadlineNs) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (!readyDeferred.isCompleted) {
+                    Thread.sleep(10L)
+                }
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (!readyDeferred.isCompleted) {
+                throw AssertionError("Timed out after 15000ms waiting for MainViewModel.uiState.isReady")
+            }
+            runBlocking { readyDeferred.await() }
+        } finally {
+            collectScope.cancel()
         }
-        composeTestRule.waitUntil(5_000L) {
-            capturedState?.isReady == true
-        }
-        val state = capturedState!!
 
         assertEquals(2, state.activeDrafts.size)
         assertEquals(1, state.metrics.totalProperties)
@@ -882,10 +929,10 @@ class PhaseEDraftsAndMigrationTest {
             assertFalse("Foreign key violation after v12->v13 migration", c.moveToFirst())
         }
 
-        // Verify latest v14 identity hash written after chaining v12 -> v13 -> v14 cleanly
+        // Verify latest v17 identity hash written after chaining v12 -> v13 -> v14 -> v15 -> v16 -> v17 cleanly
         migratedSql.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
             assertTrue(c.moveToFirst())
-            assertEquals(AppDatabase.EXPECTED_V14_IDENTITY_HASH, c.getString(0))
+            assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, c.getString(0))
         }
 
         // Verify ALL 18 v12 tables preserved 100% of their rows

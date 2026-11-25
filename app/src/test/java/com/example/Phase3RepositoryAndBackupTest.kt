@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.core.content.FileProvider
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
@@ -45,7 +46,9 @@ import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
+import com.example.data.local.TenantType
 import com.example.data.local.UnitEntity
+import com.example.data.local.UnitPersonRole
 import com.example.data.local.UnitStatus
 import com.example.data.local.UserAccountEntity
 import com.example.domain.payments.CollectionAllocationStatus
@@ -62,18 +65,25 @@ import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.BackupManager
 import com.example.utils.BackupRestoreInspection
 import com.example.utils.BackupSnapshot
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -94,19 +104,29 @@ class Phase3RepositoryAndBackupTest {
     private lateinit var settingsStore: SettingsDataStore
     private val openDbs = mutableListOf<AppDatabase>()
     private val dbNames = mutableListOf<String>()
+    private val viewModelStore = ViewModelStore()
+    private var viewModelCounter = 0
 
     private fun dateMillis(year: Int, month: Int, day: Int): Long =
         RiyadhDate(year, month, day).toStartOfDayMillis()
+
+    private fun createTestViewModel(): MainViewModel {
+        val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(context)
+        return ViewModelProvider(viewModelStore, factory)["test_vm_${viewModelCounter++}", MainViewModel::class.java]
+    }
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         settingsStore = SettingsDataStore(context)
-        runBlocking { settingsStore.clearAllSettings() }
+        runBlocking(Dispatchers.IO) { settingsStore.clearAllSettings() }
     }
 
     @After
     fun tearDown() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        viewModelStore.clear()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         openDbs.forEach {
             runCatching { it.close() }
         }
@@ -115,7 +135,7 @@ class Phase3RepositoryAndBackupTest {
         dbNames.clear()
         runCatching { AppDatabase.resetInstanceForTest() }
         context.deleteDatabase(AppDatabase.DATABASE_NAME)
-        runBlocking { settingsStore.clearAllSettings() }
+        runBlocking(Dispatchers.IO) { settingsStore.clearAllSettings() }
     }
 
     private fun createIsolatedRepository(prefix: String = "phase3b"): Pair<AppDatabase, PropertyRepository> {
@@ -980,7 +1000,7 @@ class Phase3RepositoryAndBackupTest {
             Triple(cInstId, rInstId, uTxId)
         }
 
-        val vm = MainViewModel(context)
+        val vm = createTestViewModel()
         var capturedState: MainUiState? = null
         composeRule.setContent {
             val state by vm.uiState.collectAsState()
@@ -1469,7 +1489,7 @@ class Phase3RepositoryAndBackupTest {
         runBlocking {
             seedSingleScheduleAndInstallment(liveDb, scheduleKey = "LIVE-BEFORE-GATE", installmentKey = "LIVE-INST-GATE")
         }
-        val vm = MainViewModel(context)
+        val vm = createTestViewModel()
 
         val v7File = File(context.cacheDir, "legacy_v7_gate_test.json")
         v7File.writeText(
@@ -1509,21 +1529,319 @@ class Phase3RepositoryAndBackupTest {
                 assertNotNull(liveDb.paymentScheduleDao().getByScheduleKey("LIVE-BEFORE-GATE"))
             }
 
-            // Re-open gate and Confirm -> reconciles & restores v7 safely into live DB
+            // Re-open gate and Confirm -> reconciles & restores v7 safely into live DB + DataStore settings
             vm.restoreBackupFromUri(Uri.fromFile(v7File))
             awaitMainCondition(10_000L) { vm.pendingLegacyBackupRestore.value != null }
             assertNotNull(vm.pendingLegacyBackupRestore.value)
+            val beforeConfirmBackupTs = runBlocking(Dispatchers.IO) { settingsStore.settingsFlow.first().lastBackupMillis }
+            Thread.sleep(5L)
             vm.confirmPendingLegacyRestore()
             assertNull(vm.pendingLegacyBackupRestore.value)
             awaitMainCondition(10_000L) {
-                runBlocking { liveDb.propertyDao().getAllPropertiesOnce().any { it.name == "عقار نسخة v7" } }
+                val hasRestoredProp = runBlocking(Dispatchers.IO) {
+                    liveDb.propertyDao().getAllPropertiesOnce().any { it.name == "عقار نسخة v7" }
+                }
+                val currentSettings = runBlocking(Dispatchers.IO) {
+                    settingsStore.settingsFlow.first()
+                }
+                hasRestoredProp &&
+                    currentSettings.officeName == "اسم قديم v7" &&
+                    currentSettings.lastBackupMillis > beforeConfirmBackupTs
             }
-            runBlocking {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            runBlocking(Dispatchers.IO) {
                 assertTrue(liveDb.propertyDao().getAllPropertiesOnce().any { it.name == "عقار نسخة v7" })
                 assertNull(liveDb.paymentScheduleDao().getByScheduleKey("LIVE-BEFORE-GATE"))
+                assertEquals("اسم قديم v7", settingsStore.settingsFlow.first().officeName)
             }
         } finally {
             v7File.delete()
+        }
+    }
+
+    @Test
+    fun `phase16 - zip backup archive packages and restores images pdfs docs logo font company multi-unit tenant and rejects tampered files`() {
+        val srcFilesRoot = File(context.filesDir, "zip_src_${System.nanoTime()}").apply { mkdirs() }
+        val backupZip = File(context.cacheDir, "aqar_full_${System.nanoTime()}.zip")
+        val targetFilesDir = File(context.filesDir, "zip_dst_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val propImg = File(srcFilesRoot, "prop_tower.jpg").apply { writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6)) }
+            val logoFile = File(srcFilesRoot, "company_logo.png").apply { writeBytes(byteArrayOf(7, 8, 9, 10)) }
+            val fontFile = File(srcFilesRoot, "custom_brand.ttf").apply { writeBytes(byteArrayOf(11, 12, 13, 14)) }
+            val tenantId1 = File(srcFilesRoot, "id_front.jpg").apply { writeBytes("ID_FRONT_BYTES".toByteArray()) }
+            val tenantId2 = File(srcFilesRoot, "id_back.jpg").apply { writeBytes("ID_BACK_BYTES".toByteArray()) }
+            val contractPdf = File(srcFilesRoot, "lease_contract.pdf").apply { writeBytes("%PDF-1.4-CONTRACT".toByteArray()) }
+            val crPdf = File(srcFilesRoot, "commercial_reg.pdf").apply { writeBytes("%PDF-1.4-CR".toByteArray()) }
+            val extraDoc = File(srcFilesRoot, "appendix.pdf").apply { writeBytes("%PDF-1.4-EXTRA".toByteArray()) }
+            val offerPhoto = File(srcFilesRoot, "offer_1.jpg").apply { writeBytes("OFFER_PHOTO".toByteArray()) }
+            val offerVideo = File(srcFilesRoot, "offer_tour.mp4").apply { writeBytes("OFFER_VIDEO".toByteArray()) }
+            val leadIdDoc = File(srcFilesRoot, "lead_id.png").apply { writeBytes("LEAD_ID".toByteArray()) }
+            val importedAttFile = File(srcFilesRoot, "imported_doc.pdf").apply { writeBytes("IMPORTED_ATT".toByteArray()) }
+            val draftAttFile = File(srcFilesRoot, "draft_photo.png").apply { writeBytes("DRAFT_PHOTO".toByteArray()) }
+
+            val now = dateMillis(2026, 4, 1)
+            val draftAttachmentsPayload = JSONObject().apply {
+                put(
+                    "receipt_photo",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("uriOrPath", draftAttFile.absolutePath)
+                            put("displayName", "draft_photo.png")
+                            put("mimeType", "image/png")
+                        }
+                    )
+                )
+            }.toString()
+            val snapshot = BackupSnapshot(
+                exportedAtMillis = now,
+                settings = CompanySettings(
+                    officeName = "مكتب الرؤية العقارية",
+                    logoPath = logoFile.absolutePath,
+                    appFontKey = "CUSTOM",
+                    customFontPath = fontFile.absolutePath,
+                    customFontName = "custom_brand.ttf"
+                ),
+                properties = listOf(
+                    PropertyEntity(
+                        id = 1L,
+                        name = "برج الأعمال",
+                        location = "الرياض - العليا",
+                        city = "الرياض",
+                        district = "العليا",
+                        imagePath = propImg.absolutePath
+                    )
+                ),
+                units = listOf(
+                    UnitEntity(id = 10L, propertyId = 1L, unitNumber = "201", status = UnitStatus.OCCUPIED.name, rentAmount = 4000.0, rentBasis = RentBasis.MONTHLY.name),
+                    UnitEntity(id = 11L, propertyId = 1L, unitNumber = "202", status = UnitStatus.OCCUPIED.name, rentAmount = 4000.0, rentBasis = RentBasis.MONTHLY.name)
+                ),
+                tenants = listOf(
+                    TenantEntity(
+                        id = 50L,
+                        fullName = "شركة المدار المتقدم",
+                        primaryPhone = "0501112233",
+                        secondaryPhone = "0551112233",
+                        additionalPhonesJoined = "0551112233||0549998877",
+                        nationalIdNumber = "7009876543",
+                        tenantType = TenantType.COMPANY.name,
+                        unitId = 10L,
+                        propertyId = 1L,
+                        linkedUnitIdsJoined = "10,11",
+                        leaseStartMillis = now,
+                        leaseEndMillis = now + 31_536_000_000L,
+                        rentAmount = 8000.0,
+                        paymentCycle = PaymentCycle.MONTHLY.name,
+                        idDocumentPath = tenantId1.absolutePath,
+                        idDocumentPathsJoined = "${tenantId1.absolutePath};;${tenantId2.absolutePath}",
+                        contractDocumentPath = contractPdf.absolutePath,
+                        contractDocumentMime = "application/pdf",
+                        contractDocumentPathsJoined = "${contractPdf.absolutePath}|application/pdf",
+                        commercialRegistrationPathsJoined = "${crPdf.absolutePath}|application/pdf",
+                        extraDocumentsJoined = "${extraDoc.absolutePath}|application/pdf"
+                    )
+                ),
+                customSchedules = emptyList(),
+                payments = emptyList(),
+                expenses = emptyList(),
+                marketingOffers = listOf(
+                    MarketingOfferEntity(
+                        id = 30L,
+                        title = "مكاتب برج الأعمال",
+                        propertyId = 1L,
+                        rentAmount = 8000.0,
+                        offerMessage = "مكاتب للإيجار",
+                        photoPathsJoined = offerPhoto.absolutePath,
+                        videoPath = offerVideo.absolutePath,
+                        orderedMediaPathsJoined = "${offerPhoto.absolutePath}|${offerVideo.absolutePath}"
+                    )
+                ),
+                marketingLeads = listOf(
+                    MarketingLeadEntity(
+                        id = 40L,
+                        fullName = "شركة مهتمة",
+                        primaryPhone = "0531112233",
+                        idDocumentPath = leadIdDoc.absolutePath
+                    )
+                ),
+                personUnitRoles = listOf(
+                    PersonUnitRoleEntity(
+                        id = 60L,
+                        tenantId = 50L,
+                        unitId = 10L,
+                        role = UnitPersonRole.PAYMENT_MANAGER.name,
+                        personName = "وليد المالي",
+                        phoneOverride = "0567778899",
+                        sourceSystem = "LOCAL"
+                    )
+                ),
+                importedAttachments = listOf(
+                    ImportedAttachmentEntity(
+                        id = 70L,
+                        tenantId = 50L,
+                        unitId = 10L,
+                        propertyId = 1L,
+                        fileName = "imported_doc.pdf",
+                        localPath = importedAttFile.absolutePath,
+                        mimeType = "application/pdf",
+                        sourceSystem = "LOCAL"
+                    )
+                ),
+                formDrafts = listOf(
+                    FormDraftEntity(
+                        id = 80L,
+                        draftUuid = "DRAFT-ATT-80",
+                        formType = "EXPENSE",
+                        status = "DRAFT",
+                        displayTitle = "مسودة بمرفق",
+                        attachmentsJson = draftAttachmentsPayload
+                    )
+                ),
+                sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
+                hasV8SchedulePayload = true
+            )
+
+            val exportResult = backupZip.outputStream().use { out ->
+                BackupManager.writeBackupArchive(out, snapshot)
+            }
+            assertEquals(13, exportResult.includedFilesCount)
+            assertEquals(0, exportResult.missingFilesCount)
+            assertTrue(BackupManager.isZipArchiveFile(backupZip))
+
+            // Verify internal ZIP structure, manifest count, and portable token rewriting
+            ZipFile(backupZip).use { zf ->
+                val backupEntry = zf.getEntry(BackupManager.BACKUP_JSON_ENTRY)
+                val manifestEntry = zf.getEntry(BackupManager.BACKUP_MANIFEST_ENTRY)
+                assertNotNull(backupEntry)
+                assertNotNull(manifestEntry)
+                val jsonInsideZip = zf.getInputStream(backupEntry).bufferedReader().readText().replace("\\/", "/")
+                assertTrue(jsonInsideZip.contains("aqar_backup_files/"))
+                assertFalse(jsonInsideZip.contains(srcFilesRoot.absolutePath))
+                val manifestObj = JSONObject(zf.getInputStream(manifestEntry).bufferedReader().readText())
+                assertEquals(13, manifestObj.getInt("fileCount"))
+                assertEquals(13, manifestObj.getJSONArray("files").length())
+            }
+
+            // Inspect ZIP metadata quickly
+            val inspection = BackupManager.inspectBackupFile(backupZip)
+            assertTrue(inspection.isZipArchive)
+            assertEquals(1, inspection.inspection.propertiesCount)
+            assertEquals(1, inspection.inspection.tenantsCount)
+            assertFalse(inspection.inspection.isLegacySchema)
+
+            // Delete all original source files cleanly before restoring to simulate fresh device / wiped app
+            srcFilesRoot.deleteRecursively()
+            assertFalse(propImg.exists())
+            assertFalse(contractPdf.exists())
+            assertFalse(crPdf.exists())
+            assertFalse(logoFile.exists())
+            assertFalse(fontFile.exists())
+            assertFalse(draftAttFile.exists())
+
+            val restoredSnapshot = BackupManager.readBackupArchiveFromFile(backupZip, targetFilesDir)
+            val (dstDb, dstRepo) = createIsolatedRepository("zip_restore_dst")
+            runBlocking {
+                dstRepo.restoreBackupSnapshot(restoredSnapshot)
+                val restoredSettings = dstRepo.companySettings.first()
+                assertTrue(File(restoredSettings.logoPath).exists())
+                assertTrue(File(restoredSettings.customFontPath).exists())
+                assertTrue(restoredSettings.logoPath.startsWith(targetFilesDir.absolutePath))
+                assertArrayEquals(byteArrayOf(7, 8, 9, 10), File(restoredSettings.logoPath).readBytes())
+                assertArrayEquals(byteArrayOf(11, 12, 13, 14), File(restoredSettings.customFontPath).readBytes())
+
+                // Verify directly against restored Room DB records and openability via FileProvider + stream
+                val dbProps = dstDb.propertyDao().getAllPropertiesOnce()
+                assertEquals(1, dbProps.size)
+                val dbProp = dbProps.first()
+                assertEquals(1L, dbProp.id)
+                assertTrue(File(dbProp.imagePath).exists())
+                assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5, 6), File(dbProp.imagePath).readBytes())
+
+                val dbUnits = dstDb.unitDao().getAllUnitsOnce()
+                assertEquals(2, dbUnits.size)
+                assertTrue(dbUnits.all { it.propertyId == dbProp.id })
+
+                val dbTenant = dstDb.tenantDao().getTenantById(50L)!!
+                assertTrue(dbTenant.isCompany)
+                assertEquals(1L, dbTenant.propertyId)
+                assertEquals(10L, dbTenant.unitId)
+                assertEquals(listOf(10L, 11L), dbTenant.allUnitIds)
+                assertEquals(3, dbTenant.allPhones.size)
+                assertEquals(2, dbTenant.allIdDocumentPaths.size)
+
+                val authority = "${context.packageName}.fileprovider"
+                dbTenant.allIdDocumentPaths.forEach { p ->
+                    val f = File(p)
+                    assertTrue(f.exists() && f.length() > 0L)
+                    val uri = FileProvider.getUriForFile(context, authority, f)
+                    assertNotNull(uri)
+                }
+                val contractFile = File(dbTenant.allContractDocuments.first().first)
+                assertEquals("application/pdf", dbTenant.allContractDocuments.first().second)
+                assertEquals("%PDF-1.4-CONTRACT", contractFile.inputStream().bufferedReader().readText())
+                assertNotNull(FileProvider.getUriForFile(context, authority, contractFile))
+                assertEquals("%PDF-1.4-CR", File(dbTenant.commercialRegistrationDocuments.first().first).readText())
+                assertEquals("%PDF-1.4-EXTRA", File(dbTenant.extraDocuments.first().first).readText())
+
+                val dbRoles = dstDb.personUnitRoleDao().getRolesForTenantOnce(50L)
+                assertEquals(1, dbRoles.size)
+                assertEquals("وليد المالي", dbRoles.first().personName)
+                assertEquals(10L, dbRoles.first().unitId)
+
+                val dbOffer = dstDb.marketingOfferDao().getAllOffers().first().first()
+                assertEquals(1L, dbOffer.propertyId)
+                assertEquals(2, dbOffer.orderedMediaPaths.size)
+                dbOffer.orderedMediaPaths.forEach { assertTrue(File(it).exists() && File(it).length() > 0L) }
+
+                val dbLead = dstDb.marketingLeadDao().getAllLeadsOnce().first()
+                assertTrue(File(dbLead.idDocumentPath).exists())
+
+                val dbAtt = dstDb.importedAttachmentDao().getAllAttachmentsOnce().first { it.tenantId == 50L }
+                assertEquals(10L, dbAtt.unitId)
+                assertEquals(1L, dbAtt.propertyId)
+                assertEquals("IMPORTED_ATT", File(dbAtt.localPath).readText())
+                assertNotNull(FileProvider.getUriForFile(context, authority, File(dbAtt.localPath)))
+
+                val dbDraft = dstDb.formDraftDao().getDraftByUuidOnce("DRAFT-ATT-80")!!
+                val restoredDraftUri = JSONObject(dbDraft.attachmentsJson)
+                    .getJSONArray("receipt_photo")
+                    .getJSONObject(0)
+                    .getString("uriOrPath")
+                assertTrue(restoredDraftUri.startsWith(targetFilesDir.absolutePath))
+                assertEquals("DRAFT_PHOTO", File(restoredDraftUri).readText())
+            }
+
+            // Verify SHA-256 verification rejects tampered ZIP payload
+            val tamperedZip = File(context.cacheDir, "tampered_${System.nanoTime()}.zip")
+            try {
+                ZipFile(backupZip).use { srcZip ->
+                    ZipOutputStream(tamperedZip.outputStream()).use { outZip ->
+                        val entriesEnum = srcZip.entries()
+                        while (entriesEnum.hasMoreElements()) {
+                            val entry = entriesEnum.nextElement()
+                            outZip.putNextEntry(ZipEntry(entry.name))
+                            if (entry.name.startsWith("files/")) {
+                                outZip.write("CORRUPTED_BYTES".toByteArray())
+                            } else {
+                                srcZip.getInputStream(entry).use { it.copyTo(outZip) }
+                            }
+                            outZip.closeEntry()
+                        }
+                    }
+                }
+                var failedChecksum = false
+                try {
+                    BackupManager.readBackupArchiveFromFile(tamperedZip, targetFilesDir)
+                } catch (_: IllegalStateException) {
+                    failedChecksum = true
+                }
+                assertTrue("Tampered ZIP attachment must fail SHA-256 verification", failedChecksum)
+            } finally {
+                tamperedZip.delete()
+            }
+        } finally {
+            srcFilesRoot.deleteRecursively()
+            targetFilesDir.deleteRecursively()
+            backupZip.delete()
         }
     }
 }

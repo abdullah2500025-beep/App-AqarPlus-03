@@ -32,21 +32,29 @@ data class MsTodoList(
     val id: String,
     val displayName: String,
     val wellknownListName: String = "",
-    val isOwner: Boolean = true
+    val isOwner: Boolean = true,
+    val isShared: Boolean = false,
+    val rawExtraJson: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("displayName", displayName)
         put("wellknownListName", wellknownListName)
         put("isOwner", isOwner)
+        put("isShared", isShared)
+        if (rawExtraJson.isNotBlank()) put("rawExtraJson", rawExtraJson)
     }
 
     companion object {
+        private val KNOWN_KEYS = setOf("id", "displayName", "wellknownListName", "isOwner", "isShared", "rawExtraJson")
+
         fun fromJson(obj: JSONObject): MsTodoList = MsTodoList(
             id = obj.optString("id", ""),
             displayName = obj.optString("displayName", ""),
             wellknownListName = obj.optString("wellknownListName", ""),
-            isOwner = obj.optBoolean("isOwner", true)
+            isOwner = obj.optBoolean("isOwner", true),
+            isShared = obj.optBoolean("isShared", false),
+            rawExtraJson = extractRawExtraJson(obj, KNOWN_KEYS)
         )
     }
 }
@@ -55,21 +63,26 @@ data class MsLinkedResource(
     val id: String,
     val webUrl: String,
     val applicationName: String = "",
-    val displayName: String = ""
+    val displayName: String = "",
+    val rawExtraJson: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("webUrl", webUrl)
         put("applicationName", applicationName)
         put("displayName", displayName)
+        if (rawExtraJson.isNotBlank()) put("rawExtraJson", rawExtraJson)
     }
 
     companion object {
+        private val KNOWN_KEYS = setOf("id", "webUrl", "applicationName", "displayName", "rawExtraJson")
+
         fun fromJson(obj: JSONObject): MsLinkedResource = MsLinkedResource(
             id = obj.optString("id", ""),
             webUrl = obj.optString("webUrl", ""),
             applicationName = obj.optString("applicationName", ""),
-            displayName = obj.optString("displayName", "")
+            displayName = obj.optString("displayName", ""),
+            rawExtraJson = extractRawExtraJson(obj, KNOWN_KEYS)
         )
     }
 }
@@ -81,7 +94,14 @@ data class MsTaskAttachment(
     val size: Long = 0L,
     val odataType: String = "",
     val contentBytesBase64: String = "",
-    val sourceUrl: String = ""
+    val sourceUrl: String = "",
+    val providerType: String = "",
+    val thumbnailUrl: String = "",
+    val previewUrl: String = "",
+    val isFolder: Boolean = false,
+    val permission: String = "",
+    val lastModifiedDateTimeIso: String = "",
+    val rawExtraJson: String = ""
 ) {
     val isReferenceAttachment: Boolean
         get() = odataType.contains("referenceAttachment", ignoreCase = true) ||
@@ -100,10 +120,23 @@ data class MsTaskAttachment(
         }
         put("contentBytesBase64", persistedBase64)
         put("sourceUrl", sourceUrl)
+        if (providerType.isNotBlank()) put("providerType", providerType)
+        if (thumbnailUrl.isNotBlank()) put("thumbnailUrl", thumbnailUrl)
+        if (previewUrl.isNotBlank()) put("previewUrl", previewUrl)
+        if (isFolder) put("isFolder", true)
+        if (permission.isNotBlank()) put("permission", permission)
+        if (lastModifiedDateTimeIso.isNotBlank()) put("lastModifiedDateTimeIso", lastModifiedDateTimeIso)
+        if (rawExtraJson.isNotBlank()) put("rawExtraJson", rawExtraJson)
     }
 
     companion object {
         internal const val MAX_INLINE_BASE64_CHARS = 32_768
+        private val KNOWN_KEYS = setOf(
+            "id", "name", "contentType", "size", "@odata.type", "odataType",
+            "contentBytes", "contentBytesBase64", "sourceUrl", "webUrl",
+            "providerType", "thumbnailUrl", "previewUrl", "isFolder",
+            "permission", "lastModifiedDateTime", "lastModifiedDateTimeIso", "rawExtraJson"
+        )
 
         fun fromJson(obj: JSONObject): MsTaskAttachment {
             val id = obj.optString("id", "")
@@ -113,6 +146,9 @@ data class MsTaskAttachment(
             } else {
                 rawBase64
             }
+            val resolvedSourceUrl = obj.optString("sourceUrl", "")
+                .ifBlank { obj.optString("webUrl", "") }
+                .ifBlank { obj.optString("previewUrl", "") }
             return MsTaskAttachment(
                 id = id,
                 name = obj.optString("name", "attachment"),
@@ -120,7 +156,17 @@ data class MsTaskAttachment(
                 size = obj.optLong("size", 0L),
                 odataType = obj.optString("@odata.type", obj.optString("odataType", "")),
                 contentBytesBase64 = safeBase64,
-                sourceUrl = obj.optString("sourceUrl", "")
+                sourceUrl = resolvedSourceUrl,
+                providerType = obj.optString("providerType", ""),
+                thumbnailUrl = obj.optString("thumbnailUrl", ""),
+                previewUrl = obj.optString("previewUrl", ""),
+                isFolder = obj.optBoolean("isFolder", false),
+                permission = obj.optString("permission", ""),
+                lastModifiedDateTimeIso = obj.optString(
+                    "lastModifiedDateTime",
+                    obj.optString("lastModifiedDateTimeIso", "")
+                ),
+                rawExtraJson = extractRawExtraJson(obj, KNOWN_KEYS)
             )
         }
     }
@@ -143,39 +189,114 @@ data class MsTodoTask(
     val lastModifiedDateTimeIso: String = "",
     val hasAttachments: Boolean = false,
     val linkedResources: List<MsLinkedResource> = emptyList(),
-    val attachments: List<MsTaskAttachment> = emptyList()
+    val attachments: List<MsTaskAttachment> = emptyList(),
+    // Phase 2 lossless Graph task metadata (completedDateTime kept strictly separate from dueDateTime)
+    val completedDateTimeIso: String = "",
+    val completedDateTimeZone: String = "",
+    val dueDateTimeZone: String = "",
+    val reminderDateTimeZone: String = "",
+    val startDateTimeIso: String = "",
+    val startDateTimeZone: String = "",
+    val bodyContentType: String = "text",
+    val isReminderOn: Boolean = false,
+    val recurrenceDaysOfWeek: List<String> = emptyList(),
+    val recurrenceFirstDayOfWeek: String = "",
+    val recurrenceIndex: String = "",
+    val recurrenceRangeType: String = "",
+    val recurrenceStartDate: String = "",
+    val recurrenceEndDate: String = "",
+    val recurrenceNumberOfOccurrences: Int? = null,
+    val recurrenceTimeZone: String = "",
+    val categories: List<String> = emptyList(),
+    val rawExtraJson: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("listId", listId)
         put("title", title)
         put("bodyContent", bodyContent)
+        put("bodyContentType", bodyContentType)
         put("status", status)
         put("importance", importance)
+        put("isReminderOn", isReminderOn)
         put("dueDateIso", dueDateIso)
+        put("dueDateTimeZone", dueDateTimeZone)
+        put("completedDateTimeIso", completedDateTimeIso)
+        put("completedDateTimeZone", completedDateTimeZone)
         put("reminderDateTimeIso", reminderDateTimeIso)
+        put("reminderDateTimeZone", reminderDateTimeZone)
+        put("startDateTimeIso", startDateTimeIso)
+        put("startDateTimeZone", startDateTimeZone)
         put("recurrencePatternType", recurrencePatternType)
         put("recurrenceInterval", recurrenceInterval)
         put("recurrenceDayOfMonth", recurrenceDayOfMonth ?: JSONObject.NULL)
         put("recurrenceMonth", recurrenceMonth ?: JSONObject.NULL)
+        put("recurrenceDaysOfWeek", JSONArray(recurrenceDaysOfWeek))
+        put("recurrenceFirstDayOfWeek", recurrenceFirstDayOfWeek)
+        put("recurrenceIndex", recurrenceIndex)
+        put("recurrenceRangeType", recurrenceRangeType)
+        put("recurrenceStartDate", recurrenceStartDate)
+        put("recurrenceEndDate", recurrenceEndDate)
+        put("recurrenceNumberOfOccurrences", recurrenceNumberOfOccurrences ?: JSONObject.NULL)
+        put("recurrenceTimeZone", recurrenceTimeZone)
+        put("categories", JSONArray(categories))
         put("createdDateTimeIso", createdDateTimeIso)
         put("lastModifiedDateTimeIso", lastModifiedDateTimeIso)
         put("hasAttachments", hasAttachments)
         put("linkedResources", JSONArray().apply { linkedResources.forEach { put(it.toJson()) } })
         put("attachments", JSONArray().apply { attachments.forEach { put(it.toJson()) } })
+        if (rawExtraJson.isNotBlank()) put("rawExtraJson", rawExtraJson)
     }
 
     companion object {
+        private val KNOWN_KEYS = setOf(
+            "id", "listId", "title", "body", "bodyContent", "bodyContentType",
+            "status", "importance", "isReminderOn",
+            "dueDateTime", "dueDateIso", "dueDateTimeZone",
+            "completedDateTime", "completedDateTimeIso", "completedDateTimeZone",
+            "reminderDateTime", "reminderDateTimeIso", "reminderDateTimeZone",
+            "startDateTime", "startDateTimeIso", "startDateTimeZone",
+            "recurrence", "recurrencePatternType", "recurrenceInterval",
+            "recurrenceDayOfMonth", "recurrenceMonth", "recurrenceDaysOfWeek",
+            "recurrenceFirstDayOfWeek", "recurrenceIndex",
+            "recurrenceRangeType", "recurrenceStartDate", "recurrenceEndDate",
+            "recurrenceNumberOfOccurrences", "recurrenceTimeZone",
+            "categories", "createdDateTime", "createdDateTimeIso",
+            "lastModifiedDateTime", "lastModifiedDateTimeIso",
+            "hasAttachments", "linkedResources", "attachments", "rawExtraJson"
+        )
+
         fun fromGraphJson(listId: String, obj: JSONObject): MsTodoTask {
             val bodyObj = obj.optJSONObject("body")
             val bodyContent = bodyObj?.optString("content", "")
                 ?: obj.optString("bodyContent", "")
+            val bodyContentType = bodyObj?.optString("contentType", "text")
+                ?: obj.optString("bodyContentType", "text")
+
             val dueObj = obj.optJSONObject("dueDateTime")
             val dueIso = dueObj?.optString("dateTime", "")
                 ?: obj.optString("dueDateIso", "")
+            val dueTz = dueObj?.optString("timeZone", "")
+                ?: obj.optString("dueDateTimeZone", "")
+
+            val completedObj = obj.optJSONObject("completedDateTime")
+            val completedIso = completedObj?.optString("dateTime", "")
+                ?: obj.optString("completedDateTimeIso", "")
+            val completedTz = completedObj?.optString("timeZone", "")
+                ?: obj.optString("completedDateTimeZone", "")
+
             val remObj = obj.optJSONObject("reminderDateTime")
             val remIso = remObj?.optString("dateTime", "")
                 ?: obj.optString("reminderDateTimeIso", "")
+            val remTz = remObj?.optString("timeZone", "")
+                ?: obj.optString("reminderDateTimeZone", "")
+
+            val startObj = obj.optJSONObject("startDateTime")
+            val startIso = startObj?.optString("dateTime", "")
+                ?: obj.optString("startDateTimeIso", "")
+            val startTz = startObj?.optString("timeZone", "")
+                ?: obj.optString("startDateTimeZone", "")
+
             val recObj = obj.optJSONObject("recurrence")
             val patObj = recObj?.optJSONObject("pattern")
             val patType = patObj?.optString("type", "")
@@ -192,6 +313,29 @@ data class MsTodoTask(
             } else if (obj.has("recurrenceMonth") && !obj.isNull("recurrenceMonth")) {
                 obj.optInt("recurrenceMonth")
             } else null
+            val daysOfWeekArr = patObj?.optJSONArray("daysOfWeek") ?: obj.optJSONArray("recurrenceDaysOfWeek")
+            val daysOfWeek = parseStringArray(daysOfWeekArr)
+            val firstDayOfWeek = patObj?.optString("firstDayOfWeek", "")
+                ?: obj.optString("recurrenceFirstDayOfWeek", "")
+            val patIndex = patObj?.optString("index", "")
+                ?: obj.optString("recurrenceIndex", "")
+
+            val rangeObj = recObj?.optJSONObject("range")
+            val rangeType = rangeObj?.optString("type", "")
+                ?: obj.optString("recurrenceRangeType", "")
+            val rangeStart = rangeObj?.optString("startDate", "")
+                ?: obj.optString("recurrenceStartDate", "")
+            val rangeEnd = rangeObj?.optString("endDate", "")
+                ?: obj.optString("recurrenceEndDate", "")
+            val rangeOccurrences = if (rangeObj != null && rangeObj.has("numberOfOccurrences") && !rangeObj.isNull("numberOfOccurrences")) {
+                rangeObj.optInt("numberOfOccurrences")
+            } else if (obj.has("recurrenceNumberOfOccurrences") && !obj.isNull("recurrenceNumberOfOccurrences")) {
+                obj.optInt("recurrenceNumberOfOccurrences")
+            } else null
+            val rangeTz = rangeObj?.optString("recurrenceTimeZone", "")
+                ?: obj.optString("recurrenceTimeZone", "")
+
+            val categories = parseStringArray(obj.optJSONArray("categories"))
 
             val linkedArr = obj.optJSONArray("linkedResources") ?: JSONArray()
             val linked = buildList {
@@ -222,10 +366,61 @@ data class MsTodoTask(
                 lastModifiedDateTimeIso = obj.optString("lastModifiedDateTime", obj.optString("lastModifiedDateTimeIso", "")),
                 hasAttachments = obj.optBoolean("hasAttachments", atts.isNotEmpty()),
                 linkedResources = linked,
-                attachments = atts
+                attachments = atts,
+                completedDateTimeIso = completedIso,
+                completedDateTimeZone = completedTz,
+                dueDateTimeZone = dueTz,
+                reminderDateTimeZone = remTz,
+                startDateTimeIso = startIso,
+                startDateTimeZone = startTz,
+                bodyContentType = bodyContentType,
+                isReminderOn = obj.optBoolean("isReminderOn", false),
+                recurrenceDaysOfWeek = daysOfWeek,
+                recurrenceFirstDayOfWeek = firstDayOfWeek,
+                recurrenceIndex = patIndex,
+                recurrenceRangeType = rangeType,
+                recurrenceStartDate = rangeStart,
+                recurrenceEndDate = rangeEnd,
+                recurrenceNumberOfOccurrences = rangeOccurrences,
+                recurrenceTimeZone = rangeTz,
+                categories = categories,
+                rawExtraJson = extractRawExtraJson(obj, KNOWN_KEYS)
             )
         }
     }
+}
+
+private fun parseStringArray(arr: JSONArray?): List<String> {
+    if (arr == null || arr.length() == 0) return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val value = arr.optString(i, "").trim()
+            if (value.isNotBlank()) add(value)
+        }
+    }
+}
+
+private fun extractRawExtraJson(obj: JSONObject, knownKeys: Set<String>): String {
+    val merged = JSONObject()
+    val existingExtra = obj.optString("rawExtraJson", "").trim()
+    if (existingExtra.startsWith("{")) {
+        runCatching {
+            val existingObj = JSONObject(existingExtra)
+            val keys = existingObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                merged.put(k, existingObj.get(k))
+            }
+        }
+    }
+    val keys = obj.keys()
+    while (keys.hasNext()) {
+        val k = keys.next()
+        if (k !in knownKeys && !obj.isNull(k)) {
+            merged.put(k, obj.get(k))
+        }
+    }
+    return if (merged.length() > 0) merged.toString() else ""
 }
 
 data class MsToDoRawListBundle(
@@ -331,6 +526,266 @@ enum class DraftAttachmentCategory {
     GENERAL
 }
 
+enum class AttachmentActualFormat(
+    val defaultMimeType: String,
+    val arabicLabel: String,
+    val englishLabel: String
+) {
+    TXT("text/plain", "ملف نصي (TXT)", "Plain Text (TXT)"),
+    CSV("text/csv", "جدول بيانات (CSV)", "CSV Spreadsheet"),
+    JSON("application/json", "ملف JSON", "JSON Document"),
+    DOCX("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "مستند Word (DOCX)", "Word Document (DOCX)"),
+    PDF_TEXT("application/pdf", "ملف PDF نصي", "Text-Layer PDF"),
+    PDF_SCANNED_OR_IMAGE_ONLY("application/pdf", "PDF ممسوح ضوئياً (يحتاج OCR مستقبلاً)", "Scanned/Image PDF (Needs Future OCR)"),
+    PDF_ENCRYPTED("application/pdf", "ملف PDF مشفر", "Encrypted PDF"),
+    PDF_CORRUPT("application/pdf", "ملف PDF تالف", "Corrupt PDF"),
+    IMAGE_JPEG("image/jpeg", "صورة JPEG (تحتاج OCR مستقبلاً)", "JPEG Image (Needs Future OCR)"),
+    IMAGE_PNG("image/png", "صورة PNG (تحتاج OCR مستقبلاً)", "PNG Image (Needs Future OCR)"),
+    IMAGE_GIF("image/gif", "صورة GIF", "GIF Image"),
+    IMAGE_WEBP("image/webp", "صورة WebP", "WebP Image"),
+    LEGACY_BINARY_OFFICE("application/msword", "مستند Office قديم غير مدعوم نصياً", "Legacy Binary Office (Unsupported)"),
+    UNSUPPORTED_OFFICE_OPENXML("application/octet-stream", "ملف Office غير مدعوم للاستخراج", "Unsupported Office OpenXML"),
+    UNSUPPORTED_ZIP("application/zip", "أرشيف ZIP غير مدعوم للاستخراج", "ZIP Archive (Unsupported)"),
+    HTML_OR_ERROR_PAGE("text/html", "صفحة HTML أو استجابة خطأ", "HTML / Error Payload"),
+    EMPTY("application/octet-stream", "ملف فارغ (0 بايت)", "Empty File (0 bytes)"),
+    CORRUPT("application/octet-stream", "ملف تالف", "Corrupt File"),
+    UNKNOWN_BINARY("application/octet-stream", "ملف ثنائي غير مدعوم", "Unsupported Binary File"),
+    CLOUD_REFERENCE("application/octet-stream", "مرفق سحابي مرتبط (OneDrive/SharePoint)", "Cloud Reference Attachment");
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
+}
+
+enum class AttachmentExtractionStatus(val arabicLabel: String, val englishLabel: String) {
+    NOT_RUN("لم يُفحص بعد", "Not Inspected"),
+    EXTRACTED("تم استخراج النص محلياً", "Text Extracted Locally"),
+    NEEDS_OCR_IMAGE("صورة — يتطلب OCR مستقبلاً (غير مفعّل)", "Image — Requires Future OCR (Not Enabled)"),
+    NEEDS_OCR_SCANNED_PDF("PDF ممسوح ضوئياً بدون طبقة نصية — يتطلب OCR مستقبلاً", "Scanned PDF (No Text Layer) — Requires Future OCR"),
+    UNSUPPORTED_FORMAT("صيغة غير مدعومة لاستخراج النص", "Unsupported Format for Text Extraction"),
+    EMPTY_FILE("الملف فارغ", "Empty File"),
+    TOO_LARGE("يتجاوز الحد الأقصى لحجم الاستخراج النصي", "Exceeds Max Text Extraction Size"),
+    CLOUD_REFERENCE_UNAVAILABLE("رابط سحابي محفوظ دون تنزيل", "Cloud Reference Link Preserved Without Download"),
+    FAILED("فشل استخراج النص مع حفظ الملف الأصلي", "Text Extraction Failed (Original File Preserved)");
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
+}
+
+data class AttachmentExtractionResult(
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val sourceAttachmentId: String = "",
+    val fileName: String = "",
+    val declaredMimeType: String = "application/octet-stream",
+    val declaredExtension: String = "",
+    val actualFormat: AttachmentActualFormat,
+    val actualMimeType: String,
+    val extensionMismatch: Boolean = false,
+    val status: AttachmentExtractionStatus,
+    val extractedText: String = "",
+    val failureReasonAr: String = "",
+    val failureReasonEn: String = "",
+    val needsOcr: Boolean = false,
+    val sha256: String = "",
+    val localPath: String = "",
+    val sizeBytes: Long = 0L
+)
+
+enum class TaskTemporalStatus(val arabicLabel: String, val englishLabel: String) {
+    COMPLETED_WITH_DUE_DATE("مهمة مكتملة", "Completed Task"),
+    OVERDUE_UNPAID("متأخرة / غير مسددة", "Overdue / Unpaid"),
+    UPCOMING("قادمة", "Upcoming"),
+    COMPLETED_GENERAL("مكتملة عامة", "Completed General"),
+    OPEN_NOTE_OR_FOLLOWUP("ملاحظة أو متابعة مفتوحة", "Open Note / Follow-up");
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
+}
+
+enum class TaskLifecycleState(val arabicLabel: String, val englishLabel: String) {
+    ACTIVE("نشطة", "Active"),
+    CANCELLED("ملغاة", "Cancelled"),
+    DUPLICATE("مكررة", "Duplicate");
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
+}
+
+enum class TenantTenureStatus(val arabicLabel: String, val englishLabel: String) {
+    CURRENT_TENANT("مستأجر حالي", "Current Tenant"),
+    FORMER_TENANT("مستأجر سابق", "Former Tenant"),
+    ASSOCIATED_ROLE("طرف مرتبط", "Associated Role"),
+    AMBIGUOUS_PERSON("شخص يحتاج مراجعة", "Ambiguous Person");
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
+}
+
+enum class UtilityFieldType(val arabicLabel: String, val englishLabel: String) {
+    ELECTRICITY_ACCOUNT("حساب الكهرباء", "Electricity Account"),
+    ELECTRICITY_METER("عداد الكهرباء", "Electricity Meter"),
+    WATER_ACCOUNT("حساب المياه", "Water Account"),
+    WATER_METER("عداد المياه", "Water Meter"),
+    SUBSCRIBER_NUMBER("رقم المشترك", "Subscriber Number");
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
+}
+
+enum class FinancialObligationKind(val arabicLabel: String, val englishLabel: String) {
+    RENT("إيجار", "Rent"),
+    SECURITY_DEPOSIT("تأمين", "Security Deposit"),
+    BROKERAGE("عمولة سعي", "Brokerage Fee"),
+    EARLY_CANCELLATION("رسوم إلغاء مبكر", "Early Cancellation Fee"),
+    DEBT_ARREARS("مديونية / متأخرات", "Debt / Arrears"),
+    PAYMENT_METHOD_TERMS("طريقة الدفع والشروط", "Payment Method & Terms");
+
+    fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
+}
+
+data class ContextualInferenceMetadata(
+    val rawListName: String = "",
+    val parsedPropertyName: String = "",
+    val parsedUnitName: String = "",
+    val isSingleUnitList: Boolean = false,
+    val isMultiUnitBuildingList: Boolean = false,
+    val confidence: Double = 0.0,
+    val inferenceSource: String = "",
+    val inferredAtStep: Int = 1
+)
+
+data class ContextualPersonRelation(
+    val person: DraftPersonItem,
+    val tenureStatus: TenantTenureStatus,
+    val unitLabel: String = "",
+    val confidence: Double = 0.8,
+    val sourceLabel: String = "",
+    val sourceDetails: String = "",
+    val notes: String = ""
+)
+
+data class RecurrenceCycleAnalysis(
+    val sourceTaskId: String = "",
+    val title: String = "",
+    val unitLabel: String = "",
+    val hasRecurrence: Boolean = false,
+    val patternType: String = "",
+    val interval: Int = 1,
+    val daysOfWeek: List<String> = emptyList(),
+    val rangeType: String = "",
+    val startDateIso: String = "",
+    val endDateIso: String = "",
+    val numberOfOccurrences: Int? = null,
+    val expectedOccurrencesCount: Int = 0,
+    val completedWithProofCount: Int = 0,
+    val completedWithoutProofCount: Int = 0,
+    val overdueUnpaidCount: Int = 0,
+    val upcomingCount: Int = 0,
+    val excludedCancelledOrDuplicateCount: Int = 0,
+    val stopDoesNotImplyEviction: Boolean = true,
+    val summaryAr: String = "",
+    val summaryEn: String = ""
+)
+
+data class UtilityMeterRecord(
+    val fieldType: UtilityFieldType,
+    val value: String,
+    val unitLabel: String = "",
+    val sourceLabel: String = "",
+    val isAmbiguous: Boolean = false,
+    val confidence: Double = 0.9,
+    val rawSnippet: String = ""
+)
+
+data class FinancialObligationItem(
+    val kind: FinancialObligationKind,
+    val amount: Double? = null,
+    val currencyCode: String = "SAR",
+    val description: String = "",
+    val hasExplicitPaymentProof: Boolean = false,
+    val isPaid: Boolean = hasExplicitPaymentProof,
+    val isAmbiguous: Boolean = false,
+    val unitLabel: String = "",
+    val sourceLabel: String = "",
+    val confidence: Double = 0.85,
+    val rawSnippet: String = ""
+)
+
+data class EvidenceTaggedNote(
+    val category: String,
+    val text: String,
+    val sourceLabel: String,
+    val unitLabel: String = "",
+    val attachmentId: String = "",
+    val needsReview: Boolean = false
+)
+
+data class ReviewDataItem(
+    val id: String,
+    val sourceListId: String = "",
+    val sourceTaskId: String = "",
+    val propertyName: String = "",
+    val unitLabel: String = "",
+    val reasonAr: String,
+    val reasonEn: String,
+    val rawValue: String = "",
+    val sourceLabel: String = "",
+    val confidence: Double = 0.0
+)
+
+data class UnitContextualSummary(
+    val propertyName: String,
+    val unitLabel: String,
+    val listContextSource: String = "",
+    val isInheritedFromListName: Boolean = false,
+    val confidence: Double = 0.0,
+    val currentTenants: List<ContextualPersonRelation> = emptyList(),
+    val formerTenants: List<ContextualPersonRelation> = emptyList(),
+    val associatedRoles: List<ContextualPersonRelation> = emptyList(),
+    val confirmedRentAmount: Double? = null,
+    val currencyCode: String = "SAR",
+    val paymentCycle: PaymentCycle = PaymentCycle.MONTHLY,
+    val explicitEjarNumber: String = "",
+    val contractStartDateIso: String = "",
+    val contractEndDateIso: String = "",
+    val utilities: List<UtilityMeterRecord> = emptyList(),
+    val obligations: List<FinancialObligationItem> = emptyList(),
+    val recurrenceCycles: List<RecurrenceCycleAnalysis> = emptyList(),
+    val handoverAndEvictionNotes: List<EvidenceTaggedNote> = emptyList(),
+    val maintenanceNotes: List<EvidenceTaggedNote> = emptyList(),
+    val generalNotes: List<EvidenceTaggedNote> = emptyList(),
+    val attachmentSources: List<String> = emptyList(),
+    val reviewItems: List<ReviewDataItem> = emptyList(),
+    val hasEvictionConfirmed: Boolean = false,
+    val hasActiveDebtOrArrears: Boolean = false
+)
+
+data class ActiveTasksCountAudit(
+    val totalTasks: Int = 0,
+    val completedTasks: Int = 0,
+    val incompleteTasks: Int = 0,
+    val tasksWithDueDate: Int = 0,
+    val tasksWithoutDueDate: Int = 0,
+    val completedWithDueDateCount: Int = 0,
+    val overdueUnpaidCount: Int = 0,
+    val upcomingCount: Int = 0,
+    val completedGeneralCount: Int = 0,
+    val openNotesOrFollowUpsCount: Int = 0,
+    val cancelledCount: Int = 0,
+    val duplicateCount: Int = 0,
+    val needsReviewTasksCount: Int = 0,
+    val completedScheduledNonPaymentCount: Int = 0,
+    val confirmedPaidPaymentTasksCount: Int = 0
+) {
+    val auditPartitionSum: Int
+        get() = completedWithDueDateCount +
+            overdueUnpaidCount +
+            upcomingCount +
+            completedGeneralCount +
+            openNotesOrFollowUpsCount +
+            cancelledCount +
+            duplicateCount
+
+    val isBalanced: Boolean
+        get() = (completedTasks + incompleteTasks == totalTasks) &&
+            (tasksWithDueDate + tasksWithoutDueDate == totalTasks) &&
+            (auditPartitionSum == totalTasks)
+}
+
 data class DraftPersonItem(
     val tempId: String,
     val fullName: String,
@@ -341,7 +796,10 @@ data class DraftPersonItem(
     val notes: String = "",
     val matchedExistingTenantId: Long? = null,
     val matchedExistingTenantName: String? = null,
-    val conflictChoice: ConflictResolutionChoice = ConflictResolutionChoice.MERGE_EXISTING
+    val conflictChoice: ConflictResolutionChoice = ConflictResolutionChoice.MERGE_EXISTING,
+    val tenureStatus: TenantTenureStatus = TenantTenureStatus.CURRENT_TENANT,
+    val sourceEvidenceLabel: String = "",
+    val confidenceScore: Double = 0.85
 )
 
 data class DraftAttachmentItem(
@@ -354,7 +812,16 @@ data class DraftAttachmentItem(
     val category: DraftAttachmentCategory = DraftAttachmentCategory.GENERAL,
     val isReferenceAttachment: Boolean = false,
     val externalUrl: String = "",
-    val contentBytesBase64: String = ""
+    val contentBytesBase64: String = "",
+    val actualMimeType: String = "",
+    val detectedFormat: AttachmentActualFormat? = null,
+    val extensionMismatch: Boolean = false,
+    val extractionStatus: AttachmentExtractionStatus = AttachmentExtractionStatus.NOT_RUN,
+    val extractedText: String = "",
+    val extractionFailureReason: String = "",
+    val needsOcr: Boolean = false,
+    val sha256: String = "",
+    val localPath: String = ""
 )
 
 data class DraftTaskLeaseItem(
@@ -397,7 +864,25 @@ data class DraftTaskLeaseItem(
     val matchedExistingTargetLabel: String = "",
     val conflictReasonAr: String = "",
     val conflictReasonEn: String = "",
-    val notes: String = ""
+    val notes: String = "",
+    // Phase 3 contextual analysis & separation of completedDateTime vs dueDateTime
+    val temporalStatus: TaskTemporalStatus = TaskTemporalStatus.OPEN_NOTE_OR_FOLLOWUP,
+    val lifecycleState: TaskLifecycleState = TaskLifecycleState.ACTIVE,
+    val dueDateIso: String = "",
+    val completedDateTimeIso: String = "",
+    val inheritedUnitFromList: Boolean = false,
+    val confidenceScore: Double = 0.75,
+    val recurrenceAnalysis: RecurrenceCycleAnalysis? = null,
+    val extractedUtilities: List<UtilityMeterRecord> = emptyList(),
+    val extractedObligations: List<FinancialObligationItem> = emptyList(),
+    val contextualNotes: List<EvidenceTaggedNote> = emptyList(),
+    val contractStartMillis: Long? = null,
+    val contractEndMillis: Long? = null,
+    val contractStartDateIso: String = "",
+    val contractEndDateIso: String = "",
+    val evictionConfirmed: Boolean = false,
+    val evictionReason: String = "",
+    val sourceEvidenceLabel: String = ""
 )
 
 data class DraftPropertyGroup(
@@ -415,7 +900,10 @@ data class DraftPropertyGroup(
     val similarListWarningAr: String = "",
     val similarListWarningEn: String = "",
     val includeInImport: Boolean = true,
-    val items: List<DraftTaskLeaseItem> = emptyList()
+    val items: List<DraftTaskLeaseItem> = emptyList(),
+    val listContext: ContextualInferenceMetadata? = null,
+    val unitSummaries: List<UnitContextualSummary> = emptyList(),
+    val reviewItems: List<ReviewDataItem> = emptyList()
 )
 
 data class MsToDoPreviewState(
@@ -423,7 +911,10 @@ data class MsToDoPreviewState(
     val accountName: String = "",
     val propertyGroups: List<DraftPropertyGroup> = emptyList(),
     val totalRawLists: Int = 0,
-    val totalRawTasks: Int = 0
+    val totalRawTasks: Int = 0,
+    val contextualUnitSummaries: List<UnitContextualSummary> = emptyList(),
+    val tasksCountAudit: ActiveTasksCountAudit = ActiveTasksCountAudit(),
+    val reviewQueue: List<ReviewDataItem> = emptyList()
 ) {
     val discoveredListsCount: Int
         get() = totalRawLists.coerceAtLeast(propertyGroups.size)

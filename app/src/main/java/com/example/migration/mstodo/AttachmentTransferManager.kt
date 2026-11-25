@@ -14,8 +14,16 @@ import java.security.MessageDigest
 import java.util.UUID
 
 sealed class AttachmentTransferResult {
-    data class Verified(val entity: ImportedAttachmentEntity, val deduplicated: Boolean) : AttachmentTransferResult()
-    data class Failed(val entity: ImportedAttachmentEntity) : AttachmentTransferResult()
+    data class Verified(
+        val entity: ImportedAttachmentEntity,
+        val deduplicated: Boolean,
+        val extraction: AttachmentExtractionResult? = null
+    ) : AttachmentTransferResult()
+
+    data class Failed(
+        val entity: ImportedAttachmentEntity,
+        val extraction: AttachmentExtractionResult? = null
+    ) : AttachmentTransferResult()
 }
 
 class AttachmentTransferManager(
@@ -53,7 +61,20 @@ class AttachmentTransferManager(
             existingBySource.localPath.isNotBlank() &&
             File(existingBySource.localPath).let { it.exists() && it.length() > 0L }
         ) {
-            return@withContext AttachmentTransferResult.Verified(existingBySource, deduplicated = true)
+            val extraction = AttachmentTextExtractor.extractFromFile(
+                file = File(existingBySource.localPath),
+                fileName = draft.fileName,
+                declaredMimeType = draft.contentType,
+                sha256 = existingBySource.sha256,
+                sourceListId = draft.sourceListId,
+                sourceTaskId = draft.sourceTaskId,
+                sourceAttachmentId = draft.sourceAttachmentId
+            )
+            return@withContext AttachmentTransferResult.Verified(
+                entity = existingBySource,
+                deduplicated = true,
+                extraction = extraction
+            )
         }
 
         val existingRowId = existingBySource?.id ?: 0L
@@ -81,7 +102,10 @@ class AttachmentTransferManager(
                 sourceKey = attSourceKey
             )
             val id = attachmentDao.insertAttachment(entity)
-            return@withContext AttachmentTransferResult.Failed(entity.copy(id = id))
+            return@withContext AttachmentTransferResult.Failed(
+                entity = entity.copy(id = id),
+                extraction = AttachmentTextExtractor.inspectReferenceAttachment(draft)
+            )
         }
 
         val safeName = Formatters.sanitizeFileName(draft.fileName, "attachment")
@@ -153,10 +177,26 @@ class AttachmentTransferManager(
             return@withContext AttachmentTransferResult.Failed(entity.copy(id = id))
         }
 
-        val headerBytes = readHeaderBytes(tempFile, 64)
-        val validationError = validateMagicBytes(headerBytes, draft.fileName, effectiveMime)
+        val headerBytes = readHeaderBytes(tempFile, 4096)
+        val sha256 = computeSha256(tempFile)
+        val ext = AttachmentTextExtractor.extractExtension(draft.fileName)
+        val detectedContentFormat = AttachmentTextExtractor.detectFormatFromBytes(
+            bytes = headerBytes,
+            declaredExtension = ext,
+            inspectZipEntries = false
+        )
+        val validationError = validateMagicBytes(headerBytes, draft.fileName, effectiveMime, detectedContentFormat)
         if (validationError != null) {
             val fileSize = tempFile.length()
+            val failedExtraction = AttachmentTextExtractor.extractFromFile(
+                file = tempFile,
+                fileName = draft.fileName,
+                declaredMimeType = effectiveMime,
+                sha256 = sha256,
+                sourceListId = draft.sourceListId,
+                sourceTaskId = draft.sourceTaskId,
+                sourceAttachmentId = draft.sourceAttachmentId
+            ).copy(localPath = "")
             tempFile.delete()
             val entity = ImportedAttachmentEntity(
                 id = existingRowId,
@@ -166,10 +206,10 @@ class AttachmentTransferManager(
                 leaseGroupId = leaseGroupId,
                 fileName = draft.fileName,
                 localPath = "",
-                mimeType = effectiveMime,
+                mimeType = detectedContentFormat.defaultMimeType.ifBlank { effectiveMime },
                 category = draft.category.name,
                 sizeBytes = fileSize,
-                sha256 = "",
+                sha256 = sha256,
                 validationStatus = "FAILED",
                 failureReason = validationError,
                 externalUrl = draft.externalUrl,
@@ -180,16 +220,29 @@ class AttachmentTransferManager(
                 sourceKey = attSourceKey
             )
             val id = attachmentDao.insertAttachment(entity)
-            return@withContext AttachmentTransferResult.Failed(entity.copy(id = id))
+            return@withContext AttachmentTransferResult.Failed(
+                entity = entity.copy(id = id),
+                extraction = failedExtraction
+            )
         }
 
-        val sha256 = computeSha256(tempFile)
+        // Content-based MIME resolution (not blindly trusting file extension)
         val existingByHash = attachmentDao.getVerifiedBySha256(sha256)
         if (existingByHash != null &&
             existingByHash.localPath.isNotBlank() &&
             File(existingByHash.localPath).let { it.exists() && it.length() > 0L }
         ) {
             tempFile.delete()
+            val extraction = AttachmentTextExtractor.extractFromFile(
+                file = File(existingByHash.localPath),
+                fileName = draft.fileName,
+                declaredMimeType = effectiveMime,
+                sha256 = sha256,
+                sourceListId = draft.sourceListId,
+                sourceTaskId = draft.sourceTaskId,
+                sourceAttachmentId = draft.sourceAttachmentId
+            )
+            val resolvedMime = extraction.actualMimeType.ifBlank { existingByHash.mimeType }
             val linkedCopy = ImportedAttachmentEntity(
                 id = existingRowId,
                 propertyId = propertyId,
@@ -198,7 +251,7 @@ class AttachmentTransferManager(
                 leaseGroupId = leaseGroupId,
                 fileName = draft.fileName,
                 localPath = existingByHash.localPath,
-                mimeType = existingByHash.mimeType,
+                mimeType = resolvedMime,
                 category = draft.category.name,
                 sizeBytes = existingByHash.sizeBytes,
                 sha256 = sha256,
@@ -212,7 +265,11 @@ class AttachmentTransferManager(
                 sourceKey = attSourceKey
             )
             val id = attachmentDao.insertAttachment(linkedCopy)
-            return@withContext AttachmentTransferResult.Verified(linkedCopy.copy(id = id), deduplicated = true)
+            return@withContext AttachmentTransferResult.Verified(
+                entity = linkedCopy.copy(id = id),
+                deduplicated = true,
+                extraction = extraction
+            )
         }
 
         val targetFile = File(storageDir, "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}_$safeName")
@@ -248,6 +305,19 @@ class AttachmentTransferManager(
                 return@withContext AttachmentTransferResult.Failed(failEntity.copy(id = id))
             }
 
+            val extraction = AttachmentTextExtractor.extractFromFile(
+                file = targetFile,
+                fileName = draft.fileName,
+                declaredMimeType = effectiveMime,
+                sha256 = sha256,
+                sourceListId = draft.sourceListId,
+                sourceTaskId = draft.sourceTaskId,
+                sourceAttachmentId = draft.sourceAttachmentId
+            )
+            val resolvedMime = extraction.actualMimeType
+                .takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                ?: effectiveMime
+
             val verifiedEntity = ImportedAttachmentEntity(
                 id = existingRowId,
                 propertyId = propertyId,
@@ -256,7 +326,7 @@ class AttachmentTransferManager(
                 leaseGroupId = leaseGroupId,
                 fileName = draft.fileName,
                 localPath = targetFile.absolutePath,
-                mimeType = effectiveMime,
+                mimeType = resolvedMime,
                 category = draft.category.name,
                 sizeBytes = targetFile.length(),
                 sha256 = sha256,
@@ -270,7 +340,11 @@ class AttachmentTransferManager(
                 sourceKey = attSourceKey
             )
             val id = attachmentDao.insertAttachment(verifiedEntity)
-            AttachmentTransferResult.Verified(verifiedEntity.copy(id = id), deduplicated = false)
+            AttachmentTransferResult.Verified(
+                entity = verifiedEntity.copy(id = id),
+                deduplicated = false,
+                extraction = extraction
+            )
         } catch (e: Exception) {
             tempFile.delete()
             targetFile.delete()
@@ -306,65 +380,47 @@ class AttachmentTransferManager(
         return if (read <= 0) ByteArray(0) else buf.copyOf(read)
     }
 
-    internal fun validateMagicBytes(bytes: ByteArray, fileName: String, mimeType: String): String? {
+    internal fun validateMagicBytes(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String,
+        detectedFormat: AttachmentActualFormat = AttachmentTextExtractor.detectFormatFromBytes(
+            bytes = bytes,
+            declaredExtension = AttachmentTextExtractor.extractExtension(fileName),
+            inspectZipEntries = false
+        )
+    ): String? {
         if (bytes.isEmpty()) return "الملف فارغ (0 بايت)"
 
-        val headText = bytes.take(64).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase()
-        if (headText.startsWith("<!doctype") || headText.startsWith("<html") || headText.startsWith("{\"error\"")) {
+        if (detectedFormat == AttachmentActualFormat.HTML_OR_ERROR_PAGE) {
             return "الاستجابة الواردة ليست ملفاً صالحاً (صفحة خطأ أو HTML)"
+        }
+
+        // Reject unrecognized/corrupt non-text binary garbage claiming to be a document or image
+        val isRecognizedActualFormat = detectedFormat != AttachmentActualFormat.UNKNOWN_BINARY &&
+            detectedFormat != AttachmentActualFormat.CORRUPT
+        if (isRecognizedActualFormat) {
+            return null
         }
 
         val lowerName = fileName.lowercase()
         val lowerMime = mimeType.lowercase()
 
         if (lowerMime.contains("pdf") || lowerName.endsWith(".pdf")) {
-            val isPdf = bytes.size >= 5 &&
-                bytes[0] == 0x25.toByte() &&
-                bytes[1] == 0x50.toByte() &&
-                bytes[2] == 0x44.toByte() &&
-                bytes[3] == 0x46.toByte() &&
-                bytes[4] == 0x2D.toByte()
-            return if (isPdf) null else "ترويسة ملف PDF غير صالحة أو تالفة"
+            return "ترويسة ملف PDF غير صالحة أو تالفة"
         }
-
         if (lowerMime.contains("jpeg") || lowerMime.contains("jpg") || lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) {
-            val isJpeg = bytes.size >= 3 &&
-                bytes[0] == 0xFF.toByte() &&
-                bytes[1] == 0xD8.toByte() &&
-                bytes[2] == 0xFF.toByte()
-            return if (isJpeg) null else "ترويسة صورة JPEG غير صالحة أو تالفة"
+            return "ترويسة صورة JPEG غير صالحة أو تالفة"
         }
-
         if (lowerMime.contains("png") || lowerName.endsWith(".png")) {
-            val isPng = bytes.size >= 8 &&
-                bytes[0] == 0x89.toByte() &&
-                bytes[1] == 0x50.toByte() &&
-                bytes[2] == 0x4E.toByte() &&
-                bytes[3] == 0x47.toByte()
-            return if (isPng) null else "ترويسة صورة PNG غير صالحة أو تالفة"
+            return "ترويسة صورة PNG غير صالحة أو تالفة"
         }
-
         if (lowerMime.contains("gif") || lowerName.endsWith(".gif")) {
-            val isGif = bytes.size >= 6 &&
-                bytes[0] == 'G'.code.toByte() &&
-                bytes[1] == 'I'.code.toByte() &&
-                bytes[2] == 'F'.code.toByte()
-            return if (isGif) null else "ترويسة صورة GIF غير صالحة"
+            return "ترويسة صورة GIF غير صالحة"
         }
-
         if (lowerMime.contains("webp") || lowerName.endsWith(".webp")) {
-            val isWebp = bytes.size >= 12 &&
-                bytes[0] == 'R'.code.toByte() &&
-                bytes[1] == 'I'.code.toByte() &&
-                bytes[2] == 'F'.code.toByte() &&
-                bytes[3] == 'F'.code.toByte() &&
-                bytes[8] == 'W'.code.toByte() &&
-                bytes[9] == 'E'.code.toByte() &&
-                bytes[10] == 'B'.code.toByte() &&
-                bytes[11] == 'P'.code.toByte()
-            return if (isWebp) null else "ترويسة صورة WEBP غير صالحة"
+            return "ترويسة صورة WEBP غير صالحة"
         }
-
         return null
     }
 

@@ -253,8 +253,8 @@ class Phase3MigrationTest {
             assertTrue(c.moveToFirst())
             c.getString(0)
         }
-        println("VERIFIED_V14_IDENTITY_HASH=$currentHash")
-        assertEquals(AppDatabase.EXPECTED_V14_IDENTITY_HASH, currentHash)
+        println("VERIFIED_V17_IDENTITY_HASH=$currentHash")
+        assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, currentHash)
 
         // Legacy tables 100% preserved
         assertEquals(1, migratedDb.paymentDao().getAllPaymentsOnce().size)
@@ -324,7 +324,7 @@ class Phase3MigrationTest {
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addCallback(AppDatabase.V14_INTEGRITY_CALLBACK)
-            .addMigrations(AppDatabase.MIGRATION_13_14)
+            .addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
             .allowMainThreadQueries()
             .build()
         val sqlDb = db.openHelper.writableDatabase
@@ -428,5 +428,266 @@ class Phase3MigrationTest {
         }
 
         db.close()
+    }
+
+    @Test
+    fun `migration 14 to 15 adds smart property and unit columns preserving all existing rows`() = runBlocking {
+        val dbName = nextDbName("phase3_v14_to_v15")
+        val now = dateMillis(2026, 5, 1)
+
+        // Create an authentic v14 DB by migrating from v13 using a standalone v14 builder?
+        // Easier & 100% authentic: seed v13 -> run MIGRATION_13_14 + stamp v14 hash/version -> reopen via AppDatabase(v15) with MIGRATION_14_15
+        createAuthenticV13Database(dbName) { db ->
+            db.execSQL("INSERT INTO properties VALUES (1, 'عمارة النخيل', 'الرياض - الملقا', 'APARTMENT_BUILDING', 3, 6, '', $now, '', 'DEFAULT', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO units VALUES (10, 1, '101', 'الأول', 'VACANT', 3000.0, 'MONTHLY', '', '', '', '', NULL, '', NULL, 0)")
+        }
+        android.database.sqlite.SQLiteDatabase.openDatabase(
+            context.getDatabasePath(dbName).path,
+            null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+        ).use { raw ->
+            // Run v13 -> v14 on a SupportSQLiteDatabase wrapper via Room, or test MIGRATION_14_15 directly via createAuthenticV13Database + MIGRATION_13_14 + MIGRATION_14_15
+            assertEquals(13, raw.version)
+        }
+
+        val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addCallback(AppDatabase.V14_INTEGRITY_CALLBACK)
+            .addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
+            .allowMainThreadQueries()
+            .build()
+        val sqlDb = migratedDb.openHelper.writableDatabase
+        verifyIntegrityAndForeignKeys(sqlDb)
+
+        val currentHash = sqlDb.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
+            assertTrue(c.moveToFirst())
+            c.getString(0)
+        }
+        assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, currentHash)
+
+        val props = migratedDb.propertyDao().getAllPropertiesOnce()
+        val units = migratedDb.unitDao().getAllUnitsOnce()
+        assertEquals(1, props.size)
+        assertEquals("عمارة النخيل", props.first().name)
+        assertEquals("الرياض - الملقا", props.first().location)
+        assertFalse(props.first().hideIneligibleUnits)
+        assertEquals("FLOOR_BASED", props.first().unitNumberingStyle)
+
+        assertEquals(1, units.size)
+        assertEquals("101", units.first().unitNumber)
+        assertNull(units.first().roomsCount)
+        assertNull(units.first().hasAc)
+
+        // Verify new v15 fields persist cleanly after migration
+        migratedDb.propertyDao().updateProperty(
+            props.first().copy(
+                city = "الرياض",
+                district = "الملقا",
+                hideIneligibleUnits = true,
+                unitNumberingStyle = "SEQUENTIAL_PADDED",
+                floorUnitCountsJoined = "2,2,2"
+            )
+        )
+        migratedDb.unitDao().updateUnit(
+            units.first().copy(
+                roomsCount = 3,
+                bathroomsCount = 2,
+                kitchensCount = 1,
+                hallsCount = 1,
+                hasAc = true,
+                acType = "SPLIT"
+            )
+        )
+
+        val updatedProp = migratedDb.propertyDao().getPropertyById(1L)!!
+        val updatedUnit = migratedDb.unitDao().getUnitById(10L)!!
+        assertEquals("الرياض", updatedProp.city)
+        assertEquals("الملقا", updatedProp.district)
+        assertTrue(updatedProp.hideIneligibleUnits)
+        assertEquals("SEQUENTIAL_PADDED", updatedProp.unitNumberingStyle)
+        assertEquals("2,2,2", updatedProp.floorUnitCountsJoined)
+
+        assertEquals(3, updatedUnit.roomsCount)
+        assertEquals(2, updatedUnit.bathroomsCount)
+        assertEquals(1, updatedUnit.kitchensCount)
+        assertEquals(1, updatedUnit.hallsCount)
+        assertEquals(true, updatedUnit.hasAc)
+        assertEquals("SPLIT", updatedUnit.acType)
+        migratedDb.close()
+    }
+
+    @Test
+    fun `migration 15 to 16 upgrades authentic v15 database to v16 preserving all rows and enabling company multi-doc and personName fields`() = runBlocking {
+        val dbName = AppDatabase.DATABASE_NAME
+        context.deleteDatabase(dbName)
+        AppDatabase.resetInstanceForTest()
+
+        val startMs = dateMillis(2026, 1, 1)
+        val endMs = dateMillis(2026, 7, 1)
+        createAuthenticV13Database(dbName) { db ->
+            db.execSQL("INSERT INTO properties VALUES (1, 'مجمع الروضة', 'جدة', 'APARTMENT_BUILDING', 3, 6, 'ملاحظة', $startMs, '/tmp/prop.jpg', 'SAGE', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO units VALUES (10, 1, '101', 'الأول', 'OCCUPIED', 2500.0, 'MONTHLY', '', '', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO units VALUES (11, 1, '102', 'الأول', 'VACANT', 2500.0, 'MONTHLY', '', '', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO tenants VALUES (100, 'فهد السبيعي', '0501234567', '0551234567', '1098765432', 10, 1, $startMs, $endMs, 2500.0, 'MONTHLY', 500.0, 0.0, 1000.0, NULL, '/tmp/id1.jpg', '/tmp/contract1.pdf', 'application/pdf', 1, 'ملاحظة قديمة', '', NULL, '', 'EJAR-15', 1, 1, 'E-15', 0, '', $startMs, '', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO payments VALUES (500, 'REC-15', 100, 'فهد السبيعي', 1, 'مجمع الروضة', 10, '101', 'RENT', 2500.0, $startMs, $startMs, 'PAID', 'BANK_TRANSFER', '', $startMs, '', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO person_unit_roles VALUES (7, 100, 10, NULL, 'CONTRACT_HOLDER', 1, '', '0501234567', 'مسؤول قديم', 'LOCAL', '', $startMs, 'pur-v15')")
+        }
+
+        // Advance authentically from v13 -> v15 (without touching v16 columns)
+        val helper15 = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(15) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        if (oldVersion < 14) AppDatabase.MIGRATION_13_14.migrate(db)
+                        if (oldVersion < 15) AppDatabase.MIGRATION_14_15.migrate(db)
+                        db.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES (42, '${AppDatabase.EXPECTED_V15_IDENTITY_HASH}')")
+                    }
+                })
+                .build()
+        )
+        helper15.writableDatabase.use { v15Sql ->
+            assertEquals(15, v15Sql.version)
+            val tenantCols = mutableSetOf<String>()
+            v15Sql.query("PRAGMA table_info(`tenants`)").use { c ->
+                val idx = c.getColumnIndexOrThrow("name")
+                while (c.moveToNext()) tenantCols.add(c.getString(idx))
+            }
+            assertFalse("v15 must not yet contain v16 tenantType", "tenantType" in tenantCols)
+        }
+        helper15.close()
+
+        // Open through Room AppDatabase.getInstance -> MUST run MIGRATION_15_16 & MIGRATION_16_17 cleanly
+        Migration13To14Executor.overrideTodayForTest = RiyadhDate(2026, 3, 15)
+        val migratedDb = AppDatabase.getInstance(context)
+        val sqlDb = migratedDb.openHelper.writableDatabase
+        verifyIntegrityAndForeignKeys(sqlDb)
+
+        sqlDb.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, c.getString(0))
+        }
+
+        // Existing rows preserved with expected v16 defaults
+        val tenants = migratedDb.tenantDao().getAllTenantsOnce()
+        assertEquals(1, tenants.size)
+        val existingTenant = tenants.first()
+        assertEquals("فهد السبيعي", existingTenant.fullName)
+        assertEquals("INDIVIDUAL", existingTenant.tenantType)
+        assertEquals("", existingTenant.additionalPhonesJoined)
+        assertEquals("", existingTenant.linkedUnitIdsJoined)
+        assertEquals("", existingTenant.idDocumentPathsJoined)
+        assertEquals("", existingTenant.contractDocumentPathsJoined)
+        assertEquals("", existingTenant.commercialRegistrationPathsJoined)
+        assertEquals("/tmp/id1.jpg", existingTenant.idDocumentPath)
+        assertEquals("/tmp/contract1.pdf", existingTenant.contractDocumentPath)
+
+        val roles = migratedDb.personUnitRoleDao().getAllRolesOnce()
+        assertEquals(1, roles.size)
+        assertEquals("", roles.first().personName)
+
+        // New v16 capabilities persist cleanly post-migration
+        val newTenantId = migratedDb.tenantDao().insertTenant(
+            TenantEntity(
+                fullName = "شركة البنيان المحدودة",
+                primaryPhone = "0550001111",
+                secondaryPhone = "0550002222",
+                additionalPhonesJoined = "0550002222||0550003333",
+                nationalIdNumber = "7001234567",
+                tenantType = "COMPANY",
+                unitId = 10L,
+                propertyId = 1L,
+                linkedUnitIdsJoined = "10,11",
+                leaseStartMillis = startMs,
+                leaseEndMillis = endMs,
+                rentAmount = 5000.0,
+                paymentCycle = PaymentCycle.MONTHLY.name,
+                idDocumentPathsJoined = "/tmp/idA.jpg;;/tmp/idB.jpg",
+                contractDocumentPathsJoined = "/tmp/c1.pdf|application/pdf",
+                commercialRegistrationPathsJoined = "/tmp/cr1.pdf|application/pdf"
+            )
+        )
+        migratedDb.personUnitRoleDao().insertRole(
+            PersonUnitRoleEntity(
+                tenantId = newTenantId,
+                unitId = 10L,
+                role = UnitPersonRole.PAYMENT_MANAGER.name,
+                personName = "سامي المحاسب",
+                phoneOverride = "0550004444",
+                sourceSystem = "LOCAL"
+            )
+        )
+        val savedCompany = migratedDb.tenantDao().getTenantById(newTenantId)!!
+        assertTrue(savedCompany.isCompany)
+        assertEquals(listOf(10L, 11L), savedCompany.allUnitIds)
+        assertEquals(3, savedCompany.allPhones.size)
+        assertEquals(1, savedCompany.commercialRegistrationDocuments.size)
+        val savedRole = migratedDb.personUnitRoleDao().getRolesForTenantOnce(newTenantId).first()
+        assertEquals("سامي المحاسب", savedRole.personName)
+    }
+
+    @Test
+    fun `migration 16 to 17 upgrades authentic v16 database to v17 creating legal_actions and legal_action_events tables`() = runBlocking {
+        val dbName = AppDatabase.DATABASE_NAME
+        context.deleteDatabase(dbName)
+        AppDatabase.resetInstanceForTest()
+
+        val startMs = dateMillis(2026, 1, 1)
+        val endMs = dateMillis(2026, 12, 31)
+        createAuthenticV13Database(dbName) { db ->
+            db.execSQL("INSERT INTO properties VALUES (1, 'برج القانون', 'الرياض', 'APARTMENT_BUILDING', 3, 6, '', $startMs, '', 'DEFAULT', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO units VALUES (10, 1, '101', 'الأول', 'OCCUPIED', 3000.0, 'MONTHLY', '', '', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO tenants VALUES (100, 'خالد العتيبي', '0507778888', '', '1055667788', 10, 1, $startMs, $endMs, 3000.0, 'MONTHLY', 0.0, 0.0, 0.0, NULL, '', '', '', 1, '', '', NULL, '', 'EJ-16', 1, 0, '', 1, '', $startMs, '', '', '', NULL, '', NULL, 0)")
+        }
+
+        val helper16 = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(16) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        if (oldVersion < 14) AppDatabase.MIGRATION_13_14.migrate(db)
+                        if (oldVersion < 15) AppDatabase.MIGRATION_14_15.migrate(db)
+                        if (oldVersion < 16) AppDatabase.MIGRATION_15_16.migrate(db)
+                        db.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES (42, '${AppDatabase.EXPECTED_V16_IDENTITY_HASH}')")
+                    }
+                })
+                .build()
+        )
+        helper16.writableDatabase.use { v16Sql ->
+            assertEquals(16, v16Sql.version)
+        }
+        helper16.close()
+
+        val migratedDb = AppDatabase.getInstance(context)
+        val sqlDb = migratedDb.openHelper.writableDatabase
+        verifyIntegrityAndForeignKeys(sqlDb)
+
+        sqlDb.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, c.getString(0))
+        }
+
+        val actionId = migratedDb.legalActionDao().insertLegalAction(
+            com.example.data.local.LegalActionEntity(
+                tenantId = 100L,
+                propertyId = 1L,
+                unitId = 10L,
+                title = "طلب تنفيذ إيجار متأخر",
+                claimedAmount = 6000.0,
+                caseOrRequestNumber = "461001",
+                authorityName = "محكمة التنفيذ"
+            )
+        )
+        migratedDb.legalActionEventDao().insertEvent(
+            com.example.data.local.LegalActionEventEntity(
+                legalActionId = actionId,
+                tenantId = 100L,
+                eventTitle = "رفع الطلب",
+                resultSummary = "تم القيد"
+            )
+        )
+        assertEquals(1, migratedDb.legalActionDao().getAllLegalActionsOnce().size)
+        assertEquals(1, migratedDb.legalActionEventDao().getEventsForActionOnce(actionId).size)
     }
 }

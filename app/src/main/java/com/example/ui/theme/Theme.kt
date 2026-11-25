@@ -23,6 +23,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.example.data.local.DEFAULT_APP_FONT_SCALE
+import com.example.data.local.normalizeAppFontScale
 import java.util.Locale
 
 enum class ThemeMode(val arabicLabel: String, val englishLabel: String) {
@@ -55,6 +57,7 @@ data class ThemeController(
 
 val LocalAppPalette = staticCompositionLocalOf { EmeraldLightPalette }
 val LocalAppLanguage = staticCompositionLocalOf { "ar" }
+val LocalFontScale = staticCompositionLocalOf { DEFAULT_APP_FONT_SCALE }
 val LocalThemeController = staticCompositionLocalOf {
     ThemeController(
         state = ThemeState(),
@@ -86,6 +89,7 @@ fun ThemeProvider(
     languageCode: String = "ar",
     appFontKey: String = "CAIRO",
     customFontPath: String = "",
+    fontScale: Float = DEFAULT_APP_FONT_SCALE,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onDynamicColorChange: (Boolean) -> Unit = {},
     onPresetChange: (AppThemePreset) -> Unit = {},
@@ -197,14 +201,21 @@ fun ThemeProvider(
     }
 
     val layoutDirection = if (languageCode == "en") LayoutDirection.Ltr else LayoutDirection.Rtl
-    val resolvedTypography = remember(appFontKey, customFontPath) {
-        typographyForAppFont(appFontKey, customFontPath)
+    val normalizedFontScale = normalizeAppFontScale(fontScale)
+    val resolvedTypography = remember(appFontKey, customFontPath, normalizedFontScale, languageCode) {
+        typographyForAppFont(
+            appFontKey = appFontKey,
+            customFontPath = customFontPath,
+            fontScale = normalizedFontScale,
+            languageCode = languageCode
+        )
     }
 
     CompositionLocalProvider(
         LocalLayoutDirection provides layoutDirection,
         LocalAppPalette provides palette,
         LocalAppLanguage provides languageCode,
+        LocalFontScale provides normalizedFontScale,
         LocalThemeController provides controller
     ) {
         MaterialTheme(
@@ -224,6 +235,7 @@ fun EmeraldEstateTheme(
     languageCode: String = "ar",
     appFontKey: String = "CAIRO",
     customFontPath: String = "",
+    fontScale: Float = DEFAULT_APP_FONT_SCALE,
     content: @Composable () -> Unit
 ) {
     ThemeProvider(
@@ -233,6 +245,7 @@ fun EmeraldEstateTheme(
         languageCode = languageCode,
         appFontKey = appFontKey,
         customFontPath = customFontPath,
+        fontScale = fontScale,
         content = content
     )
 }

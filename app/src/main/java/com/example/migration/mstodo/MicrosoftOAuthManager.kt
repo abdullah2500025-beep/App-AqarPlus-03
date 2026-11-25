@@ -29,7 +29,11 @@ import kotlin.coroutines.resumeWithException
 
 sealed class OAuthExchangeResult {
     data class Success(val session: MicrosoftAuthSession) : OAuthExchangeResult()
-    data class Error(val messageAr: String, val messageEn: String) : OAuthExchangeResult()
+    data class Error(
+        val messageAr: String,
+        val messageEn: String,
+        val diagnosticDetail: String = ""
+    ) : OAuthExchangeResult()
 }
 
 data class MsalAccountSummary(
@@ -352,8 +356,9 @@ class MicrosoftOAuthManager(
         val clientId = resolveClientId(overrideClientId)
         if (clientId.isBlank()) {
             return OAuthExchangeResult.Error(
-                messageAr = "معرّف تطبيق Microsoft (Client ID) غير مهيأ",
-                messageEn = "Microsoft Client ID is not configured"
+                messageAr = "ربط Microsoft غير مهيأ في هذه النسخة حالياً؛ تحقق من سجل التشخيص.",
+                messageEn = "Microsoft connection is not configured in this build.",
+                diagnosticDetail = "Missing MICROSOFT_CLIENT_ID in BuildConfig / auth_config_single_account.json"
             )
         }
         return when (val result = authBackend.signInInteractive(activity, clientId, READ_ONLY_SCOPES)) {
@@ -386,8 +391,9 @@ class MicrosoftOAuthManager(
         val clientId = resolveClientId(overrideClientId)
         if (clientId.isBlank()) {
             return OAuthExchangeResult.Error(
-                messageAr = "معرّف تطبيق Microsoft (Client ID) غير مهيأ",
-                messageEn = "Microsoft Client ID is not configured"
+                messageAr = "ربط Microsoft غير مهيأ في هذه النسخة حالياً.",
+                messageEn = "Microsoft connection is not configured in this build.",
+                diagnosticDetail = "Missing MICROSOFT_CLIENT_ID on silent refresh"
             )
         }
 
@@ -456,43 +462,50 @@ class MicrosoftOAuthManager(
         val raw = failure.message
         val combined = "$code $raw"
 
+        val detailLine = raw.lineSequence().firstOrNull().orEmpty().take(200)
+        val diag = "code=$code detail=$detailLine"
         return when {
             failure.uiRequired -> OAuthExchangeResult.Error(
                 messageAr = "انتهت صلاحية الجلسة أو يلزم إعادة الموافقة؛ يرجى تسجيل الدخول بحساب Microsoft مرة أخرى.",
-                messageEn = "Microsoft session expired or consent is required; please sign in again."
+                messageEn = "Microsoft session expired or consent is required; please sign in again.",
+                diagnosticDetail = diag
             )
             combined.contains("AADSTS50011", ignoreCase = true) ||
                 combined.contains("redirect_uri", ignoreCase = true) -> OAuthExchangeResult.Error(
-                messageAr = "عدم تطابق Redirect URI مع إعداد Android في Entra. البصمة المطلوبة: $SIGNATURE_HASH",
-                messageEn = "Redirect URI mismatch with Entra Android config. Expected hash: $SIGNATURE_HASH"
+                messageAr = "تعذر إتمام تسجيل الدخول بسبب عدم تطابق إعداد الربط؛ راجع سجل التشخيص التقني.",
+                messageEn = "Microsoft sign-in connection configuration mismatch. Check Developer Diagnostics.",
+                diagnosticDetail = "$diag expectedRedirect=$REDIRECT_URI signatureHash=$SIGNATURE_HASH"
             )
             combined.contains("AADSTS50194", ignoreCase = true) -> OAuthExchangeResult.Error(
-                messageAr = "إعداد المستأجر في Entra لا يسمح بالحسابات الشخصية والمؤسسية معاً (AzureADandPersonalMicrosoftAccount).",
-                messageEn = "Entra app registration must allow both work and personal accounts."
+                messageAr = "إعداد تطبيق Microsoft لا يدعم نوع هذا الحساب حالياً؛ راجع سجل التشخيص التقني.",
+                messageEn = "Microsoft app configuration does not allow this account type. Check Developer Diagnostics.",
+                diagnosticDetail = "$diag expectedAudience=AzureADandPersonalMicrosoftAccount"
             )
             combined.contains("no_browser", ignoreCase = true) ||
                 combined.contains("browser", ignoreCase = true) && combined.contains("not", ignoreCase = true) -> OAuthExchangeResult.Error(
                 messageAr = "لا يوجد متصفح متاح على الجهاز لإتمام تسجيل الدخول عبر Microsoft.",
-                messageEn = "No compatible browser found on the device to complete Microsoft sign-in."
+                messageEn = "No compatible browser found on the device to complete Microsoft sign-in.",
+                diagnosticDetail = diag
             )
             combined.contains("network", ignoreCase = true) ||
                 combined.contains("connection", ignoreCase = true) ||
                 combined.contains("timeout", ignoreCase = true) -> OAuthExchangeResult.Error(
                 messageAr = "تعذر الاتصال بخوادم Microsoft؛ يرجى التحقق من اتصال الإنترنت والمحاولة مجدداً.",
-                messageEn = "Unable to connect to Microsoft authentication servers; check your internet connection."
+                messageEn = "Unable to connect to Microsoft servers; check your internet connection.",
+                diagnosticDetail = diag
             )
             else -> {
-                val detail = raw.lineSequence().firstOrNull().orEmpty().take(140)
-                val suffix = if (detail.isNotBlank()) ": $detail" else ""
                 if (isRefresh) {
                     OAuthExchangeResult.Error(
-                        messageAr = "انتهت صلاحية الجلسة ولم يتم تجديدها ($code)$suffix",
-                        messageEn = "Session refresh failed ($code)$suffix"
+                        messageAr = "انتهت صلاحية الجلسة ولم يتم تجديدها؛ يرجى إعادة تسجيل الدخول.",
+                        messageEn = "Your session expired and could not be refreshed. Please sign in again.",
+                        diagnosticDetail = diag
                     )
                 } else {
                     OAuthExchangeResult.Error(
-                        messageAr = "تعذر إكمال تسجيل الدخول لدى Microsoft ($code)$suffix",
-                        messageEn = "Microsoft sign-in failed ($code)$suffix"
+                        messageAr = "تعذر إكمال تسجيل الدخول إلى Microsoft حالياً؛ حاول مرة أخرى أو راجع التشخيص.",
+                        messageEn = "Unable to complete Microsoft sign-in right now. Try again or check Diagnostics.",
+                        diagnosticDetail = diag
                     )
                 }
             }

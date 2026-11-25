@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Payments
@@ -84,6 +87,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,13 +107,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.local.LegalActionEntity
+import com.example.data.local.LegalActionEventEntity
 import com.example.data.local.PaymentCycle
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
+import com.example.data.local.PersonUnitRoleEntity
 import com.example.data.local.PropertyCardColor
+import com.example.data.local.ResponsiblePersonDraft
 import com.example.data.local.TenantEntity
+import com.example.data.local.UnitPersonRole
 import com.example.ui.MainUiState
+import com.example.ui.components.DetailTopBar
 import com.example.ui.components.EmeraldDatePickerDialog
+import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
@@ -133,11 +144,12 @@ import java.io.File
 import java.util.Calendar
 
 private enum class TenantDetailSection(val arabicLabel: String, val englishLabel: String, val icon: ImageVector) {
-    OVERVIEW("البيانات والعقد", "Profile & Lease", Icons.Rounded.Person),
-    UTILITIES_NOTES("المرافق والملاحظات", "Utilities & Notes", Icons.Rounded.Bolt),
-    DOCUMENTS("المستندات", "Documents", Icons.Rounded.Description),
+    OVERVIEW("البيانات", "Details", Icons.Rounded.Person),
     PAYMENTS("السندات", "Receipts", Icons.Rounded.Payments),
-    ACTIONS("إجراءات العقد", "Lease Actions", Icons.Rounded.Tune);
+    DOCUMENTS("المستندات", "Documents", Icons.Rounded.Description),
+    ATTACHMENTS("المرفقات", "Attachments", Icons.Rounded.AttachFile),
+    LEGAL_ACTIONS("الإجراءات القانونية", "Legal Actions", Icons.Rounded.Gavel),
+    ACTIONS("الإجراءات", "Actions", Icons.Rounded.Tune);
 
     fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
 }
@@ -157,7 +169,14 @@ fun TenantDetailScreen(
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit,
     onAddPaymentForTenant: (TenantEntity) -> Unit,
     onBack: () -> Unit,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onAddResponsiblePerson: ((TenantEntity, ResponsiblePersonDraft) -> Unit)? = null,
+    onDeletePersonRole: ((PersonUnitRoleEntity) -> Unit)? = null,
+    onSaveLegalAction: (LegalActionEntity, String?, String) -> Unit = { _, _, _ -> },
+    onAddLegalActionEvent: (LegalActionEventEntity, Boolean) -> Unit = { _, _ -> },
+    onDeleteLegalAction: (LegalActionEntity) -> Unit = {},
+    onDeleteLegalActionEvent: (LegalActionEventEntity) -> Unit = {},
+    onExportTenantLegalPdf: (TenantEntity, Boolean, Boolean) -> Unit = { _, _, _ -> }
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -165,61 +184,85 @@ fun TenantDetailScreen(
     val clipboard = LocalClipboardManager.current
     val currency = uiState.settings.currencySymbol
 
-    var selectedSection by remember { mutableStateOf(TenantDetailSection.OVERVIEW) }
-    var showIdFullImage by remember { mutableStateOf(false) }
+    var selectedSection by rememberSaveable { mutableStateOf(TenantDetailSection.OVERVIEW) }
+    var zoomedImagePath by remember { mutableStateOf<String?>(null) }
     var showRenewDialog by remember { mutableStateOf(false) }
     var showVacateDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showNotesDialog by remember { mutableStateOf(false) }
+    var showSecondaryContactDialog by remember { mutableStateOf(false) }
+    var showLegalFormDialog by remember { mutableStateOf(false) }
+    var editingLegalAction by remember { mutableStateOf<LegalActionEntity?>(null) }
+    var timelineTargetAction by remember { mutableStateOf<LegalActionEntity?>(null) }
+    var legalFilterMode by rememberSaveable { mutableStateOf(LegalFilterMode.ALL) }
     val listState = rememberLazyListState()
     val sectionStripScrollState = rememberScrollState()
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = LocalRouteActive.current && isRouteActive,
-        listState = listState,
-        scrollStates = listOf(sectionStripScrollState)
-    ) {
-        selectedSection = TenantDetailSection.OVERVIEW
-        showIdFullImage = false
-        showRenewDialog = false
-        showVacateDialog = false
-        showDeleteDialog = false
-        showNotesDialog = false
-    }
-
     val tenant = uiState.tenants.find { it.id == tenantId }
     if (tenant == null) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.canvasBg)
-                .padding(20.dp),
-            contentAlignment = Alignment.Center
         ) {
-            EmptyStateCard(
-                icon = Icons.Rounded.WarningAmber,
-                title = tr("سجل المستأجر غير متاح", "Tenant Record Unavailable"),
-                subtitle = tr("ربما تم حذف هذا السجل.", "This record may have been deleted."),
-                actionLabel = tr("العودة", "Go Back"),
-                onActionClick = onBack
+            DetailTopBar(
+                title = tr("ملف المستأجر", "Tenant Profile"),
+                onBack = onBack
             )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyStateCard(
+                    icon = Icons.Rounded.WarningAmber,
+                    title = tr("سجل المستأجر غير متاح", "Tenant Record Unavailable"),
+                    subtitle = tr("ربما تم حذف هذا السجل.", "This record may have been deleted."),
+                    actionLabel = tr("العودة", "Go Back"),
+                    onActionClick = onBack
+                )
+            }
         }
         return
     }
 
-    val unit = uiState.units.find { it.id == tenant.unitId }
+    val linkedUnits = remember(uiState.units, tenant.unitId, tenant.linkedUnitIdsJoined) {
+        tenant.allUnitIds.mapNotNull { uid -> uiState.units.find { it.id == uid } }
+    }
+    val unit = linkedUnits.firstOrNull()
     val property = uiState.properties.find { it.id == (unit?.propertyId ?: tenant.propertyId) }
     val customSchedules = remember(uiState.customSchedules, tenant.id) {
-        uiState.customSchedules.filter { it.tenantId == tenant.id }
+        uiState.customSchedules
+            .filter { it.tenantId == tenant.id }
+            .sortedWith(compareBy({ it.dueDateMillis }, { it.id }))
     }
     val tenantPayments = remember(uiState.payments, tenant.id) {
-        uiState.payments.filter { it.tenantId == tenant.id }
+        uiState.payments
+            .filter { it.tenantId == tenant.id }
+            .sortedWith(compareBy({ it.dueDateMillis }, { it.createdAt }, { it.id }))
     }
     val tenantRoles = remember(uiState.personUnitRoles, tenant.id) {
         uiState.personUnitRoles.filter { it.tenantId == tenant.id }
     }
     val tenantImportedAttachments = remember(uiState.importedAttachments, tenant.id) {
         uiState.importedAttachments.filter { it.tenantId == tenant.id }
+    }
+    val tenantInstallments = remember(uiState.scheduledInstallments, tenant.id) {
+        uiState.scheduledInstallments.filter { it.tenantId == tenant.id }
+    }
+    val tenantLegalActions = remember(uiState.legalActions, tenant.id) {
+        uiState.legalActions.filter { it.tenantId == tenant.id }
+    }
+    val activeLegalActions = remember(tenantLegalActions) {
+        tenantLegalActions.filter { !it.isClosed }
+    }
+    val tenantLegalEvents = remember(uiState.legalActionEvents, tenant.id) {
+        uiState.legalActionEvents.filter { it.tenantId == tenant.id }
+    }
+    val linkedPaymentIdsToLegal = remember(tenantLegalActions) {
+        tenantLegalActions.flatMap { it.linkedPaymentIds }.toSet()
     }
 
     val now = System.currentTimeMillis()
@@ -228,41 +271,127 @@ fun TenantDetailScreen(
     val isExpiringSoon = tenant.isActive && tenant.leaseEndMillis >= now && (tenant.leaseEndMillis - now) <= thirtyDays
 
     val extraDocPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onCopyDocumentUri(uri, "tenant_doc") { path, mime ->
-                val updatedList = (tenant.extraDocuments + (path to mime))
-                    .joinToString(";;") { "${it.first}|${it.second}" }
-                onUpdateTenant(tenant.copy(extraDocumentsJoined = updatedList))
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val currentDocs = tenant.extraDocuments.toMutableList()
+            uris.forEach { uri ->
+                onCopyDocumentUri(uri, "tenant_doc") { path, mime ->
+                    if (path.isNotBlank() && currentDocs.none { it.first == path }) {
+                        currentDocs.add(path to mime)
+                        val updatedList = currentDocs.joinToString(";;") { "${it.first}|${it.second}" }
+                        onUpdateTenant(tenant.copy(extraDocumentsJoined = updatedList))
+                    }
+                }
+            }
+        }
+    }
+
+    val idPhotosPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val currentPaths = tenant.allIdDocumentPaths.toMutableList()
+            uris.forEach { uri ->
+                onCopyDocumentUri(uri, "tenant_id") { path, _ ->
+                    if (path.isNotBlank() && path !in currentPaths) {
+                        currentPaths.add(path)
+                        onUpdateTenant(
+                            tenant.copy(
+                                idDocumentPath = currentPaths.firstOrNull().orEmpty(),
+                                idDocumentPathsJoined = currentPaths.joinToString(";;")
+                            )
+                        )
+                    }
+                }
             }
         }
     }
 
     val contractPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onCopyDocumentUri(uri, "tenant_contract") { path, mime ->
-                onUpdateTenant(tenant.copy(contractDocumentPath = path, contractDocumentMime = mime))
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val currentDocs = tenant.allContractDocuments.toMutableList()
+            uris.forEach { uri ->
+                onCopyDocumentUri(uri, "tenant_contract") { path, mime ->
+                    if (path.isNotBlank() && currentDocs.none { it.first == path }) {
+                        currentDocs.add(path to mime)
+                        onUpdateTenant(
+                            tenant.copy(
+                                contractDocumentPath = currentDocs.firstOrNull()?.first.orEmpty(),
+                                contractDocumentMime = currentDocs.firstOrNull()?.second.orEmpty(),
+                                contractDocumentPathsJoined = currentDocs.joinToString(";;") { "${it.first}|${it.second}" }
+                            )
+                        )
+                    }
+                }
             }
         }
     }
 
-    LazyColumn(
-        state = listState,
+    val commercialRegPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val currentDocs = tenant.commercialRegistrationDocuments.toMutableList()
+            uris.forEach { uri ->
+                onCopyDocumentUri(uri, "tenant_commercial_reg") { path, mime ->
+                    if (path.isNotBlank() && currentDocs.none { it.first == path }) {
+                        currentDocs.add(path to mime)
+                        onUpdateTenant(
+                            tenant.copy(
+                                commercialRegistrationPathsJoined = currentDocs.joinToString(";;") { "${it.first}|${it.second}" }
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val unitsLabelText = remember(linkedUnits, lang) {
+        if (linkedUnits.isEmpty()) null
+        else {
+            val joined = linkedUnits.joinToString(if (lang == "en") ", " else "، ") { formatUnitDisplayNumber(it.unitNumber, lang) }
+            if (linkedUnits.size > 1) {
+                if (lang == "en") "Units $joined" else "وحدات $joined"
+            } else {
+                if (lang == "en") "Unit $joined" else "وحدة $joined"
+            }
+        }
+    }
+    val subtitleText = remember(property?.name, unitsLabelText) {
+        listOfNotNull(property?.name, unitsLabelText).joinToString(" • ").ifBlank { null }
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvasBg),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(colors.canvasBg)
     ) {
+        DetailTopBar(
+            title = tenant.fullName,
+            subtitle = subtitleText,
+            onBack = onBack,
+            onEdit = { onEditTenant(tenant) },
+            onDelete = { showDeleteDialog = true },
+            editLabel = tr("تعديل بيانات المستأجر", "Edit Tenant"),
+            deleteLabel = tr("حذف سجل المستأجر", "Delete Tenant"),
+            titleTag = "tenant_detail_title"
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         // 1. Compact Profile Hero Card
         item {
             val heroDaysRemaining = Formatters.daysRemaining(tenant.leaseEndMillis)
-            val attachedDocsCount = (if (tenant.idDocumentPath.isNotBlank()) 1 else 0) +
-                (if (tenant.contractDocumentPath.isNotBlank()) 1 else 0) +
-                tenant.extraDocuments.size
             val propCardColors = resolvePropertyCardColors(
                 colorEnum = property?.cardColorEnum ?: PropertyCardColor.DEFAULT,
                 palette = colors
@@ -288,22 +417,44 @@ fun TenantDetailScreen(
                                     .background(propCardColors.accent.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = tenant.fullName.take(1),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = propCardColors.accent
-                                )
+                                if (tenant.isCompany) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Business,
+                                        contentDescription = tr("شركة", "Company"),
+                                        tint = propCardColors.accent,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = tenant.fullName.take(1),
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = propCardColors.accent
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
-                                Text(
-                                    text = tenant.fullName,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = tenant.fullName,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (tenant.isCompany) {
+                                        StatusPill(
+                                            text = tenant.tenantTypeEnum.localizedLabel(lang),
+                                            containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                                            contentColor = colors.primaryAccent
+                                        )
+                                    }
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -314,16 +465,14 @@ fun TenantDetailScreen(
                                             accentColor = propCardColors.accent,
                                             contentDescription = property.name,
                                             size = 18.dp,
-                                            cornerRadius = 5.dp
+                                            cornerRadius = 5.dp,
+                                            propertyType = property.typeEnum
                                         )
                                     }
                                     Text(
                                         text = listOfNotNull(
                                             property?.name,
-                                            unit?.let {
-                                                val unitNum = formatUnitDisplayNumber(it.unitNumber, lang)
-                                                if (lang == "en") "Unit $unitNum" else "وحدة $unitNum"
-                                            }
+                                            unitsLabelText
                                         ).joinToString(" • ").ifBlank { lLang(lang, "غير مرتبط بوحدة حالياً", "Not currently linked to a unit") },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textMuted,
@@ -421,44 +570,45 @@ fun TenantDetailScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(tr("واتساب", "WhatsApp"), color = colors.primaryAccent)
                         }
-                        OutlinedButton(
-                            onClick = { onEditTenant(tenant) },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.height(46.dp)
-                        ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = tr("تعديل", "Edit"), tint = colors.textPrimary, modifier = Modifier.size(17.dp))
-                        }
                     }
+                }
+            }
+        }
 
-                    // Organized Section Menu Strip
-                    HorizontalDivider(color = colors.border)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(sectionStripScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TenantDetailSection.entries.forEach { sec ->
-                            val isSelected = selectedSection == sec
-                            val badgeSuffix = when (sec) {
-                                TenantDetailSection.DOCUMENTS -> if (attachedDocsCount > 0) " ($attachedDocsCount)" else ""
-                                TenantDetailSection.PAYMENTS -> if (tenantPayments.isNotEmpty()) " (${tenantPayments.size})" else ""
-                                else -> ""
-                            }
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { selectedSection = sec },
-                                label = { Text("${sec.localizedLabel(lang)}$badgeSuffix", maxLines = 1) },
-                                leadingIcon = {
-                                    Icon(sec.icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                colors = emeraldFilterChipColors(),
-                                border = emeraldFilterChipBorder(isSelected),
-                                modifier = Modifier.testTag("tenant_section_${sec.name}")
-                            )
-                        }
+        // Organized Section Menu Strip directly below the Hero Card
+        item {
+            val coreDocsCount = tenant.allIdDocumentPaths.size +
+                tenant.allContractDocuments.size +
+                tenant.commercialRegistrationDocuments.size
+            val attachmentsCount = tenant.extraDocuments.size + tenantImportedAttachments.size
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(sectionStripScrollState)
+                    .testTag("tenant_sections_bar"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TenantDetailSection.entries.forEach { sec ->
+                    val isSelected = selectedSection == sec
+                    val badgeSuffix = when (sec) {
+                        TenantDetailSection.PAYMENTS -> if (tenantPayments.isNotEmpty()) " (${tenantPayments.size})" else ""
+                        TenantDetailSection.DOCUMENTS -> if (coreDocsCount > 0) " ($coreDocsCount)" else ""
+                        TenantDetailSection.ATTACHMENTS -> if (attachmentsCount > 0) " ($attachmentsCount)" else ""
+                        TenantDetailSection.LEGAL_ACTIONS -> if (tenantLegalActions.isNotEmpty()) " (${tenantLegalActions.size})" else ""
+                        else -> ""
                     }
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedSection = sec },
+                        label = { Text("${sec.localizedLabel(lang)}$badgeSuffix", maxLines = 1) },
+                        leadingIcon = {
+                            Icon(sec.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        colors = emeraldFilterChipColors(),
+                        border = emeraldFilterChipBorder(isSelected),
+                        modifier = Modifier.testTag("tenant_section_${sec.name}")
+                    )
                 }
             }
         }
@@ -502,6 +652,58 @@ fun TenantDetailScreen(
         }
 
         if (selectedSection == TenantDetailSection.OVERVIEW) {
+        if (activeLegalActions.isNotEmpty()) {
+            item(key = "tenant_overview_legal_alert") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.amberBackground,
+                    border = BorderStroke(1.dp, colors.amberBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { selectedSection = TenantDetailSection.LEGAL_ACTIONS }
+                        .testTag("tenant_overview_legal_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Gavel, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(22.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (lang == "en") {
+                                        "${activeLegalActions.size} Active Legal Procedure(s)"
+                                    } else {
+                                        "يوجد ${activeLegalActions.size} إجراء قانوني ساري"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.amberText
+                                )
+                                Text(
+                                    text = activeLegalActions.first().let { firstAct ->
+                                        "${firstAct.actionTypeEnum.localizedLabel(lang)} • ${firstAct.statusEnum.localizedLabel(lang)}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Text(
+                            text = tr("فتح القسم", "Open"),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.primaryAccent
+                        )
+                    }
+                }
+            }
+        }
 
         // 2A. Personal & Contact Information Card (Executive 2-Column Tiles)
         item {
@@ -517,11 +719,30 @@ fun TenantDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(tr("البيانات الشخصية والتواصل", "Personal & Contact Information"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                        TextButton(onClick = { onEditTenant(tenant) }) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = tr("البيانات الشخصية والتواصل", "Personal & Contact Information"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(
+                            onClick = { showSecondaryContactDialog = true },
+                            modifier = Modifier.testTag("add_secondary_contact_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = null,
+                                tint = colors.primaryAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("تعديل", "Edit"), color = colors.primaryAccent)
+                            Text(
+                                text = tr("إضافة مسؤول آخر", "Add Another Contact"),
+                                color = colors.primaryAccent
+                            )
                         }
                     }
 
@@ -536,36 +757,89 @@ fun TenantDetailScreen(
                                 Toast.makeText(context, lLang(lang, "تم نسخ رقم الجوال", "Phone number copied"), Toast.LENGTH_SHORT).show()
                             }
                         )
+                        val firstExtraPhone = tenant.extraPhones.firstOrNull().orEmpty()
                         TenantMetricTile(
                             icon = Icons.Rounded.PhoneInTalk,
                             label = tr("جوال إضافي / طوارئ", "Secondary / Emergency"),
-                            value = tenant.secondaryPhone.ifBlank { lLang(lang, "غير مسجل", "Not recorded") },
+                            value = firstExtraPhone.ifBlank { lLang(lang, "غير مسجل", "Not recorded") },
                             modifier = Modifier.weight(1f),
-                            onCopy = if (tenant.secondaryPhone.isNotBlank()) {
+                            onCopy = if (firstExtraPhone.isNotBlank()) {
                                 {
-                                    clipboard.setText(AnnotatedString(tenant.secondaryPhone))
+                                    clipboard.setText(AnnotatedString(firstExtraPhone))
                                     Toast.makeText(context, lLang(lang, "تم نسخ الرقم الإضافي", "Secondary phone copied"), Toast.LENGTH_SHORT).show()
                                 }
                             } else null
                         )
                     }
 
+                    if (tenant.extraPhones.size > 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = tr("أرقام جوال إضافية أخرى", "Additional Phone Numbers"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                tenant.extraPhones.drop(1).forEach { phoneItem ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.canvasBg,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneItem"))
+                                                context.startActivity(dial)
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Phone, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
+                                            Text(phoneItem, style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                                            Icon(
+                                                Icons.Rounded.ContentCopy,
+                                                contentDescription = tr("نسخ", "Copy"),
+                                                tint = colors.primaryAccent,
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable {
+                                                        clipboard.setText(AnnotatedString(phoneItem))
+                                                        Toast.makeText(context, lLang(lang, "تم نسخ الرقم", "Phone copied"), Toast.LENGTH_SHORT).show()
+                                                    }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         TenantMetricTile(
                             icon = Icons.Rounded.Badge,
-                            label = tr("رقم الهوية / الإقامة", "National ID / Iqama"),
+                            label = if (tenant.isCompany) {
+                                tr("السجل التجاري / الرقم الموحد", "CR / Unified No.")
+                            } else {
+                                tr("رقم الهوية / الإقامة", "National ID / Iqama")
+                            },
                             value = tenant.nationalIdNumber.ifBlank { lLang(lang, "غير مسجل", "Not recorded") },
                             modifier = Modifier.weight(1f),
                             onCopy = if (tenant.nationalIdNumber.isNotBlank()) {
                                 {
                                     clipboard.setText(AnnotatedString(tenant.nationalIdNumber))
-                                    Toast.makeText(context, lLang(lang, "تم نسخ رقم الهوية", "ID number copied"), Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, lLang(lang, "تم نسخ الرقم", "Number copied"), Toast.LENGTH_SHORT).show()
                                 }
                             } else null
                         )
                         TenantMetricTile(
                             icon = Icons.Rounded.Cake,
-                            label = tr("تاريخ الميلاد", "Date of Birth"),
+                            label = if (tenant.isCompany) tr("تاريخ التأسيس", "Est. Date") else tr("تاريخ الميلاد", "Date of Birth"),
                             value = tenant.birthDateMillis?.let { Formatters.formatDate(it) } ?: lLang(lang, "غير مسجل", "Not recorded"),
                             modifier = Modifier.weight(1f)
                         )
@@ -607,7 +881,12 @@ fun TenantDetailScreen(
                         }
                     }
 
-                    // Ejar Contract Number Highlight Banner
+                    // Ejar Contract Number & Payment Schedule Progress Banner
+                    val detailScheduleProgress = computeTenantScheduleProgress(
+                        tenantId = tenant.id,
+                        installments = uiState.scheduledInstallments,
+                        payments = tenantPayments
+                    )
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.primaryAccent.copy(alpha = 0.08f),
@@ -624,12 +903,25 @@ fun TenantDetailScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
                                     Text(tr("رقم عقد منصة إيجار", "Ejar Contract Number"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                                    Text(
-                                        text = tenant.ejarContractNumber.ifBlank { lLang(lang, "لم يُضف رقم عقد إيجار بعد", "No Ejar contract number added yet") },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (tenant.ejarContractNumber.isNotBlank()) colors.primaryAccent else colors.textMuted
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = tenant.ejarContractNumber.ifBlank { lLang(lang, "لم يُضف رقم عقد إيجار بعد", "No Ejar contract number added yet") },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (tenant.ejarContractNumber.isNotBlank()) colors.primaryAccent else colors.textMuted
+                                        )
+                                        if (detailScheduleProgress != null && detailScheduleProgress.second > 0) {
+                                            StatusPill(
+                                                text = "${detailScheduleProgress.first}/${detailScheduleProgress.second}",
+                                                containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                                                contentColor = colors.primaryAccent,
+                                                modifier = Modifier.testTag("tenant_detail_schedule_progress_pill")
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             if (tenant.ejarContractNumber.isNotBlank()) {
@@ -707,7 +999,7 @@ fun TenantDetailScreen(
             }
         }
 
-        if (tenantRoles.isNotEmpty()) {
+        if (linkedUnits.isNotEmpty() || tenantRoles.isNotEmpty()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -719,24 +1011,59 @@ fun TenantDetailScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = tr("الوحدات والأدوار المرتبطة", "Linked Units & Roles"),
+                            text = tr("الوحدات والمسؤولون المرتبطون", "Linked Units & Responsible Contacts"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
                         )
+
+                        if (linkedUnits.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                linkedUnits.forEach { u ->
+                                    val propName = uiState.properties.find { it.id == u.propertyId }?.name
+                                    val uNum = formatUnitDisplayNumber(u.unitNumber, lang)
+                                    val chipLabel = listOfNotNull(
+                                        propName,
+                                        if (lang == "en") "Unit $uNum" else "وحدة $uNum"
+                                    ).joinToString(" • ")
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.primaryAccent.copy(alpha = 0.1f),
+                                        border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.25f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Home, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(15.dp))
+                                            Text(chipLabel, style = MaterialTheme.typography.labelMedium, color = colors.primaryAccent)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         tenantRoles.forEach { roleEntry ->
                             val linkedUnit = roleEntry.unitId?.let { uid -> uiState.units.find { it.id == uid } }
                             val linkedProp = linkedUnit?.let { u -> uiState.properties.find { it.id == u.propertyId } }
-                            val unitTitle = if (linkedUnit != null) {
-                                listOfNotNull(linkedProp?.name, formatUnitDisplayNumber(linkedUnit.unitNumber, lang)).joinToString(" • ")
-                            } else {
-                                tr("ملف مستورد", "Imported Record")
+                            val primaryTitle = roleEntry.personName.ifBlank {
+                                if (linkedUnit != null) {
+                                    listOfNotNull(linkedProp?.name, formatUnitDisplayNumber(linkedUnit.unitNumber, lang)).joinToString(" • ")
+                                } else {
+                                    tr("جهة تواصل", "Contact")
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = colors.canvasBg,
                                 border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tenant_role_card_${roleEntry.id}")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
@@ -744,16 +1071,52 @@ fun TenantDetailScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(unitTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                                        if (roleEntry.whatsappLink.isNotBlank()) {
-                                            Text(roleEntry.whatsappLink, style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(primaryTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                        if (roleEntry.phoneOverride.isNotBlank()) {
+                                            Text(roleEntry.phoneOverride, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                        }
+                                        if (roleEntry.notes.isNotBlank()) {
+                                            Text(roleEntry.notes, style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
-                                    StatusPill(
-                                        text = roleEntry.roleEnum.localizedLabel(lang),
-                                        containerColor = colors.primaryAccent.copy(alpha = 0.14f),
-                                        contentColor = colors.primaryAccent
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (roleEntry.phoneOverride.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
+                                                    val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${roleEntry.phoneOverride}"))
+                                                    context.startActivity(dial)
+                                                },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    ReportExporter.shareTextToWhatsApp(
+                                                        context = context,
+                                                        message = "",
+                                                        targetPhone = roleEntry.phoneOverride
+                                                    )
+                                                },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                        StatusPill(
+                                            text = roleEntry.roleEnum.localizedLabel(lang),
+                                            containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                                            contentColor = colors.primaryAccent
+                                        )
+                                        if (onDeletePersonRole != null && roleEntry.roleEnum != UnitPersonRole.TENANT) {
+                                            IconButton(
+                                                onClick = { onDeletePersonRole(roleEntry) },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -761,9 +1124,6 @@ fun TenantDetailScreen(
                 }
             }
         }
-        }
-
-        if (selectedSection == TenantDetailSection.UTILITIES_NOTES) {
         // 2C. Unit Features & Utility Meters Card
         item {
             Surface(
@@ -773,16 +1133,7 @@ fun TenantDetailScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(tr("مميزات الوحدة والمرافق والعدادات", "Amenities & Utility Meters"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                        TextButton(onClick = { onEditTenant(tenant) }) {
-                            Text(tr("تعديل", "Edit"), color = colors.primaryAccent)
-                        }
-                    }
+                    Text(tr("مميزات الوحدة والمرافق والعدادات", "Amenities & Utility Meters"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
 
                     // AC Row
                     UtilityDetailRow(
@@ -910,61 +1261,81 @@ fun TenantDetailScreen(
         }
 
         if (selectedSection == TenantDetailSection.DOCUMENTS) {
-        // 3. Professional National ID Photo & Contract & Documents Card
+        // 3. National ID Photos, Lease Contract Copies, & Commercial Registration
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.border),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tenant_documents_card")
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = tr("الهوية والعقد والمستندات", "ID & Lease Documents"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+
+                    // National ID Photos Section (Multi-Photo)
+                    val idPaths = remember(tenant.idDocumentPathsJoined, tenant.idDocumentPath) {
+                        tenant.allIdDocumentPaths.filter { File(it).exists() }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(tr("الهوية والعقد والمستندات", "ID, Lease & Documents"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                        TextButton(onClick = { extraDocPicker.launch(arrayOf("application/pdf", "image/*")) }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Badge, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(tr("صور الهوية الوطنية / الإقامة", "National ID / Iqama Photos"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        }
+                        TextButton(onClick = {
+                            idPhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }) {
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("إرفاق مستند", "Attach Document"), color = colors.primaryAccent)
+                            Text(tr("إضافة صورة", "Add Photo"), color = colors.primaryAccent)
                         }
                     }
 
-                    // National ID Photo Card
-                    if (tenant.idDocumentPath.isNotBlank() && File(tenant.idDocumentPath).exists()) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.canvasBg,
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { showIdFullImage = true }
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.Badge, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(tr("صورة الهوية الوطنية / الإقامة", "National ID / Iqama Photo"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                    if (idPaths.isNotEmpty()) {
+                        idPaths.forEachIndexed { idx, imgPath ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.canvasBg,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { zoomedImagePath = imgPath }
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (lang == "en") "ID Photo #${idx + 1}" else "صورة الهوية #${idx + 1}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(tr("اضغط للتكبير", "Tap to zoom"), style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent)
                                     }
-                                    Text(tr("اضغط للتكبير", "Tap to zoom"), style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent)
+                                    AsyncImage(
+                                        model = File(imgPath),
+                                        contentDescription = tr("صورة هوية المستأجر", "Tenant ID photo"),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(175.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
                                 }
-                                AsyncImage(
-                                    model = File(tenant.idDocumentPath),
-                                    contentDescription = tr("صورة هوية المستأجر", "Tenant ID photo"),
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(175.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                )
                             }
                         }
                     } else {
@@ -980,57 +1351,83 @@ fun TenantDetailScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(tr("لم يتم إرفاق صورة الهوية بعد", "No ID photo attached yet"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
-                                TextButton(onClick = { onEditTenant(tenant) }) {
+                                TextButton(onClick = {
+                                    idPhotosPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }) {
                                     Text(tr("إرفاق", "Attach"), color = colors.primaryAccent)
                                 }
                             }
                         }
                     }
 
-                    // Contract Document Card
-                    if (tenant.contractDocumentPath.isNotBlank() && File(tenant.contractDocumentPath).exists()) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.primaryAccent.copy(alpha = 0.08f),
-                            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.3f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    val mime = tenant.contractDocumentMime.ifBlank { "*/*" }
-                                    val opened = ReportExporter.openDocumentFile(
-                                        context,
-                                        tenant.contractDocumentPath,
-                                        mime
-                                    )
-                                    if (!opened) {
-                                        Toast.makeText(context, lLang(lang, "تعذر فتح الملف مباشرة، جاري فتح خيارات المشاركة", "Unable to open directly, opening share sheet"), Toast.LENGTH_SHORT).show()
-                                        ReportExporter.shareFile(context, File(tenant.contractDocumentPath), mime, "${lLang(lang, "عقد الإيجار", "Lease Contract")} - ${tenant.fullName}")
+                    HorizontalDivider(color = colors.border)
+
+                    // Contract Documents Section (Multi-File)
+                    val contractList = remember(tenant.contractDocumentPathsJoined, tenant.contractDocumentPath, tenant.contractDocumentMime) {
+                        tenant.allContractDocuments.filter { File(it.first).exists() }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(tr("نسخ عقد الإيجار الموثق", "Signed Lease Copies"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        }
+                        TextButton(onClick = { contractPicker.launch(arrayOf("application/pdf", "image/*")) }) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(tr("إضافة ملف", "Add File"), color = colors.primaryAccent)
+                        }
+                    }
+
+                    if (contractList.isNotEmpty()) {
+                        contractList.forEachIndexed { idx, (cPath, cMime) ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.primaryAccent.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.3f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        val mime = cMime.ifBlank { "*/*" }
+                                        val opened = ReportExporter.openDocumentFile(context, cPath, mime)
+                                        if (!opened) {
+                                            Toast.makeText(context, lLang(lang, "تعذر فتح الملف مباشرة، جاري فتح خيارات المشاركة", "Unable to open directly, opening share sheet"), Toast.LENGTH_SHORT).show()
+                                            ReportExporter.shareFile(context, File(cPath), mime, "${lLang(lang, "عقد الإيجار", "Lease Contract")} - ${tenant.fullName}")
+                                        }
                                     }
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(colors.primary),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.onPrimary)
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.primary),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.onPrimary)
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = if (lang == "en") "Lease Copy #${idx + 1}" else "نسخة العقد #${idx + 1}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = colors.textPrimary
+                                            )
+                                            Text(File(cPath).name, style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(tr("نسخة عقد الإيجار الموثق", "Signed Lease Contract Copy"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                        Text(tr("اضغط لفتح ومعاينة العقد", "Tap to open and preview"), style = MaterialTheme.typography.labelMedium, color = colors.primaryAccent)
-                                    }
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = tr("فتح العقد", "Open contract"), tint = colors.primaryAccent)
                                 }
-                                Icon(Icons.Rounded.OpenInNew, contentDescription = tr("فتح العقد", "Open contract"), tint = colors.primaryAccent)
                             }
                         }
                     } else {
@@ -1046,10 +1443,127 @@ fun TenantDetailScreen(
                         }
                     }
 
+                    // Commercial Registration Documents (if Company or already attached)
+                    val crList = remember(tenant.commercialRegistrationPathsJoined) {
+                        tenant.commercialRegistrationDocuments.filter { File(it.first).exists() }
+                    }
+                    if (tenant.isCompany || crList.isNotEmpty()) {
+                        HorizontalDivider(color = colors.border)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Business, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(tr("ملفات السجل التجاري", "Commercial Registration Files"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            }
+                            TextButton(onClick = { commercialRegPicker.launch(arrayOf("application/pdf", "image/*")) }) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(tr("إضافة السجل", "Add CR"), color = colors.primaryAccent)
+                            }
+                        }
+
+                        if (crList.isNotEmpty()) {
+                            crList.forEachIndexed { idx, (crPath, crMime) ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.canvasBg,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            val mime = crMime.ifBlank { "*/*" }
+                                            val opened = ReportExporter.openDocumentFile(context, crPath, mime)
+                                            if (!opened) {
+                                                Toast.makeText(context, lLang(lang, "تعذر فتح الملف مباشرة، جاري فتح خيارات المشاركة", "Unable to open directly, opening share sheet"), Toast.LENGTH_SHORT).show()
+                                                ReportExporter.shareFile(context, File(crPath), mime, "${lLang(lang, "السجل التجاري", "Commercial Registration")} - ${tenant.fullName}")
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            Icon(Icons.Rounded.Business, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
+                                                Text(
+                                                    text = if (lang == "en") "Commercial Reg. #${idx + 1}" else "السجل التجاري #${idx + 1}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = colors.textPrimary
+                                                )
+                                                Text(File(crPath).name, style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        Icon(Icons.Rounded.OpenInNew, contentDescription = tr("فتح السجل", "Open CR"), tint = colors.primaryAccent)
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { commercialRegPicker.launch(arrayOf("application/pdf", "image/*")) },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tenant_detail_attach_cr_button")
+                            ) {
+                                Icon(Icons.Rounded.Business, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(tr("إرفاق السجل التجاري", "Attach Commercial Registration"), color = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+
+        if (selectedSection == TenantDetailSection.ATTACHMENTS) {
+        // 3B. Extra Documents & Imported Attachments Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tenant_attachments_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(tr("المرفقات والملفات الإضافية", "Attachments & Additional Files"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        TextButton(onClick = { extraDocPicker.launch(arrayOf("application/pdf", "image/*")) }) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(tr("إرفاق ملف", "Attach File"), color = colors.primaryAccent)
+                        }
+                    }
+
+                    if (tenant.extraDocuments.isEmpty() && tenantImportedAttachments.isEmpty()) {
+                        EmptyStateCard(
+                            icon = Icons.Rounded.AttachFile,
+                            title = tr("لا توجد مرفقات مسجلة", "No Attachments Recorded"),
+                            subtitle = tr("يمكنك إرفاق صور، فواتير، أو ملفات PDF مرتبطة بهذا المستأجر.", "You can attach images, invoices, or PDF files linked to this tenant."),
+                            actionLabel = tr("إرفاق ملف", "Attach File"),
+                            onActionClick = { extraDocPicker.launch(arrayOf("application/pdf", "image/*")) }
+                        )
+                    }
+
                     // Extra Documents
                     if (tenant.extraDocuments.isNotEmpty()) {
                         Text(
-                            if (lang == "en") "Additional Documents (${tenant.extraDocuments.size})" else "مستندات إضافية (${tenant.extraDocuments.size})",
+                            if (lang == "en") "Additional Attachments (${tenant.extraDocuments.size})" else "مرفقات إضافية (${tenant.extraDocuments.size})",
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.textPrimary
                         )
@@ -1080,7 +1594,7 @@ fun TenantDetailScreen(
                                         Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = if (lang == "en") "Document #${idx + 1}: $fileName" else "مستند #${idx + 1}: $fileName",
+                                            text = if (lang == "en") "Attachment #${idx + 1}: $fileName" else "مرفق #${idx + 1}: $fileName",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.textPrimary,
                                             maxLines = 1,
@@ -1228,6 +1742,16 @@ fun TenantDetailScreen(
                                 Text(Formatters.formatAmount(pay.amount, currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.primaryAccent)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 PaymentStatusPill(pay.status, pay.statusEnum.localizedLabel(lang))
+                                if (pay.id in linkedPaymentIdsToLegal) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    StatusPill(
+                                        text = tr("مرتبط بإجراء قانوني", "Linked to Legal"),
+                                        containerColor = colors.amberBackground,
+                                        contentColor = colors.amberText,
+                                        borderColor = colors.amberBorder,
+                                        modifier = Modifier.testTag("payment_legal_link_badge_${pay.id}")
+                                    )
+                                }
                             }
                         }
 
@@ -1276,6 +1800,39 @@ fun TenantDetailScreen(
         }
         }
 
+        if (selectedSection == TenantDetailSection.LEGAL_ACTIONS) {
+            tenantLegalActionsSection(
+                tenant = tenant,
+                linkedUnits = linkedUnits,
+                allProperties = uiState.properties,
+                allUnits = uiState.units,
+                tenantInstallments = tenantInstallments,
+                tenantPayments = tenantPayments,
+                legalActions = tenantLegalActions,
+                legalActionEvents = tenantLegalEvents,
+                currency = currency,
+                lang = lang,
+                filterMode = legalFilterMode,
+                onFilterChange = { legalFilterMode = it },
+                onAddNewClick = {
+                    editingLegalAction = null
+                    showLegalFormDialog = true
+                },
+                onEditAction = { act ->
+                    editingLegalAction = act
+                    showLegalFormDialog = true
+                },
+                onAddTimelineEvent = { act ->
+                    timelineTargetAction = act
+                },
+                onDeleteAction = onDeleteLegalAction,
+                onDeleteEvent = onDeleteLegalActionEvent,
+                onExportLegalPdf = { viaWa, viaEmail ->
+                    onExportTenantLegalPdf(tenant, viaWa, viaEmail)
+                }
+            )
+        }
+
         if (selectedSection == TenantDetailSection.ACTIONS) {
         // 5. Contract Lifecycle Actions: Renew, Vacate w/ Reason, Edit, Delete
         item {
@@ -1306,41 +1863,20 @@ fun TenantDetailScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (tenant.isActive) {
                         OutlinedButton(
-                            onClick = { onEditTenant(tenant) },
+                            onClick = { showVacateDialog = true },
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.primaryAccent),
-                            modifier = Modifier.weight(1f).height(48.dp)
+                            border = BorderStroke(1.dp, colors.error),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("tenant_vacate_unit_button")
                         ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.ExitToApp, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(tr("تعديل البيانات", "Edit Details"), color = colors.primaryAccent)
+                            Text(tr("إخلاء الوحدة", "Vacate Unit"), color = colors.error)
                         }
-                        if (tenant.isActive) {
-                            OutlinedButton(
-                                onClick = { showVacateDialog = true },
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, colors.error),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("tenant_vacate_unit_button")
-                            ) {
-                                Icon(Icons.Rounded.ExitToApp, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(tr("إخلاء الوحدة", "Vacate Unit"), color = colors.error)
-                            }
-                        }
-                    }
-
-                    TextButton(
-                        onClick = { showDeleteDialog = true },
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    ) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("حذف سجل المستأجر نهائياً", "Permanently Delete Tenant"), color = colors.error)
                     }
                 }
             }
@@ -1349,10 +1885,45 @@ fun TenantDetailScreen(
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
+    }
+
+    if (showLegalFormDialog) {
+        LegalActionFormDialog(
+            tenant = tenant,
+            linkedUnits = linkedUnits,
+            allProperties = uiState.properties,
+            tenantInstallments = tenantInstallments,
+            tenantPayments = tenantPayments,
+            initialAction = editingLegalAction,
+            currency = currency,
+            onCopyDocumentUri = onCopyDocumentUri,
+            onDismiss = {
+                showLegalFormDialog = false
+                editingLegalAction = null
+            },
+            onSave = { savedAction ->
+                showLegalFormDialog = false
+                editingLegalAction = null
+                onSaveLegalAction(savedAction, null, savedAction.notes)
+            }
+        )
+    }
+
+    timelineTargetAction?.let { targetAction ->
+        LegalTimelineEventDialog(
+            action = targetAction,
+            onCopyDocumentUri = onCopyDocumentUri,
+            onDismiss = { timelineTargetAction = null },
+            onSaveEvent = { newEvent, updateParent ->
+                timelineTargetAction = null
+                onAddLegalActionEvent(newEvent, updateParent)
+            }
+        )
+    }
 
     // Full ID Image Dialog
-    if (showIdFullImage && tenant.idDocumentPath.isNotBlank()) {
-        Dialog(onDismissRequest = { showIdFullImage = false }) {
+    zoomedImagePath?.takeIf { it.isNotBlank() }?.let { imgPath ->
+        Dialog(onDismissRequest = { zoomedImagePath = null }) {
             Surface(shape = RoundedCornerShape(18.dp), color = colors.surface) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -1365,12 +1936,12 @@ fun TenantDetailScreen(
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary
                         )
-                        IconButton(onClick = { showIdFullImage = false }) {
+                        IconButton(onClick = { zoomedImagePath = null }) {
                             Icon(Icons.Rounded.Close, contentDescription = tr("إغلاق", "Close"), tint = colors.textPrimary)
                         }
                     }
                     AsyncImage(
-                        model = File(tenant.idDocumentPath),
+                        model = File(imgPath),
                         contentDescription = tr("صورة الهوية الكاملة", "Full ID Photo"),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -1380,10 +1951,10 @@ fun TenantDetailScreen(
                     )
                     OutlinedButton(
                         onClick = {
-                            val opened = ReportExporter.openDocumentFile(context, tenant.idDocumentPath, "image/*")
+                            val opened = ReportExporter.openDocumentFile(context, imgPath, "image/*")
                             if (!opened) {
                                 Toast.makeText(context, lLang(lang, "لا يوجد عارض صور متاح، جاري فتح المشاركة", "No image viewer available, opening share sheet"), Toast.LENGTH_SHORT).show()
-                                ReportExporter.shareFile(context, File(tenant.idDocumentPath), "image/*", "${lLang(lang, "صورة الهوية", "ID Photo")} - ${tenant.fullName}")
+                                ReportExporter.shareFile(context, File(imgPath), "image/*", "${lLang(lang, "صورة الهوية", "ID Photo")} - ${tenant.fullName}")
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -1400,7 +1971,7 @@ fun TenantDetailScreen(
         var newEndMillis by remember {
             mutableLongStateOf(
                 Calendar.getInstance().apply {
-                    timeInMillis = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
+                    timeInMillis = tenant.leaseEndMillis
                     add(Calendar.YEAR, 1)
                 }.timeInMillis
             )
@@ -1429,7 +2000,7 @@ fun TenantDetailScreen(
                         OutlinedButton(
                             onClick = {
                                 newEndMillis = Calendar.getInstance().apply {
-                                    timeInMillis = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
+                                    timeInMillis = tenant.leaseEndMillis
                                     add(Calendar.MONTH, 6)
                                 }.timeInMillis
                             },
@@ -1438,7 +2009,7 @@ fun TenantDetailScreen(
                         OutlinedButton(
                             onClick = {
                                 newEndMillis = Calendar.getInstance().apply {
-                                    timeInMillis = maxOf(tenant.leaseEndMillis, System.currentTimeMillis())
+                                    timeInMillis = tenant.leaseEndMillis
                                     add(Calendar.YEAR, 1)
                                 }.timeInMillis
                             },
@@ -1658,6 +2229,109 @@ fun TenantDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNotesDialog = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
+            }
+        )
+    }
+
+    if (showSecondaryContactDialog) {
+        var draftContactName by remember(tenant.id) { mutableStateOf("") }
+        var draftSecondaryPhone by remember(tenant.id, tenant.secondaryPhone) { mutableStateOf(tenant.secondaryPhone) }
+        var draftRole by remember(tenant.id) { mutableStateOf(UnitPersonRole.CONTACT_PERSON) }
+        AlertDialog(
+            onDismissRequest = { showSecondaryContactDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 280.dp, max = 560.dp)
+                .imePadding(),
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    tr("إضافة مسؤول آخر", "Add Another Contact"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    EmeraldTextField(
+                        value = draftContactName,
+                        onValueChange = { draftContactName = it },
+                        label = tr("اسم المسؤول / الصفة (اختياري)", "Contact Name / Role (Optional)"),
+                        placeholder = tr("مثال: الكفيل، الوكيل، الأخ...", "e.g., Guarantor, Agent, Relative..."),
+                        imeAction = ImeAction.Next,
+                        testTag = "secondary_contact_name_input"
+                    )
+                    EmeraldTextField(
+                        value = draftSecondaryPhone,
+                        onValueChange = { draftSecondaryPhone = it },
+                        label = tr("رقم الجوال الإضافي", "Secondary Phone Number"),
+                        placeholder = tr("05xxxxxxxx", "05xxxxxxxx"),
+                        keyboardType = KeyboardType.Phone,
+                        imeAction = ImeAction.Done,
+                        testTag = "secondary_contact_phone_input"
+                    )
+                    EmeraldDropdownSelector(
+                        label = tr("الصفة / الدور", "Role"),
+                        selectedText = draftRole.localizedLabel(lang),
+                        options = UnitPersonRole.entries,
+                        optionLabel = { it.localizedLabel(lang) },
+                        onSelect = { draftRole = it }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleanedPhone = draftSecondaryPhone.trim()
+                        val cleanedName = draftContactName.trim()
+                        val updatedNotes = if (cleanedName.isNotBlank() && cleanedPhone.isNotBlank()) {
+                            val entry = if (lang == "en") {
+                                "Additional Contact: $cleanedName ($cleanedPhone)"
+                            } else {
+                                "مسؤول إضافي: $cleanedName ($cleanedPhone)"
+                            }
+                            if (tenant.notes.isBlank()) entry else "${tenant.notes}\n$entry"
+                        } else {
+                            tenant.notes
+                        }
+                        val updatedExtraPhones = (listOf(cleanedPhone) + tenant.extraPhones)
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .joinToString("||")
+                        showSecondaryContactDialog = false
+                        onUpdateTenant(
+                            tenant.copy(
+                                secondaryPhone = cleanedPhone,
+                                additionalPhonesJoined = updatedExtraPhones,
+                                notes = updatedNotes
+                            )
+                        )
+                        if (cleanedName.isNotBlank() || cleanedPhone.isNotBlank()) {
+                            onAddResponsiblePerson?.invoke(
+                                tenant,
+                                ResponsiblePersonDraft(
+                                    name = cleanedName,
+                                    phone = cleanedPhone,
+                                    role = draftRole
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("secondary_contact_save_button")
+                ) {
+                    Text(tr("حفظ", "Save"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSecondaryContactDialog = false }) {
+                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
+                }
             }
         )
     }

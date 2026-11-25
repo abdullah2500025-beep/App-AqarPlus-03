@@ -49,9 +49,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +98,8 @@ import com.example.localization.lLang
 import com.example.localization.localizeDefaultSystemText
 import com.example.localization.localizedLabel
 import com.example.localization.tr
+import com.example.domain.payments.RiyadhDate
+import com.example.notifications.NotificationPlanner
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.AppColors
 import com.example.utils.Formatters
@@ -112,28 +117,30 @@ fun FinancialsScreen(
     onExportPdf: (viaWhatsApp: Boolean) -> Unit,
     onExportExcel: (viaWhatsApp: Boolean) -> Unit,
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    resetTick: Int = 0
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
-    var selectedSection by remember { mutableStateOf(0) } // 0 = Receipts, 1 = Maintenance & Expenses
-    var statusFilter by remember { mutableStateOf<PaymentStatus?>(null) }
-    var categoryFilter by remember { mutableStateOf<PaymentCategory?>(null) }
+    var selectedSection by rememberSaveable { mutableStateOf(0) } // 0 = Receipts, 1 = Maintenance & Expenses
+    var statusFilter by rememberSaveable { mutableStateOf<PaymentStatus?>(null) }
+    var categoryFilter by rememberSaveable { mutableStateOf<PaymentCategory?>(null) }
     var receiptPreview by remember { mutableStateOf<PaymentEntity?>(null) }
 
     val listState = rememberLazyListState()
     val filterRowScrollState = rememberScrollState()
-    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+    var handledResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
 
-    ResetOnRouteLeaveEffect(
-        isRouteActive = effectiveRouteActive,
-        listState = listState,
-        scrollStates = listOf(filterRowScrollState)
-    ) {
-        selectedSection = 0
-        statusFilter = null
-        categoryFilter = null
-        receiptPreview = null
+    LaunchedEffect(resetTick) {
+        if (resetTick != handledResetTick) {
+            handledResetTick = resetTick
+            selectedSection = 0
+            statusFilter = null
+            categoryFilter = null
+            receiptPreview = null
+            filterRowScrollState.animateScrollTo(0)
+            listState.animateScrollToItem(0)
+        }
     }
 
     val currency = uiState.settings.currencySymbol
@@ -757,9 +764,14 @@ private fun ReceiptPreviewSheet(
                             }
                         }
                     }
-                    if (settings.receiptShowLogo && settings.logoPath.isNotBlank() && File(settings.logoPath).exists()) {
+                    val logoFile = remember(settings.receiptShowLogo, settings.logoPath) {
+                        if (settings.receiptShowLogo && settings.logoPath.isNotBlank()) {
+                            File(settings.logoPath).takeIf { it.exists() }
+                        } else null
+                    }
+                    if (logoFile != null) {
                         AsyncImage(
-                            model = File(settings.logoPath),
+                            model = logoFile,
                             contentDescription = tr("شعار الشركة", "Company Logo"),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -1047,9 +1059,18 @@ fun PaymentFormSheet(
         EmeraldDatePickerDialog(
             title = tr("تاريخ الاستحقاق / السند", "Due / Receipt Date"),
             initialDateMillis = dueDateMillis,
+            minYear = 1990,
             onDismiss = { showDatePicker = false },
             onConfirm = { pickedMillis ->
                 dueDateMillis = pickedMillis
+                val now = System.currentTimeMillis()
+                val isPast = NotificationPlanner.startOfDay(pickedMillis) < NotificationPlanner.startOfDay(now) &&
+                    RiyadhDate.fromEpochMillis(pickedMillis) < RiyadhDate.fromEpochMillis(now)
+                if (status == PaymentStatus.PENDING && isPast) {
+                    status = PaymentStatus.OVERDUE
+                } else if (status == PaymentStatus.OVERDUE && !isPast) {
+                    status = PaymentStatus.PENDING
+                }
                 showDatePicker = false
             }
         )

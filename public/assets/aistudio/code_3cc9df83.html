@@ -1,0 +1,597 @@
+<!DOCTYPE html><html dir="rtl" lang="ar"><head></head><body class="bg-[#faf8ff] font-sans antialiased min-h-screen flex items-center justify-center p-4 select-none"><svg aria-hidden="true" class="inline-defs-container" style="position:absolute;width:0;height:0;overflow:hidden"></svg>
+<meta charset="utf-8">
+<meta content="width=device-width, initial-scale=1.0" name="viewport">
+<title>عقار بلس - إجمالي الدخل المحصل</title>
+<!-- Google Fonts: Cairo & Plus Jakarta Sans -->
+<link href="https://fonts.googleapis.com" rel="preconnect">
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+<!-- Tailwind CSS v3 CDN -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<!-- Tailwind Configuration -->
+<script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Cairo', 'Plus Jakarta Sans', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+<style data-purpose="card-gradient">
+    .aqar-card-gradient {
+      background: linear-gradient(155deg, #146342 0%, #0e5035 45%, #073824 100%);
+    }
+    .text-fade {
+      transition: opacity 0.2s ease;
+    }
+    .text-fade.updating {
+      opacity: 0.25;
+    }
+    /* Ambient Breathing Pulse for Area Wave Fill (8% to 15% opacity) */
+    @keyframes financialAreaBreathe {
+      0%, 100% {
+        opacity: 0.09;
+        transform: scaleY(1);
+      }
+      50% {
+        opacity: 0.16;
+        transform: scaleY(1.035);
+      }
+    }
+    .pulse-area-breathe {
+      animation: financialAreaBreathe 4.2s ease-in-out infinite;
+      transform-origin: bottom center;
+      transform-box: fill-box;
+    }
+    /* Smooth continuous radar beam rotation */
+    @keyframes radarBeamRotate {
+      from {
+        transform: rotate(0deg);
+      }
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    .radar-sweep-rotating {
+      animation: radarBeamRotate 10s linear infinite;
+      transform-origin: 110px 65px;
+      transform-box: fill-box;
+    }
+    /* Subtle radar pulse glow */
+    @keyframes radarPulseSoft {
+      0%, 100% {
+        opacity: 0.18;
+        transform: scale(0.97);
+      }
+      50% {
+        opacity: 0.35;
+        transform: scale(1.03);
+      }
+    }
+    .radar-pulse-ambient {
+      animation: radarPulseSoft 5.5s ease-in-out infinite;
+      transform-origin: 110px 65px;
+      transform-box: fill-box;
+    }
+    /* Smooth transition for SVG chart paths */
+    .chart-path {
+      transition: d 0.75s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .chart-dot {
+      transition: cx 0.75s cubic-bezier(0.16, 1, 0.3, 1), cy 0.75s cubic-bezier(0.16, 1, 0.3, 1), x1 0.75s cubic-bezier(0.16, 1, 0.3, 1), x2 0.75s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+  </style>
+<!-- BEGIN: MainContent -->
+<main class="w-full max-w-sm mx-auto" data-purpose="mobile-container">
+<!-- BEGIN: IncomeSummaryCard -->
+<article class="aqar-card-gradient rounded-2xl shadow-[0_16px_36px_-8px_rgba(10,70,44,0.32)] overflow-hidden text-white border border-emerald-400/20 relative group cursor-default transition-all duration-300" data-purpose="total-income-card" id="interactive-card">
+<!-- BEGIN: Dual-Line Dynamic Financial Indicator Background Chart Layer -->
+<div aria-hidden="true" class="absolute inset-0 pointer-events-none overflow-hidden">
+<!-- 1. Radar Matrix: Positioned deepest in the background layer (z-0), soft opacity, with smooth continuous beam rotation and gentle ambient pulse -->
+<div class="absolute inset-0 pointer-events-none overflow-hidden z-0 opacity-30" id="fintech-radar-matrix" style="opacity: 0.14;"><style id="radar-blip-pulse-styles">@keyframes radarBlipPulseEmerald {
+  0% { transform: scale(1); opacity: 0.25; }
+  2.5% { transform: scale(1.35); opacity: 0.95; }
+  6% { transform: scale(1.15); opacity: 0.55; }
+  12% { transform: scale(1); opacity: 0.25; }
+  100% { transform: scale(1); opacity: 0.25; }
+}
+@keyframes radarBlipPulseAmber {
+  0% { transform: scale(1); opacity: 0.25; }
+  2.5% { transform: scale(1.35); opacity: 0.95; }
+  6% { transform: scale(1.15); opacity: 0.55; }
+  12% { transform: scale(1); opacity: 0.25; }
+  100% { transform: scale(1); opacity: 0.25; }
+}
+@keyframes radarSweepRotateSmooth {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.radar-blip-emerald {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: radarBlipPulseEmerald 20s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+.radar-blip-amber {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: radarBlipPulseAmber 20s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+.radar-sweep-rotating {
+  animation: radarSweepRotateSmooth 20s linear infinite;
+  transform-origin: 110px 65px;
+  transform-box: view-box;
+}</style>
+<svg class="w-full h-full" fill="none" preserveAspectRatio="xMidYMid slice" viewBox="0 0 380 240" xmlns="http://www.w3.org/2000/svg"><defs><radialGradient cx="110" cy="65" gradientUnits="userSpaceOnUse" id="radar-core-glow" r="120"><stop offset="0%" stop-color="#34d399" stop-opacity="0.18"></stop><stop offset="50%" stop-color="#10b981" stop-opacity="0.05"></stop><stop offset="100%" stop-color="#047857" stop-opacity="0"></stop></radialGradient><linearGradient gradientUnits="userSpaceOnUse" id="radar-sweep-beam" x1="110" x2="220" y1="65" y2="65"><stop offset="0%" stop-color="#a7f3d0" stop-opacity="0.4"></stop><stop offset="60%" stop-color="#34d399" stop-opacity="0.25"></stop><stop offset="100%" stop-color="#10b981" stop-opacity="0.03"></stop></linearGradient><radialGradient cx="110" cy="65" gradientUnits="userSpaceOnUse" id="radar-sweep-cone" r="110"><stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.3"></stop><stop offset="65%" stop-color="#34d399" stop-opacity="0.1"></stop><stop offset="100%" stop-color="#047857" stop-opacity="0"></stop></radialGradient></defs>
+<!-- Pulsing Core Glow behind rings -->
+<circle class="radar-pulse-ambient" cx="110" cy="65" fill="url(#radar-core-glow)" r="130"></circle>
+<!-- Concentric Range Rings -->
+<circle cx="110" cy="65" fill="none" r="30" stroke="#34d399" stroke-opacity="0.35" stroke-width="0.8"></circle>
+<circle cx="110" cy="65" fill="none" r="65" stroke="#6ee7b7" stroke-dasharray="3 3" stroke-opacity="0.28" stroke-width="0.8"></circle>
+<circle cx="110" cy="65" fill="none" r="105" stroke="#34d399" stroke-opacity="0.22" stroke-width="0.8"></circle>
+<circle cx="110" cy="65" fill="none" r="145" stroke="#10b981" stroke-dasharray="4 4" stroke-opacity="0.15" stroke-width="0.75"></circle>
+<!-- Subtle Axis Crosshairs -->
+<line stroke="#6ee7b7" stroke-opacity="0.25" stroke-width="0.75" x1="0" x2="250" y1="65" y2="65"></line>
+<line stroke="#6ee7b7" stroke-opacity="0.25" stroke-width="0.75" x1="110" x2="110" y1="0" y2="190"></line>
+<line stroke="#34d399" stroke-dasharray="2 3" stroke-opacity="0.18" stroke-width="0.65" x1="30" x2="190" y1="145" y2="-15"></line>
+<!-- Smooth Continuous Rotating Radar Beam with prominent sector cone & lead beam line -->
+<g class="radar-sweep-rotating" style="transform-origin: 110px 65px; transform-box: view-box; animation: 20s linear 0s infinite normal none running radarSweepRotateSmooth;">
+<path d="M 110 65 L 216 26 A 110 110 0 0 1 220 65 Z" fill="url(#radar-sweep-cone)" opacity="0.3"></path>
+<line stroke="url(#radar-sweep-beam)" stroke-linecap="round" stroke-width="1.8" x1="110" x2="220" y1="65" y2="65"></line>
+</g>
+<!-- Center Radar Hub -->
+<circle cx="110" cy="65" fill="#6ee7b7" r="2.5"></circle>
+<circle cx="110" cy="65" fill="none" r="6" stroke="#a7f3d0" stroke-opacity="0.55" stroke-width="0.8"></circle>
+<!-- Blip 1: 0° (Right horizontal axis, r=65px at cx=175, cy=65) - Emerald, Delay 0s -->
+<g class="radar-blip-emerald" style="animation-delay: 0s;">
+<circle cx="175" cy="65" fill="#34d399" r="2.5"></circle>
+<circle cx="175" cy="65" fill="none" r="5.5" stroke="#6ee7b7" stroke-opacity="0.65" stroke-width="0.8"></circle>
+</g>
+<!-- Blip 2: ~45° (Southeast, r=65px at cx=156, cy=111) - Warm Amber / Overdue Data Blip, Delay ~2.5s -->
+<g class="radar-blip-amber" style="animation-delay: 2.5s;">
+<circle cx="156" cy="111" fill="#fbbf24" r="2.5"></circle>
+<circle cx="156" cy="111" fill="none" r="5.5" stroke="#f59e0b" stroke-opacity="0.65" stroke-width="0.8"></circle>
+</g>
+<!-- Blip 3: 90° (South vertical axis, r=65px at cx=110, cy=130) - Emerald, Delay 5s -->
+<g class="radar-blip-emerald" style="animation-delay: 5s;">
+<circle cx="110" cy="130" fill="#6ee7b7" r="2.2"></circle>
+<circle cx="110" cy="130" fill="none" r="5" stroke="#34d399" stroke-opacity="0.55" stroke-width="0.75"></circle>
+</g>
+<!-- Blip 4: 180° (West horizontal axis, r=50px at cx=60, cy=65) - Amber/Gold, Delay 10s -->
+<g class="radar-blip-amber" style="animation-delay: 10s;">
+<circle cx="60" cy="65" fill="#fbbf24" r="2.2"></circle>
+<circle cx="60" cy="65" fill="none" r="4.8" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="0.7"></circle>
+</g>
+<!-- Blip 5: ~245° (Northwest, r=48px at cx=80, cy=28) - Emerald, Delay 13.5s -->
+<g class="radar-blip-emerald" style="animation-delay: 13.5s;">
+<circle cx="80" cy="28" fill="#34d399" r="2.2"></circle>
+<circle cx="80" cy="28" fill="none" r="4.8" stroke="#6ee7b7" stroke-opacity="0.55" stroke-width="0.7"></circle>
+</g>
+<!-- Blip 6: ~340° (Northeast, r=105px at cx=208, cy=29) - Emerald Collection Blip, Delay 18.8s -->
+<g class="radar-blip-emerald" style="animation-delay: 18.8s;">
+<circle cx="208" cy="29" fill="#6ee7b7" r="2.5"></circle>
+<circle cx="208" cy="29" fill="none" r="5.5" stroke="#34d399" stroke-opacity="0.6" stroke-width="0.75"></circle>
+</g></svg>
+</div>
+<!-- 2. Financial Waves / Indicator Backdrop positioned above Radar (z-10 relative inside background container) -->
+<div class="absolute inset-0 pointer-events-none overflow-hidden opacity-30 z-10" id="financial-pulse-container">
+<svg class="w-full h-full" fill="none" preserveAspectRatio="none" viewBox="0 0 380 240" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<!-- Technical Grid Pattern -->
+<pattern height="20" id="tech-grid-pattern" patternUnits="userSpaceOnUse" width="20">
+<path d="M 20 0 L 0 0 0 20" fill="none" stroke="#34d399" stroke-opacity="0.12" stroke-width="0.5"></path>
+</pattern>
+<!-- Collected Curve Gradient Fill -->
+<linearGradient id="collected-area-gradient" x1="0%" x2="0%" y1="0%" y2="100%">
+<stop offset="0%" stop-color="#34d399" stop-opacity="0.35"></stop>
+<stop offset="65%" stop-color="#10b981" stop-opacity="0.08"></stop>
+<stop offset="100%" stop-color="#047857" stop-opacity="0"></stop>
+</linearGradient>
+<!-- Financial Pulse Harmonic Gradient (Ambient luminous wave) -->
+<linearGradient id="pulse-harmonic-gradient" x1="0%" x2="100%" y1="0%" y2="0%">
+<stop offset="0%" stop-color="#10b981" stop-opacity="0.15"></stop>
+<stop offset="50%" stop-color="#34d399" stop-opacity="0.4"></stop>
+<stop offset="100%" stop-color="#6ee7b7" stop-opacity="0.15"></stop>
+</linearGradient>
+<!-- Due/Pending Curve Gradient Fill -->
+<linearGradient id="pending-area-gradient" x1="0%" x2="0%" y1="0%" y2="100%">
+<stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22"></stop>
+<stop offset="100%" stop-color="#d97706" stop-opacity="0"></stop>
+</linearGradient>
+</defs>
+<!-- Subtle Matrix Grid -->
+<rect fill="url(#tech-grid-pattern)" height="100%" width="100%"></rect>
+<!-- 1. Ambient Financial Pulse Area Wave Fill -->
+<path class="chart-path pulse-area-breathe pointer-events-none" d="M 0 170 C 60 160, 110 135, 170 120 C 230 105, 290 85, 380 75 L 380 240 L 0 240 Z" fill="url(#pulse-harmonic-gradient)" id="financial-pulse-wave"></path>
+<!-- 2. Trajectory Fill Areas -->
+<path class="chart-path" d="M 0 170 C 60 160, 110 135, 170 120 C 230 105, 290 85, 380 75 L 380 240 L 0 240 Z" fill="url(#collected-area-gradient)" id="collected-fill-area"></path>
+<path class="chart-path" d="M 0 195 C 65 190, 120 175, 190 165 C 260 155, 310 148, 380 135 L 380 240 L 0 240 Z" fill="url(#pending-area-gradient)" id="pending-fill-area"></path>
+<!-- Dual-Line Indicator Curves -->
+<!-- Due / Pending Curve (Amber/Gold #f59e0b) -->
+<path class="chart-path" d="M 0 195 C 65 190, 120 175, 190 165 C 260 155, 310 148, 380 135" fill="none" id="pending-curve-line" stroke="#fbbf24" stroke-dasharray="3 3" stroke-linecap="round" stroke-opacity="0.85" stroke-width="1.8"></path>
+<!-- Collected Primary Curve (Emerald Green #34d399) -->
+<path class="chart-path" d="M 0 170 C 60 160, 110 135, 170 120 C 230 105, 290 85, 380 75" fill="none" id="collected-curve-line" stroke="#34d399" stroke-linecap="round" stroke-opacity="0.95" stroke-width="2.2"></path>
+<!-- Static Reference Dot Markers without glow / flash -->
+<circle class="chart-dot" cx="290" cy="148" fill="#fbbf24" id="pending-peak-dot" r="3.5" stroke="#ffffff" stroke-width="1"></circle>
+<circle class="chart-dot" cx="290" cy="90" fill="#34d399" id="collected-peak-dot" r="4" stroke="#ffffff" stroke-width="1.2"></circle>
+<circle class="chart-dot" cx="170" cy="120" fill="#a7f3d0" id="collected-mid-dot" r="2.8" stroke="#34d399" stroke-width="0.8"></circle>
+<!-- Vertical Target Ray -->
+<line class="chart-dot" id="gauge-target-line" stroke="#6ee7b7" stroke-dasharray="2 3" stroke-opacity="0.45" stroke-width="1" x1="290" x2="290" y1="90" y2="200"></line>
+</svg>
+</div>
+</div>
+<!-- END: Dual-Line Dynamic Financial Indicator Background Chart Layer -->
+<!-- Card Body with balanced luxurious padding -->
+<div class="relative z-10 p-5">
+<!-- BEGIN: CardHeader -->
+<header class="flex items-start justify-between gap-3">
+<!-- Right Side: Wallet Icon, Title & Main Amount -->
+<div class="flex items-start gap-3 min-w-0">
+<!-- Refined Wallet Icon Badge -->
+<div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-300/25 flex items-center justify-center shrink-0 mt-0.5">
+<svg aria-hidden="true" class="w-5 h-5 text-emerald-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+<path d="M21 12V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2h14a2 2 0 002-2v-2" stroke-linecap="round" stroke-linejoin="round"></path>
+<path d="M16 12h5m-2 0a1 1 0 11-2 0 1 1 0 012 0z" stroke-linecap="round" stroke-linejoin="round"></path>
+<path d="M3 9a2 2 0 012-2h14" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+<div class="flex flex-col min-w-0">
+<h1 class="text-xs font-semibold text-emerald-100/90 tracking-wide">
+  إجمالي الدخل المحصل
+</h1>
+<div class="mt-1 flex items-baseline gap-1.5" dir="ltr">
+<span class="text-sm font-semibold text-emerald-200/90 font-['Cairo']">ر.س</span>
+<span class="text-3xl font-extrabold tracking-tight text-white font-['Cairo']" id="main-income-amount">66,025</span>
+</div>
+</div>
+</div>
+<!-- Left Side: Integrated Segmented Pill & Clean Date Selector -->
+<div class="flex flex-col items-end shrink-0" data-purpose="period-selector-container"><div class="bg-black/35 backdrop-blur-md border border-white/10 rounded-xl p-1 flex flex-col items-stretch shadow-inner"><div class="inline-flex items-center gap-0.5" role="tablist"><button aria-selected="true" class="px-3 py-1 rounded-lg border text-[11px] whitespace-nowrap transition-all duration-200 focus:outline-none cursor-pointer bg-emerald-400/25 text-white font-semibold border-emerald-400/30" id="toggle-monthly" onclick="setTimeout(function(){ document.getElementById('collected-peak-dot').setAttribute('cy', '90'); document.getElementById('gauge-target-line').setAttribute('y1', '90'); }, 0)" type="button">شهري</button><button aria-selected="false" class="px-3 py-1 rounded-lg border text-[11px] whitespace-nowrap transition-all duration-200 focus:outline-none cursor-pointer text-emerald-200/70 font-medium border-transparent hover:text-white" id="toggle-yearly" onclick="setTimeout(function(){ document.getElementById('collected-peak-dot').setAttribute('cy', '30'); document.getElementById('gauge-target-line').setAttribute('y1', '30'); }, 0)" type="button">سنوي</button></div><div class="border-t border-white/10 mt-1 pt-1 px-1 flex items-center justify-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span><span class="text-[10px] font-medium tracking-tight whitespace-nowrap text-emerald-200/90 text-fade" id="period-date-label">اليوم، 18 نوفمبر</span></div></div></div>
+</header>
+<!-- END: CardHeader -->
+<!-- Classic Clean Collection Progress Bar -->
+<div class="mt-4 pt-1" data-purpose="collection-rate-progress">
+<div class="flex items-center justify-between text-xs mb-1.5">
+<div class="flex items-center gap-1.5">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+<span class="text-[12px] font-medium text-emerald-100/90 text-fade" id="progress-rate-title">نسبة التحصيل الشهري</span>
+</div>
+<div class="flex items-center gap-1 text-[12px] font-bold text-white" dir="ltr">
+<span class="text-emerald-300 font-extrabold" id="progress-percentage-label">89%</span>
+<span class="text-emerald-200/70 font-normal text-[11px] flex items-center gap-1" id="progress-target-container">
+<span>(الهدف:</span>
+<span id="progress-target-num">74,225</span>
+<span>ر.س)</span>
+</span>
+</div>
+</div>
+<div class="w-full h-2 rounded-full bg-black/30 overflow-hidden p-0.5 border border-white/10 backdrop-blur-sm">
+<div class="h-full rounded-full bg-gradient-to-r from-emerald-400 to-emerald-300 transition-all duration-700 ease-out" id="progress-fill-bar" style="width: 89%;"></div>
+</div>
+</div>
+<!-- BEGIN: IncomeBreakdownGrid -->
+<section class="grid grid-cols-2 items-center relative pt-1 mt-4" data-purpose="income-breakdown">
+<!-- Vertical Divider between columns -->
+<div aria-hidden="true" class="absolute inset-y-1 left-1/2 w-px bg-white/15 -translate-x-1/2"></div>
+<!-- Right Column: Collected This Month / Year -->
+<div class="flex items-center gap-2.5 pl-2">
+<!-- Light Green Downward Arrow Icon -->
+<div class="w-9 h-9 rounded-full bg-emerald-400/15 border border-emerald-400/25 flex items-center justify-center shrink-0">
+<svg aria-hidden="true" class="w-4 h-4 text-emerald-300" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+<path d="M19 14l-7 7m0 0l-7-7m7 7V3" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+<div class="flex flex-col min-w-0">
+<span class="text-[11px] font-medium text-emerald-100/80 truncate text-fade" id="collected-period-label">تحصيل هذا الشهر</span>
+<div class="mt-0.5 flex items-baseline gap-1" dir="ltr">
+<span class="text-[11px] font-medium text-emerald-100/80">ر.س</span>
+<span class="text-sm font-bold text-white" id="collected-period-amount">2,125</span>
+</div>
+</div>
+</div>
+<!-- Left Column: Due / Overdue -->
+<div class="flex items-center gap-2.5 pr-3">
+<!-- Amber/Gold Upward Arrow Icon -->
+<div class="w-9 h-9 rounded-full bg-amber-400/15 border border-amber-400/25 flex items-center justify-center shrink-0">
+<svg aria-hidden="true" class="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+<path d="M5 10l7-7m0 0l7 7m-7-7v18" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</div>
+<div class="flex flex-col min-w-0">
+<span class="text-[11px] font-medium text-emerald-100/80 truncate text-fade" id="pending-period-label">مستحق / متأخر</span>
+<div class="mt-0.5 flex items-baseline gap-1" dir="ltr">
+<span class="text-[11px] font-medium text-emerald-100/80">ر.س</span>
+<span class="text-sm font-bold text-white" id="pending-period-amount">8,200</span>
+</div>
+</div>
+</div>
+</section>
+<!-- END: IncomeBreakdownGrid -->
+</div>
+<!-- BEGIN: CardFooterAction -->
+<a class="relative z-10 flex items-center justify-between px-5 py-3.5 bg-[#062c1d]/90 hover:bg-[#052518] active:bg-[#041d13] transition-colors duration-200 border-t border-white/10 group backdrop-blur-sm" data-purpose="view-report-action" href="#financial-report">
+<span class="text-xs font-semibold text-emerald-50/95">
+  عرض السندات والتقرير المالي المفصل
+</span>
+<!-- Left-pointing Chevron Icon -->
+<svg aria-hidden="true" class="w-4 h-4 text-emerald-200/90 transform group-hover:-translate-x-1 transition-transform duration-200" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+<path d="M15 19l-7-7 7-7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+</a>
+<!-- END: CardFooterAction -->
+</article>
+<!-- END: IncomeSummaryCard -->
+</main>
+<!-- END: MainContent -->
+<script>
+  document.addEventListener('DOMContentLoaded', function() {
+    // Numeric and text dataset for monthly and annual states
+    const periodData = {
+      monthly: {
+        dateLabel: 'اليوم، 18 نوفمبر',
+        mainIncome: 66025,
+        progressTitle: 'نسبة التحصيل الشهري',
+        percentage: 89,
+        targetGoal: 74225,
+        collectedLabel: 'تحصيل هذا الشهر',
+        collectedAmount: 2125,
+        pendingLabel: 'مستحق / متأخر',
+        pendingAmount: 8200,
+        collectedLine: 'M 0 170 C 60 160, 110 135, 170 120 C 230 105, 290 85, 380 75',
+        collectedArea: 'M 0 170 C 60 160, 110 135, 170 120 C 230 105, 290 85, 380 75 L 380 240 L 0 240 Z',
+        pulseWaveArea: 'M 0 170 C 60 160, 110 135, 170 120 C 230 105, 290 85, 380 75 L 380 240 L 0 240 Z',
+        pendingLine: 'M 0 195 C 65 190, 120 175, 190 165 C 260 155, 310 148, 380 135',
+        pendingArea: 'M 0 195 C 65 190, 120 175, 190 165 C 260 155, 310 148, 380 135 L 380 240 L 0 240 Z',
+        collectedPeak: { cx: 290, cy: 85 },
+        collectedMid: { cx: 170, cy: 120 },
+        pendingPeak: { cx: 290, cy: 148 },
+        gaugeX: 290
+      },
+      yearly: {
+        dateLabel: 'العام الحالي، 2026',
+        mainIncome: 792300,
+        progressTitle: 'نسبة التحصيل السنوي',
+        percentage: 94,
+        targetGoal: 842000,
+        collectedLabel: 'تحصيل هذا العام',
+        collectedAmount: 25500,
+        pendingLabel: 'مستحق / متأخر',
+        pendingAmount: 49700,
+        collectedLine: 'M 0 185 C 70 130, 140 85, 210 55 C 270 38, 330 30, 380 25',
+        collectedArea: 'M 0 185 C 70 130, 140 85, 210 55 C 270 38, 330 30, 380 25 L 380 240 L 0 240 Z',
+        pulseWaveArea: 'M 0 185 C 70 130, 140 85, 210 55 C 270 38, 330 30, 380 25 L 380 240 L 0 240 Z',
+        pendingLine: 'M 0 192 C 80 175, 150 162, 220 142 C 280 128, 330 118, 380 108',
+        pendingArea: 'M 0 192 C 80 175, 150 162, 220 142 C 280 128, 330 118, 380 108 L 380 240 L 0 240 Z',
+        collectedPeak: { cx: 330, cy: 30 },
+        collectedMid: { cx: 210, cy: 55 },
+        pendingPeak: { cx: 330, cy: 118 },
+        gaugeX: 330
+      }
+    };
+
+    // Current animated numeric state tracker
+    const currentValues = {
+      mainIncome: 66025,
+      percentage: 89,
+      targetGoal: 74225,
+      collectedAmount: 2125,
+      pendingAmount: 8200
+    };
+
+    const btnMonthly = document.getElementById('toggle-monthly');
+    const btnYearly = document.getElementById('toggle-yearly');
+
+    // Dynamic numeric nodes
+    const mainIncomeElem = document.getElementById('main-income-amount');
+    const progressPercentageLabelElem = document.getElementById('progress-percentage-label');
+    const progressTargetNumElem = document.getElementById('progress-target-num');
+    const progressFillBarElem = document.getElementById('progress-fill-bar');
+    const collectedPeriodAmountElem = document.getElementById('collected-period-amount');
+    const pendingPeriodAmountElem = document.getElementById('pending-period-amount');
+
+    // Text labels that cross-fade
+    const periodDateLabelElem = document.getElementById('period-date-label');
+    const progressRateTitleElem = document.getElementById('progress-rate-title');
+    const collectedPeriodLabelElem = document.getElementById('collected-period-label');
+    const pendingPeriodLabelElem = document.getElementById('pending-period-label');
+
+    // SVG elements
+    const pulseWaveElem = document.getElementById('financial-pulse-wave');
+    const collectedLineElem = document.getElementById('collected-curve-line');
+    const collectedAreaElem = document.getElementById('collected-fill-area');
+    const pendingLineElem = document.getElementById('pending-curve-line');
+    const pendingAreaElem = document.getElementById('pending-fill-area');
+    const collectedPeakDotElem = document.getElementById('collected-peak-dot');
+    const collectedMidDotElem = document.getElementById('collected-mid-dot');
+    const pendingPeakDotElem = document.getElementById('pending-peak-dot');
+    const gaugeTargetLineElem = document.getElementById('gauge-target-line');
+
+    const textElementsToFade = [
+      periodDateLabelElem,
+      progressRateTitleElem,
+      collectedPeriodLabelElem,
+      pendingPeriodLabelElem
+    ];
+
+    const activeClasses = ['bg-emerald-400/25', 'text-white', 'font-semibold', 'border-emerald-400/30'];
+    const inactiveClasses = ['text-emerald-200/70', 'font-medium', 'border-transparent', 'hover:text-white'];
+
+    let currentPeriod = 'monthly';
+    let activeAnimationId = null;
+
+    // Helper: Standard comma formatting
+    function formatNumber(num) {
+      return Math.round(num).toLocaleString('en-US');
+    }
+
+    // Smooth easeOutExpo easing function for counter
+    function easeOutExpo(x) {
+      return x === 1 ? 1 : 1 - Math.pow(2, -10 * x);
+    }
+
+    // Clean number animation without any flashes, glows, or text-shadow pulses
+    function animateCounters(targetVals, duration) {
+      if (activeAnimationId) {
+        cancelAnimationFrame(activeAnimationId);
+        activeAnimationId = null;
+      }
+
+      const startVals = {
+        mainIncome: currentValues.mainIncome,
+        percentage: currentValues.percentage,
+        targetGoal: currentValues.targetGoal,
+        collectedAmount: currentValues.collectedAmount,
+        pendingAmount: currentValues.pendingAmount
+      };
+
+      const startTime = performance.now();
+
+      function step(currentTime) {
+        const elapsed = currentTime - startTime;
+        const progress = Math.min(elapsed / duration, 1);
+        const eased = easeOutExpo(progress);
+
+        // Interpolate values cleanly
+        currentValues.mainIncome = startVals.mainIncome + (targetVals.mainIncome - startVals.mainIncome) * eased;
+        currentValues.percentage = startVals.percentage + (targetVals.percentage - startVals.percentage) * eased;
+        currentValues.targetGoal = startVals.targetGoal + (targetVals.targetGoal - startVals.targetGoal) * eased;
+        currentValues.collectedAmount = startVals.collectedAmount + (targetVals.collectedAmount - startVals.collectedAmount) * eased;
+        currentValues.pendingAmount = startVals.pendingAmount + (targetVals.pendingAmount - startVals.pendingAmount) * eased;
+
+        // Render solid formatted numbers
+        if (mainIncomeElem) mainIncomeElem.textContent = formatNumber(currentValues.mainIncome);
+        if (progressPercentageLabelElem) progressPercentageLabelElem.textContent = Math.round(currentValues.percentage) + '%';
+        if (progressTargetNumElem) progressTargetNumElem.textContent = formatNumber(currentValues.targetGoal);
+        if (collectedPeriodAmountElem) collectedPeriodAmountElem.textContent = formatNumber(currentValues.collectedAmount);
+        if (pendingPeriodAmountElem) pendingPeriodAmountElem.textContent = formatNumber(currentValues.pendingAmount);
+
+        // Update progress bar
+        if (progressFillBarElem) progressFillBarElem.style.width = currentValues.percentage.toFixed(1) + '%';
+
+        if (progress < 1) {
+          activeAnimationId = requestAnimationFrame(step);
+        } else {
+          // Snap strictly to targets at end with zero flash
+          currentValues.mainIncome = targetVals.mainIncome;
+          currentValues.percentage = targetVals.percentage;
+          currentValues.targetGoal = targetVals.targetGoal;
+          currentValues.collectedAmount = targetVals.collectedAmount;
+          currentValues.pendingAmount = targetVals.pendingAmount;
+
+          if (mainIncomeElem) mainIncomeElem.textContent = formatNumber(targetVals.mainIncome);
+          if (progressPercentageLabelElem) progressPercentageLabelElem.textContent = targetVals.percentage + '%';
+          if (progressTargetNumElem) progressTargetNumElem.textContent = formatNumber(targetVals.targetGoal);
+          if (collectedPeriodAmountElem) collectedPeriodAmountElem.textContent = formatNumber(targetVals.collectedAmount);
+          if (pendingPeriodAmountElem) pendingPeriodAmountElem.textContent = formatNumber(targetVals.pendingAmount);
+          if (progressFillBarElem) progressFillBarElem.style.width = targetVals.percentage + '%';
+          activeAnimationId = null;
+        }
+      }
+
+      activeAnimationId = requestAnimationFrame(step);
+    }
+
+    function setPeriod(period) {
+      if (currentPeriod === period) return;
+      currentPeriod = period;
+
+      const data = periodData[period];
+
+      // Update button visual styles
+      if (period === 'monthly') {
+        btnMonthly.classList.remove(...inactiveClasses);
+        btnMonthly.classList.add(...activeClasses);
+        btnMonthly.setAttribute('aria-selected', 'true');
+
+        btnYearly.classList.remove(...activeClasses);
+        btnYearly.classList.add(...inactiveClasses);
+        btnYearly.setAttribute('aria-selected', 'false');
+      } else {
+        btnYearly.classList.remove(...inactiveClasses);
+        btnYearly.classList.add(...activeClasses);
+        btnYearly.setAttribute('aria-selected', 'true');
+
+        btnMonthly.classList.remove(...activeClasses);
+        btnMonthly.classList.add(...inactiveClasses);
+        btnMonthly.setAttribute('aria-selected', 'false');
+      }
+
+      // Update SVG Indicator curves and nodes smoothly
+      if (pulseWaveElem && data.pulseWaveArea) {
+        pulseWaveElem.setAttribute('d', data.pulseWaveArea);
+      }
+      if (collectedLineElem && data.collectedLine) {
+        collectedLineElem.setAttribute('d', data.collectedLine);
+      }
+      if (collectedAreaElem && data.collectedArea) {
+        collectedAreaElem.setAttribute('d', data.collectedArea);
+      }
+      if (pendingLineElem && data.pendingLine) {
+        pendingLineElem.setAttribute('d', data.pendingLine);
+      }
+      if (pendingAreaElem && data.pendingArea) {
+        pendingAreaElem.setAttribute('d', data.pendingArea);
+      }
+      if (collectedPeakDotElem && data.collectedPeak) {
+        collectedPeakDotElem.setAttribute('cx', data.collectedPeak.cx);
+        collectedPeakDotElem.setAttribute('cy', data.collectedPeak.cy);
+      }
+      if (collectedMidDotElem && data.collectedMid) {
+        collectedMidDotElem.setAttribute('cx', data.collectedMid.cx);
+        collectedMidDotElem.setAttribute('cy', data.collectedMid.cy);
+      }
+      if (pendingPeakDotElem && data.pendingPeak) {
+        pendingPeakDotElem.setAttribute('cx', data.pendingPeak.cx);
+        pendingPeakDotElem.setAttribute('cy', data.pendingPeak.cy);
+      }
+      if (gaugeTargetLineElem && data.gaugeX) {
+        gaugeTargetLineElem.setAttribute('x1', data.gaugeX);
+        gaugeTargetLineElem.setAttribute('x2', data.gaugeX);
+      }
+
+      // Smoothly cross-fade text labels while numbers count
+      textElementsToFade.forEach(function(el) {
+        if (el) el.classList.add('updating');
+      });
+
+      setTimeout(function() {
+        if (periodDateLabelElem) periodDateLabelElem.textContent = data.dateLabel;
+        if (progressRateTitleElem) progressRateTitleElem.textContent = data.progressTitle;
+        if (collectedPeriodLabelElem) collectedPeriodLabelElem.textContent = data.collectedLabel;
+        if (pendingPeriodLabelElem) pendingPeriodLabelElem.textContent = data.pendingLabel;
+
+        textElementsToFade.forEach(function(el) {
+          if (el) el.classList.remove('updating');
+        });
+      }, 140);
+
+      // Trigger 700ms clean, solid dynamic number counter (no glow or flash)
+      animateCounters({
+        mainIncome: data.mainIncome,
+        percentage: data.percentage,
+        targetGoal: data.targetGoal,
+        collectedAmount: data.collectedAmount,
+        pendingAmount: data.pendingAmount
+      }, 700);
+    }
+
+    if (btnMonthly) {
+      btnMonthly.addEventListener('click', function(e) {
+        e.preventDefault();
+        setPeriod('monthly');
+      });
+    }
+
+    if (btnYearly) {
+      btnYearly.addEventListener('click', function(e) {
+        e.preventDefault();
+        setPeriod('yearly');
+      });
+    }
+  });
+</script>
+
+
+</body></html>

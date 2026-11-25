@@ -972,22 +972,12 @@ class PropertyUnitWorkflowRobolectricTest {
         composeTestRule.onNodeWithText("عقار").assertIsDisplayed()
         composeTestRule.onNodeWithText("وحدات").assertIsDisplayed()
 
-        // Switch to Units view -> clean architectural matrix grouped by property; tapping unit opens floating quick bar with Assign action
+        // Switch to Units view -> units grouped by property & collapsible/expandable simply via header click
         composeTestRule.onNodeWithTag("units_view_grid").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("units_group_1").assertIsDisplayed()
         composeTestRule.onNodeWithTag("units_group_content_1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("unit_grid_card_11").assertIsDisplayed()
-        assertTrue(composeTestRule.onAllNodesWithTag("unit_grid_assign_11").fetchSemanticsNodes().isEmpty())
-
-        composeTestRule.onNodeWithTag("unit_grid_card_11").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("selected_unit_quick_bar_11").assertIsDisplayed()
         composeTestRule.onNodeWithTag("unit_grid_assign_11").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("selected_unit_quick_bar_dismiss").performClick()
-        composeTestRule.waitForIdle()
-        assertTrue(composeTestRule.onAllNodesWithTag("selected_unit_quick_bar_11").fetchSemanticsNodes().isEmpty())
 
         composeTestRule.onNodeWithTag("units_group_header_1").performClick()
         composeTestRule.waitForIdle()

@@ -27,12 +27,9 @@ import com.example.data.local.UnitPersonRole
 import com.example.data.local.UnitStatus
 import com.example.ui.MainUiState
 import com.example.ui.components.FloorMatrixHelper
-import com.example.ui.screens.PropertiesScreen
 import com.example.ui.screens.PropertyDetailScreen
-import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.EmeraldEstateTheme
 import com.example.ui.theme.LocalAppLanguage
-import com.example.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -149,10 +146,6 @@ class EngineeringMatrixRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Opens cleanly with zero inspector or quick-bar clutter until a unit tile is tapped
-        assertTrue(composeTestRule.onAllNodesWithTag("unit_inspector_card_7").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeTestRule.onAllNodesWithTag("selected_unit_quick_bar_7").fetchSemanticsNodes().isEmpty())
-
         // Floor 6+ building starts with top floor expanded (unit 7) and lower floors collapsed (unit 2 hidden until expanded)
         composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("matrix_unit_tile_7"))
         composeTestRule.onNodeWithTag("matrix_unit_tile_7").assertIsDisplayed()
@@ -214,145 +207,5 @@ class EngineeringMatrixRobolectricTest {
         composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("matrix_unit_tile_6"))
         composeTestRule.onNodeWithTag("matrix_unit_tile_6").assertIsDisplayed()
         assertTrue(composeTestRule.onAllNodesWithTag("matrix_unit_tile_5").fetchSemanticsNodes().isEmpty())
-    }
-
-    @Test
-    fun `properties screen units view displays clean architectural matrix 3-mode switcher and floating quick bar`() {
-        val prop = PropertyEntity(
-            id = 20L,
-            name = "مجمع الواحة",
-            location = "جدة",
-            propertyType = PropertyType.APARTMENT_BUILDING.name,
-            floorsCount = 5,
-            expectedUnitsCount = 6
-        )
-        val units = listOf(
-            UnitEntity(id = 201L, propertyId = 20L, unitNumber = "101", floor = "الأول", status = UnitStatus.OCCUPIED.name, rentAmount = 2500.0),
-            UnitEntity(id = 202L, propertyId = 20L, unitNumber = "201", floor = "الثاني", status = UnitStatus.VACANT.name, rentAmount = 2600.0),
-            UnitEntity(id = 203L, propertyId = 20L, unitNumber = "301", floor = "الثالث", status = UnitStatus.MAINTENANCE.name, rentAmount = 2700.0),
-            UnitEntity(id = 204L, propertyId = 20L, unitNumber = "401", floor = "الرابع", status = UnitStatus.OCCUPIED.name, rentAmount = 2800.0),
-            UnitEntity(id = 205L, propertyId = 20L, unitNumber = "501", floor = "الخامس", status = UnitStatus.OCCUPIED.name, rentAmount = 3000.0)
-        )
-        val tenant = TenantEntity(
-            id = 301L,
-            fullName = "سعيد القحطاني",
-            primaryPhone = "0551112233",
-            unitId = 205L,
-            propertyId = 20L,
-            leaseStartMillis = 1000L,
-            leaseEndMillis = 9999999999L,
-            rentAmount = 3000.0,
-            isActive = true
-        )
-        var openedUnitId: Long? = null
-        var assignedUnitId: Long? = null
-
-        composeTestRule.setContent {
-            EmeraldEstateTheme(themePreset = AppThemePreset.ROYAL_NAVY, themeMode = ThemeMode.LIGHT) {
-                CompositionLocalProvider(LocalAppLanguage provides "ar", LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    PropertiesScreen(
-                        uiState = MainUiState(
-                            isReady = true,
-                            isUnlocked = true,
-                            properties = listOf(prop),
-                            units = units,
-                            tenants = listOf(tenant),
-                            settings = CompanySettings(languageCode = "ar")
-                        ),
-                        onAddProperty = {},
-                        onAddUnit = {},
-                        onAssignTenantToUnit = { assignedUnitId = it.id },
-                        onOpenUnitDetail = { openedUnitId = it.id }
-                    )
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("units_view_grid").performClick()
-        composeTestRule.waitForIdle()
-
-        // 3-mode visualizer switcher and live count status pills are displayed cleanly
-        composeTestRule.onNodeWithTag("units_visualizer_elevation").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("units_visualizer_floor_plan").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("units_visualizer_smart_grid").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("filter_status_all").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("filter_status_occupied").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("filter_status_vacant").assertIsDisplayed()
-
-        // 5-floor building starts with top floor expanded (205 visible) and lower floors collapsed (202 hidden)
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("unit_grid_card_205"))
-        composeTestRule.onNodeWithTag("unit_grid_card_205").assertIsDisplayed()
-        assertTrue(composeTestRule.onAllNodesWithTag("unit_grid_card_202").fetchSemanticsNodes().isEmpty())
-
-        // Expand All reveals vacant floor-2 unit 202, tapping it shows quick bar with Assign & Details actions
-        composeTestRule.onNodeWithTag("units_matrix_expand_all_20").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("unit_grid_card_202").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("selected_unit_quick_bar_202").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("unit_grid_assign_202").performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(202L, assignedUnitId)
-
-        composeTestRule.onNodeWithTag("quick_bar_open_detail_202").performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(202L, openedUnitId)
-
-        // Switching to Smart Grid and filtering Vacant keeps selection cleanly synchronized
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("units_visualizer_smart_grid"))
-        composeTestRule.onNodeWithTag("units_visualizer_smart_grid").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("filter_status_vacant").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("unit_grid_card_202").performScrollTo().assertIsDisplayed()
-        assertTrue(composeTestRule.onAllNodesWithTag("unit_grid_card_205").fetchSemanticsNodes().isEmpty())
-    }
-
-    @Test
-    fun `units matrix renders cleanly across presets dark mode and English LTR`() {
-        val prop = PropertyEntity(
-            id = 30L,
-            name = "Executive Tower",
-            location = "Dubai",
-            propertyType = PropertyType.COMMERCIAL.name,
-            floorsCount = 2,
-            expectedUnitsCount = 2
-        )
-        val units = listOf(
-            UnitEntity(id = 301L, propertyId = 30L, unitNumber = "101", floor = "1", status = UnitStatus.OCCUPIED.name, rentAmount = 5000.0),
-            UnitEntity(id = 302L, propertyId = 30L, unitNumber = "201", floor = "2", status = UnitStatus.MAINTENANCE.name, rentAmount = 5500.0)
-        )
-
-        composeTestRule.setContent {
-            EmeraldEstateTheme(themePreset = AppThemePreset.EXECUTIVE_GOLD, themeMode = ThemeMode.DARK, languageCode = "en") {
-                CompositionLocalProvider(LocalAppLanguage provides "en", LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    PropertyDetailScreen(
-                        propertyId = 30L,
-                        uiState = MainUiState(
-                            isReady = true,
-                            isUnlocked = true,
-                            properties = listOf(prop),
-                            units = units,
-                            settings = CompanySettings(languageCode = "en")
-                        ),
-                        onEditProperty = {},
-                        onDeleteProperty = {},
-                        onOpenUnitDetail = {},
-                        onAssignTenantToUnit = {},
-                        onBack = {}
-                    )
-                }
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("property_hero_matrix_card").assertIsDisplayed()
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("matrix_unit_tile_301"))
-        composeTestRule.onNodeWithTag("matrix_unit_tile_301").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("selected_unit_quick_bar_301").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("quick_bar_open_detail_301").assertIsDisplayed()
     }
 }

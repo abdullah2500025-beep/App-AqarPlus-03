@@ -1,0 +1,1914 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppDatabase
+import com.example.data.local.CommunicationTemplateEntity
+import com.example.data.local.CompanySettings
+import com.example.data.local.CustomScheduleDraft
+import com.example.data.local.CustomScheduleItemEntity
+import com.example.data.local.ExpenseEntity
+import com.example.data.local.ExpenseStatus
+import com.example.data.local.FormDraftEntity
+import com.example.data.local.ImportBatchEntity
+import com.example.data.local.ImportedAttachmentEntity
+import com.example.data.local.LeadApprovalResult
+import com.example.data.local.LeadSaveResult
+import com.example.data.local.LeadStatus
+import com.example.data.local.LeaseGroupEntity
+import com.example.data.local.LeaseGroupUnitCrossRef
+import com.example.data.local.MarketingLeadEntity
+import com.example.data.local.MarketingOfferEntity
+import com.example.data.local.MediaBatchCopyResult
+import com.example.data.local.NotificationLogEntity
+import com.example.data.local.PaymentCategory
+import com.example.data.local.PaymentCycle
+import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentStatus
+import com.example.data.local.PersonUnitRoleEntity
+import com.example.data.local.PropertyEntity
+import com.example.data.local.PropertyRepository
+import com.example.data.local.PropertySaveResult
+import com.example.data.local.RentBasis
+import com.example.data.local.SettingsDataStore
+import com.example.data.local.TaskEventEntity
+import com.example.data.local.TenantEntity
+import com.example.data.local.TenantSaveResult
+import com.example.data.local.UnitEntity
+import com.example.data.local.UnitSaveResult
+import com.example.data.local.UnitStatus
+import com.example.data.local.UserAccountEntity
+import com.example.forms.DraftApprovalResult
+import com.example.forms.DraftUpsertRequest
+import com.example.localization.localizedLabel
+import com.example.migration.mstodo.MsToDoImportCoordinator
+import com.example.notifications.LocalNotificationScheduler
+import com.example.notifications.NotificationPermissionHelper
+import com.example.utils.BackupManager
+import com.example.utils.BackupRestoreInspection
+import com.example.utils.BackupSnapshot
+import com.example.utils.Formatters
+import com.example.utils.ReportExporter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Calendar
+
+data class DashboardMetrics(
+    val totalProperties: Int = 0,
+    val totalUnits: Int = 0,
+    val leasableUnits: Int = 0,
+    val occupiedUnits: Int = 0,
+    val vacantUnits: Int = 0,
+    val maintenanceUnits: Int = 0,
+    val notEligibleUnits: Int = 0,
+    val occupancyRate: Float = 0f,
+    val totalCollected: Double = 0.0,
+    val totalPending: Double = 0.0,
+    val totalOverdue: Double = 0.0,
+    val monthlyCollected: Double = 0.0,
+    val monthlyDueOrOverdue: Double = 0.0,
+    val totalExpenses: Double = 0.0,
+    val monthlyExpenses: Double = 0.0,
+    val pendingExpenses: Double = 0.0,
+    val netProfit: Double = 0.0,
+    val expectedTotalCollections: Double = 0.0,
+    val totalBrokerageFees: Double = 0.0,
+    val totalCancellationFees: Double = 0.0,
+    val activeTenantsCount: Int = 0,
+    val expiringSoonContractsCount: Int = 0,
+    val expiredContractsCount: Int = 0,
+    val overduePaymentsCount: Int = 0
+)
+
+data class ExportedFileInfo(
+    val file: File,
+    val mimeType: String,
+    val title: String,
+    val formatLabel: String,
+    val shareMessage: String,
+    val emailSubject: String = title,
+    val emailBody: String = "",
+    val recipientEmail: String = ""
+)
+
+data class MainUiState(
+    val isReady: Boolean = false,
+    val isUnlocked: Boolean = false,
+    val pinError: String? = null,
+    val properties: List<PropertyEntity> = emptyList(),
+    val units: List<UnitEntity> = emptyList(),
+    val tenants: List<TenantEntity> = emptyList(),
+    val customSchedules: List<CustomScheduleItemEntity> = emptyList(),
+    val payments: List<PaymentEntity> = emptyList(),
+    val expenses: List<ExpenseEntity> = emptyList(),
+    val marketingOffers: List<MarketingOfferEntity> = emptyList(),
+    val marketingLeads: List<MarketingLeadEntity> = emptyList(),
+    val tasks: List<TaskEventEntity> = emptyList(),
+    val communicationTemplates: List<CommunicationTemplateEntity> = emptyList(),
+    val userAccounts: List<UserAccountEntity> = emptyList(),
+    val notificationLogs: List<NotificationLogEntity> = emptyList(),
+    val leaseGroups: List<LeaseGroupEntity> = emptyList(),
+    val leaseGroupUnits: List<LeaseGroupUnitCrossRef> = emptyList(),
+    val personUnitRoles: List<PersonUnitRoleEntity> = emptyList(),
+    val importedAttachments: List<ImportedAttachmentEntity> = emptyList(),
+    val importBatches: List<ImportBatchEntity> = emptyList(),
+    val activeDrafts: List<FormDraftEntity> = emptyList(),
+    val settings: CompanySettings = CompanySettings(),
+    val metrics: DashboardMetrics = DashboardMetrics(),
+    val isExporting: Boolean = false
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = AppDatabase.getInstance(application)
+    private val settingsStore = SettingsDataStore(application)
+    private val repository = PropertyRepository(application, database, settingsStore)
+
+    val msToDoCoordinator = MsToDoImportCoordinator(
+        context = application,
+        database = database,
+        scope = viewModelScope,
+        languageProvider = { uiState.value.settings.languageCode }
+    ) {
+        val s = uiState.value
+        Triple(s.properties, s.units, s.tenants)
+    }
+
+    private val _isUnlocked = MutableStateFlow(false)
+    private val _pinError = MutableStateFlow<String?>(null)
+    private val _isExporting = MutableStateFlow(false)
+    private val _exportedFileSheet = MutableStateFlow<ExportedFileInfo?>(null)
+    val exportedFileSheet: StateFlow<ExportedFileInfo?> = _exportedFileSheet
+
+    private var _pendingLegacyBackupJson: String? = null
+    private val _pendingLegacyBackupRestore = MutableStateFlow<BackupRestoreInspection?>(null)
+    val pendingLegacyBackupRestore: StateFlow<BackupRestoreInspection?> = _pendingLegacyBackupRestore
+
+    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toastMessage = _toastMessage.asSharedFlow()
+
+    private fun lang(): String = uiState.value.settings.languageCode
+    private fun isEn(): Boolean = lang() == "en"
+    private fun m(ar: String, en: String): String = if (isEn()) en else ar
+
+    init {
+        LocalNotificationScheduler.ensurePeriodicWork(application)
+        viewModelScope.launch {
+            val initialSettings = repository.companySettings.first()
+            repository.seedDefaultTemplatesIfEmpty(initialSettings.languageCode)
+            if (initialSettings.hasCompletedOnboarding && !initialSettings.pinEnabled) {
+                _isUnlocked.value = true
+            }
+            if (initialSettings.hasCompletedOnboarding) {
+                withContext(Dispatchers.IO) {
+                    LocalNotificationScheduler.syncAndDispatch(
+                        context = getApplication(),
+                        triggerSource = "app_init"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun triggerNotificationResync(
+        cancelPrefixes: List<String> = emptyList(),
+        triggerSource: String = "mutation"
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            if (cancelPrefixes.isNotEmpty()) {
+                LocalNotificationScheduler.cancelNotificationsForPrefixes(
+                    context = app,
+                    prefixes = cancelPrefixes,
+                    database = database
+                )
+            }
+            LocalNotificationScheduler.syncAndDispatch(
+                context = app,
+                triggerSource = triggerSource
+            )
+            LocalNotificationScheduler.enqueueImmediateSync(app)
+        }
+    }
+
+    private data class MigrationDataQuint(
+        val leaseGroups: List<LeaseGroupEntity>,
+        val leaseGroupUnits: List<LeaseGroupUnitCrossRef>,
+        val personUnitRoles: List<PersonUnitRoleEntity>,
+        val importedAttachments: List<ImportedAttachmentEntity>,
+        val importBatches: List<ImportBatchEntity>,
+        val activeDrafts: List<FormDraftEntity>
+    )
+
+    private val migrationDataFlow = combine(
+        repository.leaseGroups,
+        repository.leaseGroupUnits,
+        repository.personUnitRoles,
+        repository.importedAttachments,
+        repository.importBatches,
+        repository.activeDrafts
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        MigrationDataQuint(
+            leaseGroups = values[0] as List<LeaseGroupEntity>,
+            leaseGroupUnits = values[1] as List<LeaseGroupUnitCrossRef>,
+            personUnitRoles = values[2] as List<PersonUnitRoleEntity>,
+            importedAttachments = values[3] as List<ImportedAttachmentEntity>,
+            importBatches = values[4] as List<ImportBatchEntity>,
+            activeDrafts = values[5] as List<FormDraftEntity>
+        )
+    }
+
+    private data class ExtraDataHex(
+        val tasks: List<TaskEventEntity>,
+        val templates: List<CommunicationTemplateEntity>,
+        val users: List<UserAccountEntity>,
+        val leads: List<MarketingLeadEntity>,
+        val notificationLogs: List<NotificationLogEntity>,
+        val migration: MigrationDataQuint
+    )
+
+    private val extraBaseFlow = combine(
+        repository.tasks,
+        repository.communicationTemplates,
+        repository.userAccounts,
+        repository.marketingLeads,
+        repository.notificationLogs
+    ) { tasks, templates, users, leads, logs ->
+        listOf(tasks, templates, users, leads, logs)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private val extraDataFlow = combine(
+        extraBaseFlow,
+        migrationDataFlow
+    ) { base, migration ->
+        ExtraDataHex(
+            tasks = base[0] as List<TaskEventEntity>,
+            templates = base[1] as List<CommunicationTemplateEntity>,
+            users = base[2] as List<UserAccountEntity>,
+            leads = base[3] as List<MarketingLeadEntity>,
+            notificationLogs = base[4] as List<NotificationLogEntity>,
+            migration = migration
+        )
+    }
+
+    private val coreDataFlow = combine(
+        repository.properties,
+        repository.units,
+        repository.tenants,
+        repository.customSchedules,
+        repository.payments,
+        repository.expenses,
+        repository.marketingOffers,
+        extraDataFlow
+    ) { values ->
+        val extra = values[7] as ExtraDataHex
+        @Suppress("UNCHECKED_CAST")
+        CoreDataBundle(
+            properties = values[0] as List<PropertyEntity>,
+            units = values[1] as List<UnitEntity>,
+            tenants = values[2] as List<TenantEntity>,
+            customSchedules = values[3] as List<CustomScheduleItemEntity>,
+            payments = values[4] as List<PaymentEntity>,
+            expenses = values[5] as List<ExpenseEntity>,
+            marketingOffers = values[6] as List<MarketingOfferEntity>,
+            marketingLeads = extra.leads,
+            tasks = extra.tasks,
+            communicationTemplates = extra.templates,
+            userAccounts = extra.users,
+            notificationLogs = extra.notificationLogs,
+            leaseGroups = extra.migration.leaseGroups,
+            leaseGroupUnits = extra.migration.leaseGroupUnits,
+            personUnitRoles = extra.migration.personUnitRoles,
+            importedAttachments = extra.migration.importedAttachments,
+            importBatches = extra.migration.importBatches,
+            activeDrafts = extra.migration.activeDrafts
+        )
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(
+        coreDataFlow,
+        repository.companySettings,
+        _isUnlocked,
+        _pinError,
+        _isExporting
+    ) { bundle, settings, unlocked, pinError, exporting ->
+        Formatters.configure(
+            dateFormatKey = settings.dateFormatPattern,
+            numberFormatKey = settings.numberFormatMode,
+            languageCode = settings.languageCode
+        )
+
+        val properties = bundle.properties
+        val units = bundle.units
+        val tenants = bundle.tenants
+        val customSchedules = bundle.customSchedules
+        val payments = bundle.payments
+        val expenses = bundle.expenses
+
+        val totalUnits = units.size
+        val occupiedUnits = units.count { it.statusEnum == UnitStatus.OCCUPIED }
+        val vacantUnits = units.count { it.statusEnum == UnitStatus.VACANT }
+        val maintenanceUnits = units.count { it.statusEnum == UnitStatus.MAINTENANCE }
+        val notEligibleUnits = units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }
+        val leasableUnits = (totalUnits - notEligibleUnits).coerceAtLeast(0)
+        val occupancyRate = if (leasableUnits > 0) {
+            (occupiedUnits.toFloat() / leasableUnits.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+        val cal = Calendar.getInstance()
+        val currentMonth = cal.get(Calendar.MONTH)
+        val currentYear = cal.get(Calendar.YEAR)
+
+        fun isSameMonth(millis: Long): Boolean {
+            val c = Calendar.getInstance().apply { timeInMillis = millis }
+            return c.get(Calendar.MONTH) == currentMonth && c.get(Calendar.YEAR) == currentYear
+        }
+
+        val paid = payments.filter { it.statusEnum == PaymentStatus.PAID }
+        val pending = payments.filter { it.statusEnum == PaymentStatus.PENDING }
+        val overdue = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
+
+        val monthlyCollected = paid
+            .filter { isSameMonth(it.paidDateMillis ?: it.dueDateMillis) }
+            .sumOf { it.amount }
+        val monthlyDueOrOverdue = (pending + overdue)
+            .filter { isSameMonth(it.dueDateMillis) || it.statusEnum == PaymentStatus.OVERDUE }
+            .sumOf { it.amount }
+
+        val paidExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
+        val pendingExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PENDING }.sumOf { it.amount }
+        val totalExpenses = expenses.sumOf { it.amount }
+        val monthlyExpenses = expenses
+            .filter { isSameMonth(it.dateMillis) }
+            .sumOf { it.amount }
+
+        val totalCollected = paid.sumOf { it.amount }
+        val totalPending = pending.sumOf { it.amount }
+        val totalOverdue = overdue.sumOf { it.amount }
+
+        val now = System.currentTimeMillis()
+        val thirtyDaysMillis = 30L * 86_400_000L
+        val activeTenants = tenants.filter { it.isActive }
+        val expiringSoonCount = activeTenants.count {
+            it.leaseEndMillis >= now && (it.leaseEndMillis - now) <= thirtyDaysMillis
+        }
+        val expiredCount = tenants.count { !it.isActive || it.leaseEndMillis < now }
+
+        val metrics = DashboardMetrics(
+            totalProperties = properties.size,
+            totalUnits = totalUnits,
+            leasableUnits = leasableUnits,
+            occupiedUnits = occupiedUnits,
+            vacantUnits = vacantUnits,
+            maintenanceUnits = maintenanceUnits,
+            notEligibleUnits = notEligibleUnits,
+            occupancyRate = occupancyRate,
+            totalCollected = totalCollected,
+            totalPending = totalPending,
+            totalOverdue = totalOverdue,
+            monthlyCollected = monthlyCollected,
+            monthlyDueOrOverdue = monthlyDueOrOverdue,
+            totalExpenses = totalExpenses,
+            monthlyExpenses = monthlyExpenses,
+            pendingExpenses = pendingExpenses,
+            netProfit = totalCollected - paidExpenses,
+            expectedTotalCollections = totalPending + totalOverdue,
+            totalBrokerageFees = payments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount },
+            totalCancellationFees = payments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount },
+            activeTenantsCount = activeTenants.size,
+            expiringSoonContractsCount = expiringSoonCount,
+            expiredContractsCount = expiredCount,
+            overduePaymentsCount = overdue.size
+        )
+
+        MainUiState(
+            isReady = true,
+            isUnlocked = unlocked,
+            pinError = pinError,
+            properties = properties,
+            units = units,
+            tenants = tenants,
+            customSchedules = customSchedules,
+            payments = payments,
+            expenses = expenses,
+            marketingOffers = bundle.marketingOffers,
+            marketingLeads = bundle.marketingLeads,
+            tasks = bundle.tasks,
+            communicationTemplates = bundle.communicationTemplates,
+            userAccounts = bundle.userAccounts,
+            notificationLogs = bundle.notificationLogs,
+            leaseGroups = bundle.leaseGroups,
+            leaseGroupUnits = bundle.leaseGroupUnits,
+            personUnitRoles = bundle.personUnitRoles,
+            importedAttachments = bundle.importedAttachments,
+            importBatches = bundle.importBatches,
+            activeDrafts = bundle.activeDrafts,
+            settings = settings,
+            metrics = metrics,
+            isExporting = exporting
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = MainUiState()
+    )
+
+    // --- Authentication / Local Security ---
+    fun completeOnboarding(
+        ownerName: String,
+        officeName: String,
+        pinEnabled: Boolean,
+        pinCode: String,
+        loadDemoData: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.completeOnboarding(ownerName, officeName, pinEnabled, pinCode)
+            if (loadDemoData) {
+                repository.seedDemoPortfolio()
+            }
+            _isUnlocked.value = true
+            _pinError.value = null
+            triggerNotificationResync(triggerSource = "onboarding_complete")
+        }
+    }
+
+    fun verifyPin(enteredPin: String) {
+        val expected = uiState.value.settings.pinCode
+        if (enteredPin == expected || expected.isBlank()) {
+            _isUnlocked.value = true
+            _pinError.value = null
+        } else {
+            _pinError.value = m("رمز الدخول غير صحيح، حاول مرة أخرى", "Incorrect PIN, please try again")
+        }
+    }
+
+    fun clearPinError() {
+        _pinError.value = null
+    }
+
+    fun lockApp() {
+        if (uiState.value.settings.pinEnabled) {
+            _isUnlocked.value = false
+            _pinError.value = null
+        } else {
+            _toastMessage.tryEmit(m("فعّل رمز الحماية أولاً من الإعدادات لقفل التطبيق", "Enable PIN protection in Settings first to lock the app"))
+        }
+    }
+
+    fun logout() {
+        _isUnlocked.value = false
+        _pinError.value = null
+    }
+
+    fun unlockWithoutPin() {
+        _isUnlocked.value = true
+        _pinError.value = null
+    }
+
+    // --- Properties & Units ---
+    fun saveProperty(
+        property: PropertyEntity,
+        autoGenerateUnits: Boolean = property.id == 0L,
+        defaultRentAmount: Double = 0.0,
+        defaultRentBasis: RentBasis = RentBasis.ANNUAL
+    ) {
+        viewModelScope.launch {
+            val result = repository.savePropertyWithUnits(
+                property = property,
+                autoGenerateUnits = autoGenerateUnits,
+                defaultRentAmount = defaultRentAmount,
+                defaultRentBasis = defaultRentBasis
+            )
+            val msg = when {
+                property.id == 0L && result.generatedUnitsCount > 0 ->
+                    m("تمت إضافة العقار وتوليد ${result.generatedUnitsCount} وحدة تلقائياً", "Property added with ${result.generatedUnitsCount} auto-generated units")
+                property.id == 0L -> m("تمت إضافة العقار بنجاح", "Property added successfully")
+                result.generatedUnitsCount > 0 ->
+                    m("تم تحديث العقار وتوليد ${result.generatedUnitsCount} وحدة إضافية", "Property updated and ${result.generatedUnitsCount} additional units generated")
+                else -> m("تم تحديث بيانات العقار", "Property details updated")
+            }
+            _toastMessage.emit(msg)
+        }
+    }
+
+    // --- Form Drafts & Atomic Final Approval (Phase E) ---
+    fun upsertFormDraft(request: DraftUpsertRequest) {
+        viewModelScope.launch {
+            repository.upsertFormDraft(request)
+        }
+    }
+
+    fun deleteFormDraft(draftId: Long) {
+        viewModelScope.launch {
+            repository.deleteFormDraft(draftId)
+            _toastMessage.emit(m("تم حذف المسودة", "Draft deleted"))
+        }
+    }
+
+    fun approveExpenseDraft(
+        draftId: Long?,
+        draftUuid: String?,
+        expense: ExpenseEntity,
+        onResult: ((DraftApprovalResult<Long>) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val result = repository.approveExpenseDraft(draftId, draftUuid, expense)
+            when (result) {
+                is DraftApprovalResult.Approved -> {
+                    val cancel = if (expense.id != 0L && expense.statusEnum == ExpenseStatus.PAID) {
+                        listOf("expense_${expense.id}_")
+                    } else emptyList()
+                    triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "approve_expense_draft")
+                    _toastMessage.emit(
+                        if (expense.id == 0L) m("تم تسجيل المصروف / الصيانة بنجاح", "Expense / maintenance saved successfully")
+                        else m("تم تحديث المصروف", "Expense updated")
+                    )
+                }
+                is DraftApprovalResult.AlreadyApproved -> {
+                    _toastMessage.emit(
+                        m("تم اعتماد هذه المسودة مسبقاً ولا يمكن تكرار إنشائها", "This draft was already approved; duplicate prevented")
+                    )
+                }
+            }
+            onResult?.invoke(result)
+        }
+    }
+
+    fun approvePropertyDraft(
+        draftId: Long?,
+        draftUuid: String?,
+        property: PropertyEntity,
+        autoGenerateUnits: Boolean = property.id == 0L,
+        defaultRentAmount: Double = 0.0,
+        defaultRentBasis: RentBasis = RentBasis.ANNUAL,
+        onResult: ((DraftApprovalResult<PropertySaveResult>) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val result = repository.approvePropertyDraft(
+                draftId = draftId,
+                draftUuid = draftUuid,
+                property = property,
+                autoGenerateUnits = autoGenerateUnits,
+                defaultRentAmount = defaultRentAmount,
+                defaultRentBasis = defaultRentBasis
+            )
+            when (result) {
+                is DraftApprovalResult.Approved -> {
+                    val data = result.data
+                    val msg = when {
+                        property.id == 0L && data.generatedUnitsCount > 0 ->
+                            m("تمت إضافة العقار وتوليد ${data.generatedUnitsCount} وحدة تلقائياً", "Property added with ${data.generatedUnitsCount} auto-generated units")
+                        property.id == 0L -> m("تمت إضافة العقار بنجاح", "Property added successfully")
+                        data.generatedUnitsCount > 0 ->
+                            m("تم تحديث العقار وتوليد ${data.generatedUnitsCount} وحدة إضافية", "Property updated and ${data.generatedUnitsCount} additional units generated")
+                        else -> m("تم تحديث بيانات العقار", "Property details updated")
+                    }
+                    _toastMessage.emit(msg)
+                }
+                is DraftApprovalResult.AlreadyApproved -> {
+                    _toastMessage.emit(
+                        m("تم اعتماد هذه المسودة مسبقاً ولا يمكن تكرار إنشائها", "This draft was already approved; duplicate prevented")
+                    )
+                }
+            }
+            onResult?.invoke(result)
+        }
+    }
+
+    fun deleteProperty(property: PropertyEntity) {
+        viewModelScope.launch {
+            repository.deleteProperty(property)
+            triggerNotificationResync(triggerSource = "delete_property")
+            _toastMessage.emit(m("تم حذف العقار", "Property deleted"))
+        }
+    }
+
+    fun saveUnit(unit: UnitEntity, onSaved: ((Boolean) -> Unit)? = null) {
+        viewModelScope.launch {
+            when (val result = repository.saveUnitChecked(unit)) {
+                is UnitSaveResult.Success -> {
+                    val cancel = if (unit.id != 0L && unit.statusEnum != UnitStatus.MAINTENANCE) {
+                        listOf("unit_maint_${unit.id}_")
+                    } else emptyList()
+                    triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "save_unit")
+                    _toastMessage.emit(
+                        if (unit.id == 0L) m("تمت إضافة الوحدة بنجاح", "Unit added successfully")
+                        else m("تم تحديث بيانات الوحدة", "Unit details updated")
+                    )
+                    onSaved?.invoke(true)
+                }
+                is UnitSaveResult.DuplicateNumber -> {
+                    _toastMessage.emit(
+                        m(
+                            "رقم الوحدة \"${result.unitNumber}\" موجود مسبقاً في هذا العقار",
+                            "Unit number \"${result.unitNumber}\" already exists in this property"
+                        )
+                    )
+                    onSaved?.invoke(false)
+                }
+            }
+        }
+    }
+
+    fun updateUnitStatus(unit: UnitEntity, newStatus: UnitStatus) {
+        viewModelScope.launch {
+            repository.updateUnitStatus(unit.id, newStatus)
+            val cancel = if (newStatus != UnitStatus.MAINTENANCE) listOf("unit_maint_${unit.id}_") else emptyList()
+            triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "unit_status")
+            val statusLabel = newStatus.localizedLabel(lang())
+            _toastMessage.emit(
+                m(
+                    "تم تحديث حالة الوحدة ${unit.unitNumber} إلى: $statusLabel",
+                    "Unit ${unit.unitNumber} status updated to: $statusLabel"
+                )
+            )
+        }
+    }
+
+    fun deleteUnit(unit: UnitEntity) {
+        viewModelScope.launch {
+            repository.deleteUnit(unit)
+            triggerNotificationResync(cancelPrefixes = listOf("unit_maint_${unit.id}_"), triggerSource = "delete_unit")
+            _toastMessage.emit(m("تم حذف الوحدة", "Unit deleted"))
+        }
+    }
+
+    // --- Tenants & Schedules ---
+    fun saveTenant(
+        tenant: TenantEntity,
+        customItems: List<CustomScheduleDraft>,
+        generateInitialPayments: Boolean,
+        onSaved: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            when (val result = repository.saveTenantChecked(tenant, customItems, generateInitialPayments, lang())) {
+                is TenantSaveResult.Success -> {
+                    triggerNotificationResync(triggerSource = "save_tenant")
+                    _toastMessage.emit(
+                        if (tenant.id == 0L) m("تم تسجيل المستأجر والعقد بنجاح", "Tenant and lease saved successfully")
+                        else m("تم تحديث بيانات المستأجر", "Tenant details updated")
+                    )
+                    onSaved?.invoke(true)
+                }
+                is TenantSaveResult.DuplicateTenant -> {
+                    _toastMessage.emit(result.reason)
+                    onSaved?.invoke(false)
+                }
+            }
+        }
+    }
+
+    fun renewTenantContract(tenant: TenantEntity, newEndMillis: Long, newRentAmount: Double) {
+        viewModelScope.launch {
+            repository.renewTenantContract(tenant, newEndMillis, newRentAmount)
+            triggerNotificationResync(
+                cancelPrefixes = listOf("contract_${tenant.id}_", "contract_expired_${tenant.id}_"),
+                triggerSource = "renew_contract"
+            )
+            _toastMessage.emit(
+                m("تم تجديد عقد ${tenant.fullName} بنجاح", "Lease for ${tenant.fullName} renewed successfully")
+            )
+        }
+    }
+
+    fun deleteTenant(tenant: TenantEntity) {
+        viewModelScope.launch {
+            repository.deleteTenant(tenant)
+            triggerNotificationResync(
+                cancelPrefixes = listOf("contract_${tenant.id}_", "contract_expired_${tenant.id}_"),
+                triggerSource = "delete_tenant"
+            )
+            _toastMessage.emit(m("تم حذف سجل المستأجر وتحرير الوحدة", "Tenant record deleted and unit freed"))
+        }
+    }
+
+    fun terminateContractWithPenalty(tenant: TenantEntity, applyFee: Boolean) {
+        vacateTenantUnit(tenant, "", applyFee)
+    }
+
+    fun vacateTenantUnit(tenant: TenantEntity, reason: String, applyFee: Boolean) {
+        viewModelScope.launch {
+            repository.vacateTenantUnit(tenant, reason, applyFee, lang())
+            triggerNotificationResync(
+                cancelPrefixes = listOf("contract_${tenant.id}_", "contract_expired_${tenant.id}_"),
+                triggerSource = "vacate_unit"
+            )
+            _toastMessage.emit(
+                if (applyFee && tenant.earlyCancellationFee > 0)
+                    m("تم إخلاء الوحدة وتسجيل السبب وإصدار مطالبة الشرط الجزائي", "Unit vacated, reason recorded, and cancellation fee issued")
+                else
+                    m("تم إخلاء الوحدة وتحريرها بنجاح", "Unit vacated and marked vacant successfully")
+            )
+        }
+    }
+
+    // --- Payments & Receipts ---
+    fun savePayment(payment: PaymentEntity) {
+        viewModelScope.launch {
+            repository.savePayment(payment)
+            val cancel = if (payment.id != 0L && payment.statusEnum == PaymentStatus.PAID) {
+                listOf("pay_upcoming_${payment.id}_", "pay_due_${payment.id}_", "pay_overdue_${payment.id}_")
+            } else emptyList()
+            triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "save_payment")
+            _toastMessage.emit(
+                if (payment.id == 0L) m("تم تسجيل السند بنجاح", "Receipt saved successfully")
+                else m("تم تحديث السند", "Receipt updated")
+            )
+        }
+    }
+
+    fun markPaymentPaid(payment: PaymentEntity) {
+        viewModelScope.launch {
+            repository.markPaymentPaid(payment)
+            triggerNotificationResync(
+                cancelPrefixes = listOf(
+                    "pay_upcoming_${payment.id}_",
+                    "pay_due_${payment.id}_",
+                    "pay_overdue_${payment.id}_"
+                ),
+                triggerSource = "mark_payment_paid"
+            )
+            _toastMessage.emit(
+                m("تم تأكيد سداد السند ${payment.receiptNumber}", "Receipt ${payment.receiptNumber} marked as paid")
+            )
+        }
+    }
+
+    fun deletePayment(payment: PaymentEntity) {
+        viewModelScope.launch {
+            repository.deletePayment(payment)
+            triggerNotificationResync(
+                cancelPrefixes = listOf(
+                    "pay_upcoming_${payment.id}_",
+                    "pay_due_${payment.id}_",
+                    "pay_overdue_${payment.id}_"
+                ),
+                triggerSource = "delete_payment"
+            )
+            _toastMessage.emit(m("تم حذف السند", "Receipt deleted"))
+        }
+    }
+
+    // --- Maintenance & Expenses ---
+    fun saveExpense(expense: ExpenseEntity) {
+        viewModelScope.launch {
+            repository.saveExpense(expense)
+            val cancel = if (expense.id != 0L && expense.statusEnum == ExpenseStatus.PAID) {
+                listOf("expense_${expense.id}_")
+            } else emptyList()
+            triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "save_expense")
+            _toastMessage.emit(
+                if (expense.id == 0L) m("تم تسجيل المصروف / الصيانة بنجاح", "Expense / maintenance saved successfully")
+                else m("تم تحديث المصروف", "Expense updated")
+            )
+        }
+    }
+
+    fun markExpensePaid(expense: ExpenseEntity) {
+        viewModelScope.launch {
+            repository.markExpensePaid(expense)
+            triggerNotificationResync(
+                cancelPrefixes = listOf("expense_${expense.id}_"),
+                triggerSource = "mark_expense_paid"
+            )
+            _toastMessage.emit(m("تم اعتماد سداد المصروف", "Expense marked as paid"))
+        }
+    }
+
+    fun deleteExpense(expense: ExpenseEntity) {
+        viewModelScope.launch {
+            repository.deleteExpense(expense)
+            triggerNotificationResync(
+                cancelPrefixes = listOf("expense_${expense.id}_"),
+                triggerSource = "delete_expense"
+            )
+            _toastMessage.emit(m("تم حذف سجل المصروف", "Expense record deleted"))
+        }
+    }
+
+    // --- Settings, Themes, Localization & Company Info ---
+    fun updateCompanyInfo(
+        officeName: String,
+        ownerName: String,
+        companyPhone: String,
+        companyEmail: String,
+        companyAddress: String,
+        countryCode: String,
+        currencyCode: String,
+        currencySymbol: String,
+        crNumber: String,
+        vatNumber: String,
+        taxRatePercent: Double,
+        receiptFooterNote: String
+    ) {
+        viewModelScope.launch {
+            repository.updateCompanyInfo(
+                officeName = officeName,
+                ownerName = ownerName,
+                companyPhone = companyPhone,
+                companyEmail = companyEmail,
+                companyAddress = companyAddress,
+                countryCode = countryCode,
+                currencyCode = currencyCode,
+                currencySymbol = currencySymbol,
+                crNumber = crNumber,
+                vatNumber = vatNumber,
+                taxRatePercent = taxRatePercent,
+                receiptFooterNote = receiptFooterNote
+            )
+            _toastMessage.emit(m("تم حفظ معلومات الشركة والضريبة بنجاح", "Company & tax details saved successfully"))
+        }
+    }
+
+    fun updateAppPreferences(
+        languageCode: String,
+        dateFormatPattern: String,
+        numberFormatMode: String,
+        countryCode: String,
+        currencyCode: String,
+        currencySymbol: String
+    ) {
+        viewModelScope.launch {
+            repository.updateAppPreferences(
+                languageCode = languageCode,
+                dateFormatPattern = dateFormatPattern,
+                numberFormatMode = numberFormatMode,
+                countryCode = countryCode,
+                currencyCode = currencyCode,
+                currencySymbol = currencySymbol
+            )
+            _toastMessage.emit(
+                if (languageCode == "en") "Language, format, and currency preferences saved"
+                else "تم حفظ إعدادات اللغة والتنسيق والعملة"
+            )
+        }
+    }
+
+    fun updatePinSecurity(enabled: Boolean, pinCode: String) {
+        viewModelScope.launch {
+            repository.updatePinSecurity(enabled, pinCode)
+            _toastMessage.emit(
+                if (enabled) m("تم تفعيل رمز الحماية المحلي", "Local PIN lock enabled")
+                else m("تم إيقاف رمز الحماية", "Local PIN lock disabled")
+            )
+        }
+    }
+
+    fun uploadCompanyLogo(uri: Uri) {
+        viewModelScope.launch {
+            val saved = repository.copyUriToInternalFile(uri, "company_logo")
+            if (saved != null) {
+                repository.updateLogoPath(saved.first)
+                _toastMessage.emit(m("تم تحديث شعار الشركة بنجاح", "Company logo updated successfully"))
+            } else {
+                _toastMessage.emit(m("تعذر حفظ الشعار", "Unable to save logo"))
+            }
+        }
+    }
+
+    fun removeCompanyLogo() {
+        viewModelScope.launch {
+            repository.updateLogoPath("")
+            _toastMessage.emit(m("تمت إزالة شعار الشركة", "Company logo removed"))
+        }
+    }
+
+    fun updateTheme(themeKey: String) {
+        viewModelScope.launch {
+            repository.updateTheme(themeKey)
+        }
+    }
+
+    fun updateThemeMode(themeMode: String) {
+        viewModelScope.launch {
+            repository.updateThemeMode(themeMode)
+        }
+    }
+
+    fun updateUseDynamicColor(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateUseDynamicColor(enabled)
+        }
+    }
+
+    fun updateDashboardQuickShortcuts(shortcutKeys: List<String>) {
+        viewModelScope.launch {
+            repository.updateDashboardQuickShortcuts(shortcutKeys)
+            _toastMessage.emit(m("تم تحديث اختصارات الوصول السريع بالرئيسية", "Dashboard quick shortcuts updated"))
+        }
+    }
+
+    fun updateFontPreference(appFontKey: String) {
+        viewModelScope.launch {
+            if (appFontKey == "CUSTOM" && uiState.value.settings.customFontPath.isBlank()) {
+                _toastMessage.emit(m("يرجى اختيار ملف خط (TTF / OTF) من جهازك أولاً", "Please pick a TTF / OTF font file from your device first"))
+                return@launch
+            }
+            repository.updateFontPreference(appFontKey = appFontKey)
+            _toastMessage.emit(m("تم تحديث خط التطبيق", "App font updated"))
+        }
+    }
+
+    fun importCustomFontUri(uri: Uri) {
+        viewModelScope.launch {
+            val saved = repository.copyCustomFontFromUri(uri)
+            if (saved != null) {
+                repository.updateFontPreference(
+                    appFontKey = "CUSTOM",
+                    customFontPath = saved.first,
+                    customFontName = saved.second
+                )
+                _toastMessage.emit(m("تم تثبيت وتفعيل الخط: ${saved.second}", "Custom font installed: ${saved.second}"))
+            } else {
+                _toastMessage.emit(m("ملف الخط غير صالح، يرجى اختيار ملف TTF أو OTF", "Invalid font file, please choose a TTF or OTF file"))
+            }
+        }
+    }
+
+    fun removeCustomFont() {
+        viewModelScope.launch {
+            repository.updateFontPreference(
+                appFontKey = "CAIRO",
+                customFontPath = "",
+                customFontName = ""
+            )
+            _toastMessage.emit(m("تمت إزالة الخط المخصص والعودة إلى خط القاهرة", "Custom font removed, reverted to Cairo"))
+        }
+    }
+
+    fun updateLeadRoutingSettings(leadRecipientPhone: String, leadGroupLink: String) {
+        viewModelScope.launch {
+            repository.updateLeadRoutingSettings(leadRecipientPhone, leadGroupLink)
+            _toastMessage.emit(m("تم حفظ إعدادات مستلم بيانات المهتمين ورابط الجروب", "Lead recipient and group link settings saved"))
+        }
+    }
+
+    fun updateReceiptAndReportPreferences(
+        receiptTemplateStyle: String,
+        receiptShowLogo: Boolean,
+        receiptShowTaxInfo: Boolean,
+        receiptShowTenantPhone: Boolean,
+        receiptShowUnitDetails: Boolean,
+        receiptShowNotes: Boolean,
+        reportShowSummaryCards: Boolean,
+        reportShowExpensesSection: Boolean,
+        reportShowContractsSection: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.updateReceiptAndReportPreferences(
+                receiptTemplateStyle = receiptTemplateStyle,
+                receiptShowLogo = receiptShowLogo,
+                receiptShowTaxInfo = receiptShowTaxInfo,
+                receiptShowTenantPhone = receiptShowTenantPhone,
+                receiptShowUnitDetails = receiptShowUnitDetails,
+                receiptShowNotes = receiptShowNotes,
+                reportShowSummaryCards = reportShowSummaryCards,
+                reportShowExpensesSection = reportShowExpensesSection,
+                reportShowContractsSection = reportShowContractsSection
+            )
+            _toastMessage.emit(m("تم حفظ إعدادات تخصيص الإيصال والتقارير", "Receipt and report preferences saved"))
+        }
+    }
+
+    // --- Local Notifications Management ---
+    fun updateNotificationPreferences(
+        notificationsEnabled: Boolean,
+        notifyRentDue: Boolean,
+        notifyContractExpiry: Boolean,
+        notifyTasks: Boolean,
+        notifyMaintenance: Boolean,
+        rentReminderDaysBefore: Int,
+        contractReminderDaysBefore: Int,
+        reminderHourOfDay: Int
+    ) {
+        viewModelScope.launch {
+            repository.updateNotificationPreferences(
+                notificationsEnabled = notificationsEnabled,
+                notifyRentDue = notifyRentDue,
+                notifyContractExpiry = notifyContractExpiry,
+                notifyTasks = notifyTasks,
+                notifyMaintenance = notifyMaintenance,
+                rentReminderDaysBefore = rentReminderDaysBefore,
+                contractReminderDaysBefore = contractReminderDaysBefore,
+                reminderHourOfDay = reminderHourOfDay
+            )
+            val app = getApplication<Application>()
+            if (notificationsEnabled) {
+                LocalNotificationScheduler.ensurePeriodicWork(app)
+                triggerNotificationResync(triggerSource = "prefs_updated")
+                _toastMessage.emit(m("تم حفظ إعدادات الإشعارات وتحديث الجدولة المحلية", "Notification preferences saved and local schedule updated"))
+            } else {
+                withContext(Dispatchers.IO) {
+                    LocalNotificationScheduler.cancelScheduledAlarm(app)
+                }
+                _toastMessage.emit(m("تم إيقاف الإشعارات المحلية", "Local notifications turned off"))
+            }
+        }
+    }
+
+    fun syncNotificationsNow(showFeedback: Boolean = true) {
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                LocalNotificationScheduler.syncAndDispatch(
+                    context = getApplication(),
+                    triggerSource = "manual_sync"
+                )
+            }
+            if (showFeedback) {
+                val msg = when {
+                    !uiState.value.settings.notificationsEnabled ->
+                        m("الإشعارات معطلة من الإعدادات", "Notifications are disabled in Settings")
+                    !NotificationPermissionHelper.canDispatchSystemNotifications(getApplication()) ->
+                        m("يرجى منح صلاحية الإشعارات من إعدادات النظام لعرضها", "Please grant notification permission in system settings")
+                    summary.postedToSystemCount > 0 ->
+                        m(
+                            "تم إرسال ${summary.postedToSystemCount} إشعار جديد وجدولة ${summary.scheduledFutureCount} تنبيه قادم",
+                            "Sent ${summary.postedToSystemCount} new notification(s) and scheduled ${summary.scheduledFutureCount} upcoming alert(s)"
+                        )
+                    summary.scheduledFutureCount > 0 ->
+                        m(
+                            "لا توجد إشعارات جديدة الآن • مجدول ${summary.scheduledFutureCount} تنبيه قادم",
+                            "No new alerts due now • ${summary.scheduledFutureCount} upcoming reminder(s) scheduled"
+                        )
+                    else ->
+                        m("جميع الاستحقاقات والمهام محدّثة ولا توجد تنبيهات جديدة", "All dues and tasks are up to date with no new alerts")
+                }
+                _toastMessage.emit(msg)
+            }
+        }
+    }
+
+    fun sendTestNotification() {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            if (!NotificationPermissionHelper.canDispatchSystemNotifications(app)) {
+                _toastMessage.emit(m("يرجى تفعيل صلاحية الإشعارات أولاً لإظهار الإشعار التجريبي", "Please enable notification permission first to show the test alert"))
+                return@launch
+            }
+            val currentLang = lang()
+            val posted = withContext(Dispatchers.IO) {
+                LocalNotificationScheduler.dispatchTestNotification(app, languageCode = currentLang)
+            }
+            _toastMessage.emit(
+                if (posted) m("تم إرسال إشعار تجريبي إلى شريط إشعارات الجهاز", "Test notification sent to device status bar")
+                else m("تعذر إرسال الإشعار التجريبي، تحقق من صلاحية الإشعارات", "Failed to send test notification, check notification permissions")
+            )
+        }
+    }
+
+    fun onNotificationPermissionResult(granted: Boolean) {
+        viewModelScope.launch {
+            if (granted) {
+                triggerNotificationResync(triggerSource = "permission_granted")
+                _toastMessage.emit(m("تم تفعيل صلاحية الإشعارات بنجاح", "Notification permission granted"))
+            } else {
+                _toastMessage.emit(m("تم رفض صلاحية الإشعارات؛ يمكنك تفعيلها لاحقاً من الإعدادات", "Notification permission denied; you can enable it later in Settings"))
+            }
+        }
+    }
+
+    fun markNotificationRead(id: Long) {
+        viewModelScope.launch {
+            repository.markNotificationRead(id)
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        viewModelScope.launch {
+            repository.markAllNotificationsRead()
+            _toastMessage.emit(m("تم تحديد جميع الإشعارات كمقروءة", "All notifications marked as read"))
+        }
+    }
+
+    fun dismissNotificationLog(id: Long) {
+        viewModelScope.launch {
+            repository.dismissNotificationLog(id)
+        }
+    }
+
+    // --- User Accounts ---
+    fun saveUserAccount(user: UserAccountEntity, makeCurrent: Boolean) {
+        viewModelScope.launch {
+            repository.saveUserAccount(user, makeCurrent)
+            _toastMessage.emit(
+                if (user.id == 0L) m("تم تسجيل المستخدم الجديد بنجاح", "New user registered successfully")
+                else m("تم تحديث بيانات المستخدم", "User profile updated")
+            )
+        }
+    }
+
+    fun switchActiveUser(user: UserAccountEntity) {
+        viewModelScope.launch {
+            repository.switchActiveUser(user)
+            _toastMessage.emit(m("تم التبديل إلى حساب ${user.fullName}", "Switched to ${user.fullName}'s account"))
+        }
+    }
+
+    fun deleteUserAccount(user: UserAccountEntity) {
+        viewModelScope.launch {
+            repository.deleteUserAccount(user)
+            _toastMessage.emit(m("تم حذف حساب المستخدم", "User account deleted"))
+        }
+    }
+
+    // --- Marketing Offers ---
+    fun saveMarketingOffer(offer: MarketingOfferEntity) {
+        viewModelScope.launch {
+            repository.saveMarketingOffer(offer)
+            _toastMessage.emit(
+                if (offer.id == 0L) m("تم حفظ قالب العرض العقاري", "Property offer template saved")
+                else m("تم تحديث العرض العقاري", "Property offer updated")
+            )
+        }
+    }
+
+    fun deleteMarketingOffer(offer: MarketingOfferEntity) {
+        viewModelScope.launch {
+            repository.deleteMarketingOffer(offer)
+            _toastMessage.emit(m("تم حذف قالب العرض", "Offer template deleted"))
+        }
+    }
+
+    // --- Marketing Leads & Conversion ---
+    fun saveMarketingLead(
+        lead: MarketingLeadEntity,
+        onResult: ((LeadSaveResult) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val result = repository.saveMarketingLeadChecked(lead, lang())
+            when (result) {
+                is LeadSaveResult.Success -> {
+                    _toastMessage.emit(
+                        if (lead.id == 0L) m("تمت إضافة المهتم إلى القائمة بنجاح", "Lead added successfully")
+                        else m("تم تحديث بيانات المهتم", "Lead details updated")
+                    )
+                }
+                is LeadSaveResult.ValidationError -> _toastMessage.emit(result.message)
+                is LeadSaveResult.DuplicateLead -> _toastMessage.emit(result.reason)
+                is LeadSaveResult.AlreadyApprovedLocked -> _toastMessage.emit(
+                    m("هذا المهتم معتمد مسبقاً ومحفوظ في سجل التحويل", "This lead is already approved and locked in conversion records")
+                )
+            }
+            onResult?.invoke(result)
+        }
+    }
+
+    fun updateMarketingLeadStatus(lead: MarketingLeadEntity, newStatus: LeadStatus) {
+        viewModelScope.launch {
+            val updated = repository.updateMarketingLeadStatus(lead, newStatus)
+            if (updated) {
+                val statusLabel = newStatus.localizedLabel(lang())
+                _toastMessage.emit(m("تم تحديث حالة المهتم إلى: $statusLabel", "Lead status updated to: $statusLabel"))
+            }
+        }
+    }
+
+    fun deleteMarketingLead(lead: MarketingLeadEntity) {
+        viewModelScope.launch {
+            val deleted = repository.deleteMarketingLead(lead)
+            if (deleted) {
+                _toastMessage.emit(m("تم حذف سجل المهتم", "Lead record deleted"))
+            } else {
+                _toastMessage.emit(m("لا يمكن حذف سجل مهتم معتمد حفاظاً على سجل التحويل", "Cannot delete an approved lead to preserve conversion history"))
+            }
+        }
+    }
+
+    fun approveLeadAndConvertToTenant(
+        lead: MarketingLeadEntity,
+        targetUnitId: Long?,
+        leaseStartMillis: Long,
+        leaseEndMillis: Long,
+        rentAmountOverride: Double? = null,
+        paymentCycle: PaymentCycle = lead.cycleEnum,
+        brokerageFee: Double = lead.brokerageFee,
+        securityDeposit: Double = lead.securityDeposit,
+        earlyCancellationFee: Double = lead.earlyCancellationFee,
+        approvalNote: String = "",
+        onResult: ((LeadApprovalResult) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val result = repository.approveLeadAndConvertToTenant(
+                lead = lead,
+                targetUnitId = targetUnitId,
+                leaseStartMillis = leaseStartMillis,
+                leaseEndMillis = leaseEndMillis,
+                rentAmountOverride = rentAmountOverride,
+                paymentCycle = paymentCycle,
+                brokerageFee = brokerageFee,
+                securityDeposit = securityDeposit,
+                earlyCancellationFee = earlyCancellationFee,
+                approvalNote = approvalNote,
+                languageCode = lang()
+            )
+            when (result) {
+                is LeadApprovalResult.Success -> {
+                    triggerNotificationResync(triggerSource = "lead_approved")
+                    _toastMessage.emit(
+                        m(
+                            "تم اعتماد المهتم وتحويله لمستأجر وتحديث حالة الوحدة ${result.unitNumber} إلى مؤجرة",
+                            "Lead converted to tenant and unit ${result.unitNumber} marked occupied"
+                        )
+                    )
+                }
+                is LeadApprovalResult.ValidationError -> _toastMessage.emit(result.message)
+                is LeadApprovalResult.DuplicateLead -> _toastMessage.emit(result.reason)
+                is LeadApprovalResult.DuplicateTenant -> _toastMessage.emit(result.reason)
+                is LeadApprovalResult.AlreadyApproved -> _toastMessage.emit(
+                    m("تم اعتماد هذا المهتم مسبقاً وحفظ سجل تحويله", "This lead has already been approved")
+                )
+                is LeadApprovalResult.UnitNotAvailable -> _toastMessage.emit(result.reason)
+            }
+            onResult?.invoke(result)
+        }
+    }
+
+    // --- Calendar & Tasks ---
+    fun saveTask(task: TaskEventEntity) {
+        viewModelScope.launch {
+            repository.saveTask(task)
+            val cancel = if (task.id != 0L && task.isCompleted) {
+                listOf("task_due_${task.id}_", "task_overdue_${task.id}_")
+            } else emptyList()
+            triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "save_task")
+            _toastMessage.emit(
+                if (task.id == 0L) m("تمت إضافة المهمة وتفعيل تذكيرها المحلي", "Task added and local reminder enabled")
+                else m("تم تحديث المهمة", "Task updated")
+            )
+        }
+    }
+
+    fun toggleTaskCompleted(task: TaskEventEntity) {
+        viewModelScope.launch {
+            repository.toggleTaskCompleted(task)
+            val cancel = if (!task.isCompleted) {
+                listOf("task_due_${task.id}_", "task_overdue_${task.id}_")
+            } else emptyList()
+            triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "toggle_task")
+        }
+    }
+
+    fun deleteTask(task: TaskEventEntity) {
+        viewModelScope.launch {
+            repository.deleteTask(task)
+            triggerNotificationResync(
+                cancelPrefixes = listOf("task_due_${task.id}_", "task_overdue_${task.id}_"),
+                triggerSource = "delete_task"
+            )
+            _toastMessage.emit(m("تم حذف المهمة", "Task deleted"))
+        }
+    }
+
+    // --- Communication Templates ---
+    fun saveCommunicationTemplate(template: CommunicationTemplateEntity) {
+        viewModelScope.launch {
+            repository.saveCommunicationTemplate(template)
+            _toastMessage.emit(
+                if (template.id == 0L) m("تم حفظ قالب التواصل", "Communication template saved")
+                else m("تم تحديث القالب", "Template updated")
+            )
+        }
+    }
+
+    fun deleteCommunicationTemplate(template: CommunicationTemplateEntity) {
+        viewModelScope.launch {
+            repository.deleteCommunicationTemplate(template)
+            _toastMessage.emit(m("تم حذف قالب التواصل", "Communication template deleted"))
+        }
+    }
+
+    fun copyDocumentUri(uri: Uri, prefix: String, onCopied: (String, String) -> Unit) {
+        viewModelScope.launch {
+            val result = repository.copyUriToInternalFile(uri, prefix)
+            if (result != null) {
+                onCopied(result.first, result.second)
+                _toastMessage.emit(m("تم إرفاق الملف بنجاح", "File attached successfully"))
+            } else {
+                _toastMessage.emit(m("فشل إرفاق الملف: تعذر قراءته أو الملف فارغ", "Failed to attach file: unreadable or empty"))
+            }
+        }
+    }
+
+    fun copyOrderedMediaUris(
+        uris: List<Uri>,
+        prefix: String,
+        onComplete: (MediaBatchCopyResult) -> Unit
+    ) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val batch = repository.copyOrderedMediaUris(uris, prefix, lang())
+            if (batch.failedItems.isNotEmpty()) {
+                val firstFail = batch.failedItems.first()
+                val summary = if (batch.copiedItems.isNotEmpty()) {
+                    m(
+                        "تم إرفاق ${batch.copiedItems.size} ملف، وفشل ${batch.failedItems.size}: ${firstFail.reason}",
+                        "Attached ${batch.copiedItems.size} file(s), ${batch.failedItems.size} failed: ${firstFail.reason}"
+                    )
+                } else {
+                    firstFail.reason
+                }
+                _toastMessage.emit(summary)
+            } else if (batch.copiedItems.isNotEmpty()) {
+                _toastMessage.emit(
+                    m(
+                        "تم إرفاق ${batch.copiedItems.size} وسائط بنجاح بالترتيب المحدد",
+                        "Attached ${batch.copiedItems.size} media file(s) in selected order"
+                    )
+                )
+            }
+            onComplete(batch)
+        }
+    }
+
+    fun loadDemoData() {
+        viewModelScope.launch {
+            repository.seedDemoPortfolio()
+            triggerNotificationResync(triggerSource = "load_demo")
+            _toastMessage.emit(m("تم تحميل البيانات النموذجية بنجاح", "Demo data loaded successfully"))
+        }
+    }
+
+    fun clearAllData() {
+        viewModelScope.launch {
+            repository.clearAllData()
+            withContext(Dispatchers.IO) {
+                LocalNotificationScheduler.cancelScheduledAlarm(getApplication())
+            }
+            _toastMessage.emit(m("تم مسح جميع البيانات", "All portfolio data cleared"))
+        }
+    }
+
+    fun deleteAllDataAndAccounts() {
+        viewModelScope.launch {
+            repository.wipeAllDataAndAccounts()
+            withContext(Dispatchers.IO) {
+                LocalNotificationScheduler.cancelScheduledAlarm(getApplication())
+            }
+            _isUnlocked.value = false
+            _pinError.value = null
+            _toastMessage.emit(m("تم حذف جميع البيانات والحسابات وإعادة ضبط التطبيق", "All data and accounts wiped; app reset"))
+        }
+    }
+
+    // --- Backup & Restore (Device / Google Drive) ---
+    fun exportBackupToUri(uri: Uri) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val now = System.currentTimeMillis()
+                val (itemLogs, allDrafts, schedules, installments, collections, auditLogs) = withContext(Dispatchers.IO) {
+                    BackupExtraTables(
+                        itemLogs = database.importBatchDao().getAllItemLogsOnce(),
+                        formDrafts = database.formDraftDao().getAllDraftsOnce(),
+                        paymentSchedules = repository.getPaymentSchedulesOnce(),
+                        scheduledInstallments = repository.getScheduledInstallmentsOnce(),
+                        paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
+                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce()
+                    )
+                }
+                val json = withContext(Dispatchers.Default) {
+                    BackupManager.encodeToJson(
+                        BackupSnapshot(
+                            exportedAtMillis = now,
+                            settings = state.settings,
+                            properties = state.properties,
+                            units = state.units,
+                            tenants = state.tenants,
+                            customSchedules = state.customSchedules,
+                            payments = state.payments,
+                            expenses = state.expenses,
+                            marketingOffers = state.marketingOffers,
+                            marketingLeads = state.marketingLeads,
+                            tasks = state.tasks,
+                            communicationTemplates = state.communicationTemplates,
+                            userAccounts = state.userAccounts,
+                            leaseGroups = state.leaseGroups,
+                            leaseGroupUnits = state.leaseGroupUnits,
+                            personUnitRoles = state.personUnitRoles,
+                            importedAttachments = state.importedAttachments,
+                            importBatches = state.importBatches,
+                            importItemLogs = itemLogs,
+                            formDrafts = allDrafts,
+                            paymentSchedules = schedules,
+                            scheduledInstallments = installments,
+                            paymentCollectionTransactions = collections,
+                            contractScheduleAuditLogs = auditLogs,
+                            sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
+                            hasV8SchedulePayload = true
+                        )
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
+                        writer.write(json)
+                    } ?: error("Cannot open output stream")
+                }
+                repository.updateLastBackupMillis(now)
+                _toastMessage.emit(m("تم حفظ النسخة الاحتياطية بنجاح", "Backup saved successfully"))
+            } catch (_: Throwable) {
+                _toastMessage.emit(m("تعذر حفظ النسخة الاحتياطية", "Failed to save backup"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun shareBackupToGoogleDrive() {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val now = System.currentTimeMillis()
+                val (itemLogs, allDrafts, schedules, installments, collections, auditLogs) = withContext(Dispatchers.IO) {
+                    BackupExtraTables(
+                        itemLogs = database.importBatchDao().getAllItemLogsOnce(),
+                        formDrafts = database.formDraftDao().getAllDraftsOnce(),
+                        paymentSchedules = repository.getPaymentSchedulesOnce(),
+                        scheduledInstallments = repository.getScheduledInstallmentsOnce(),
+                        paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
+                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce()
+                    )
+                }
+                val json = withContext(Dispatchers.Default) {
+                    BackupManager.encodeToJson(
+                        BackupSnapshot(
+                            exportedAtMillis = now,
+                            settings = state.settings,
+                            properties = state.properties,
+                            units = state.units,
+                            tenants = state.tenants,
+                            customSchedules = state.customSchedules,
+                            payments = state.payments,
+                            expenses = state.expenses,
+                            marketingOffers = state.marketingOffers,
+                            marketingLeads = state.marketingLeads,
+                            tasks = state.tasks,
+                            communicationTemplates = state.communicationTemplates,
+                            userAccounts = state.userAccounts,
+                            leaseGroups = state.leaseGroups,
+                            leaseGroupUnits = state.leaseGroupUnits,
+                            personUnitRoles = state.personUnitRoles,
+                            importedAttachments = state.importedAttachments,
+                            importBatches = state.importBatches,
+                            importItemLogs = itemLogs,
+                            formDrafts = allDrafts,
+                            paymentSchedules = schedules,
+                            scheduledInstallments = installments,
+                            paymentCollectionTransactions = collections,
+                            contractScheduleAuditLogs = auditLogs,
+                            sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
+                            hasV8SchedulePayload = true
+                        )
+                    )
+                }
+                val file = withContext(Dispatchers.IO) {
+                    val dir = File(context.cacheDir, "backups").apply { if (!exists()) mkdirs() }
+                    File(dir, "AqarPlus_Backup_${Formatters.formatFileTimestamp(now)}.json").apply {
+                        writeText(json, Charsets.UTF_8)
+                    }
+                }
+                repository.updateLastBackupMillis(now)
+                val shared = ReportExporter.shareToGoogleDriveOrChooser(
+                    context = context,
+                    file = file,
+                    title = m("نسخة احتياطية - ${state.settings.officeName}", "Backup - ${state.settings.officeName}")
+                )
+                if (!shared) {
+                    _toastMessage.emit(m("تعذر فتح تطبيق المشاركة لرفع النسخة الاحتياطية", "Unable to open share sheet for backup upload"))
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر تجهيز ملف النسخة الاحتياطية", "Unable to prepare backup file"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun restoreBackupFromUri(uri: Uri) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: error("Cannot read backup file")
+                }
+                val inspection = withContext(Dispatchers.Default) {
+                    BackupManager.inspectJson(json)
+                }
+                if (inspection.isLegacySchema) {
+                    _pendingLegacyBackupJson = json
+                    _pendingLegacyBackupRestore.value = inspection
+                    return@launch
+                }
+                val snapshot = withContext(Dispatchers.Default) {
+                    BackupManager.decodeFromJson(json)
+                }
+                repository.restoreBackupSnapshot(snapshot)
+                triggerNotificationResync(triggerSource = "restore_backup")
+                _toastMessage.emit(m("تمت استعادة النسخة الاحتياطية بنجاح", "Backup restored successfully"))
+            } catch (_: Exception) {
+                _toastMessage.emit(m("ملف النسخة الاحتياطية غير صالح أو تالف", "Backup file is invalid or corrupted"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun confirmPendingLegacyRestore() {
+        val json = _pendingLegacyBackupJson ?: run {
+            _pendingLegacyBackupRestore.value = null
+            return
+        }
+        val legacyVersion = _pendingLegacyBackupRestore.value?.schemaVersion ?: 7
+        _pendingLegacyBackupJson = null
+        _pendingLegacyBackupRestore.value = null
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val snapshot = withContext(Dispatchers.Default) {
+                    BackupManager.decodeFromJson(json)
+                }
+                repository.restoreBackupSnapshot(snapshot)
+                triggerNotificationResync(triggerSource = "restore_legacy_backup_v$legacyVersion")
+                _toastMessage.emit(
+                    m(
+                        "تمت استعادة النسخة القديمة (v$legacyVersion) ومصالحة جدول الأقساط بنجاح",
+                        "Legacy backup (v$legacyVersion) restored and schedules reconciled successfully"
+                    )
+                )
+            } catch (_: Exception) {
+                _toastMessage.emit(
+                    m(
+                        "تعذر استعادة النسخة الاحتياطية القديمة؛ تم الإبقاء على بياناتك الحالية دون تغيير",
+                        "Failed to restore legacy backup; your current data remains unchanged"
+                    )
+                )
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun cancelPendingLegacyRestore() {
+        _pendingLegacyBackupJson = null
+        _pendingLegacyBackupRestore.value = null
+    }
+
+    private data class BackupExtraTables(
+        val itemLogs: List<com.example.data.local.ImportItemLogEntity>,
+        val formDrafts: List<FormDraftEntity>,
+        val paymentSchedules: List<com.example.data.local.PaymentScheduleEntity>,
+        val scheduledInstallments: List<com.example.data.local.ScheduledInstallmentEntity>,
+        val paymentCollectionTransactions: List<com.example.data.local.PaymentCollectionTransactionEntity>,
+        val contractScheduleAuditLogs: List<com.example.data.local.ContractScheduleAuditLogEntity>
+    )
+
+    // --- Reports Export, Preview, Save & Sharing ---
+    fun dismissExportedFileSheet() {
+        _exportedFileSheet.value = null
+    }
+
+    fun openExportedFile(info: ExportedFileInfo) {
+        val context = getApplication<Application>()
+        val opened = ReportExporter.openFile(context, info.file, info.mimeType)
+        if (!opened) {
+            _toastMessage.tryEmit(
+                m(
+                    "لا يوجد تطبيق مثبت لفتح ملفات ${info.formatLabel}؛ يمكنك حفظ الملف أو مشاركته",
+                    "No installed app to open ${info.formatLabel} files; you can save or share the file instead"
+                )
+            )
+        }
+    }
+
+    fun shareExportedFile(info: ExportedFileInfo) {
+        val context = getApplication<Application>()
+        val shared = ReportExporter.shareFile(context, info.file, info.mimeType, info.title)
+        if (!shared) {
+            _toastMessage.tryEmit(m("تعذر فتح نافذة مشاركة الملف", "Unable to open file share sheet"))
+        }
+    }
+
+    fun shareExportedFileWhatsApp(info: ExportedFileInfo) {
+        val context = getApplication<Application>()
+        val shared = ReportExporter.shareToWhatsAppOrChooser(
+            context = context,
+            file = info.file,
+            mimeType = info.mimeType,
+            message = info.shareMessage
+        )
+        if (!shared) {
+            _toastMessage.tryEmit(m("تعذر مشاركة الملف عبر واتساب", "Unable to share file via WhatsApp"))
+        }
+    }
+
+    fun shareExportedFileEmail(info: ExportedFileInfo) {
+        val context = getApplication<Application>()
+        val shared = ReportExporter.shareViaEmail(
+            context = context,
+            file = info.file,
+            mimeType = info.mimeType,
+            subject = info.emailSubject,
+            body = info.emailBody.ifBlank { info.shareMessage },
+            recipientEmail = info.recipientEmail
+        )
+        if (!shared) {
+            _toastMessage.tryEmit(m("تعذر فتح تطبيق البريد الإلكتروني", "Unable to open email app"))
+        }
+    }
+
+    fun saveExportedFileToDownloads(info: ExportedFileInfo, onNeedSafPicker: (ExportedFileInfo) -> Unit) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val savedUri = ReportExporter.saveFileToDownloads(context, info.file, info.mimeType)
+            if (savedUri != null) {
+                _exportedFileSheet.value = null
+                _toastMessage.emit(m("تم حفظ الملف في مجلد التنزيلات (Downloads/AqarPlus)", "File saved to Downloads/AqarPlus"))
+            } else {
+                onNeedSafPicker(info)
+            }
+        }
+    }
+
+    fun saveExportedFileToUri(info: ExportedFileInfo, destUri: Uri) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val saved = ReportExporter.saveFileToUri(context, info.file, destUri)
+            if (saved) {
+                _exportedFileSheet.value = null
+                _toastMessage.emit(m("تم حفظ الملف بنجاح", "File saved successfully"))
+            } else {
+                _toastMessage.emit(m("تعذر حفظ الملف في المسار المحدد", "Unable to save file to selected location"))
+            }
+        }
+    }
+
+    fun exportAndSharePdf(viaWhatsApp: Boolean = false, viaEmail: Boolean = false) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val file = ReportExporter.generateFinancialReportPdf(
+                    context = context,
+                    settings = state.settings,
+                    properties = state.properties,
+                    units = state.units,
+                    tenants = state.tenants,
+                    payments = state.payments,
+                    expenses = state.expenses
+                )
+                val title = m(
+                    "التقرير المالي الشامل - ${state.settings.officeName}",
+                    "Comprehensive Financial Report - ${state.settings.officeName}"
+                )
+                val emailBody = m(
+                    "مرفق لكم التقرير المالي الشامل الصادر بتاريخ ${Formatters.formatDate(System.currentTimeMillis())}.",
+                    "Attached is the comprehensive financial report issued on ${Formatters.formatDate(System.currentTimeMillis())}."
+                )
+                when {
+                    viaWhatsApp -> {
+                        val ok = ReportExporter.shareToWhatsAppOrChooser(
+                            context = context,
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            message = title
+                        )
+                        if (!ok) _toastMessage.emit(m("تعذر مشاركة ملف PDF عبر واتساب", "Unable to share PDF via WhatsApp"))
+                    }
+                    viaEmail -> {
+                        val ok = ReportExporter.shareViaEmail(
+                            context = context,
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            subject = title,
+                            body = emailBody,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                        if (!ok) _toastMessage.emit(m("تعذر إرسال التقرير عبر البريد الإلكتروني", "Unable to send report via email"))
+                    }
+                    else -> {
+                        _exportedFileSheet.value = ExportedFileInfo(
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            title = m("التقرير المالي الشامل PDF", "Comprehensive Financial Report PDF"),
+                            formatLabel = "PDF",
+                            shareMessage = title,
+                            emailSubject = title,
+                            emailBody = emailBody,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("حدث خطأ أثناء إنشاء ملف PDF", "Error generating PDF file"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun exportContractsSummaryPdf(viaWhatsApp: Boolean = false, viaEmail: Boolean = false) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val file = ReportExporter.generateContractsSummaryPdf(
+                    context = context,
+                    settings = state.settings,
+                    properties = state.properties,
+                    units = state.units,
+                    tenants = state.tenants,
+                    payments = state.payments
+                )
+                val title = m(
+                    "ملخص العقود الإيجارية - ${state.settings.officeName}",
+                    "Lease Contracts Summary - ${state.settings.officeName}"
+                )
+                val emailBody = m(
+                    "مرفق لكم ملخص العقود السارية والمنتهية والضمانات بتاريخ ${Formatters.formatDate(System.currentTimeMillis())}.",
+                    "Attached is the active/expired lease contracts and deposits summary dated ${Formatters.formatDate(System.currentTimeMillis())}."
+                )
+                when {
+                    viaWhatsApp -> {
+                        val ok = ReportExporter.shareToWhatsAppOrChooser(
+                            context = context,
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            message = title
+                        )
+                        if (!ok) _toastMessage.emit(m("تعذر مشاركة تقرير العقود عبر واتساب", "Unable to share contracts report via WhatsApp"))
+                    }
+                    viaEmail -> {
+                        val ok = ReportExporter.shareViaEmail(
+                            context = context,
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            subject = title,
+                            body = emailBody,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                        if (!ok) _toastMessage.emit(m("تعذر إرسال تقرير العقود عبر البريد الإلكتروني", "Unable to send contracts report via email"))
+                    }
+                    else -> {
+                        _exportedFileSheet.value = ExportedFileInfo(
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            title = m("ملخص العقود الإيجارية PDF", "Lease Contracts Summary PDF"),
+                            formatLabel = "PDF",
+                            shareMessage = title,
+                            emailSubject = title,
+                            emailBody = emailBody,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("حدث خطأ أثناء إنشاء تقرير العقود PDF", "Error generating contracts PDF report"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun exportAndShareExcel(viaWhatsApp: Boolean = false) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val file = ReportExporter.generateExcelWorkbook(
+                    context = context,
+                    settings = state.settings,
+                    properties = state.properties,
+                    units = state.units,
+                    tenants = state.tenants,
+                    payments = state.payments,
+                    expenses = state.expenses
+                )
+                val title = m(
+                    "كشف الحسابات Excel - ${state.settings.officeName}",
+                    "Excel Accounts Workbook - ${state.settings.officeName}"
+                )
+                if (viaWhatsApp) {
+                    val ok = ReportExporter.shareToWhatsAppOrChooser(
+                        context = context,
+                        file = file,
+                        mimeType = ReportExporter.MIME_XLSX,
+                        message = title
+                    )
+                    if (!ok) _toastMessage.emit(m("تعذر مشاركة ملف Excel عبر واتساب", "Unable to share Excel file via WhatsApp"))
+                } else {
+                    _exportedFileSheet.value = ExportedFileInfo(
+                        file = file,
+                        mimeType = ReportExporter.MIME_XLSX,
+                        title = m("ملف الحسابات والبيانات Excel", "Accounts & Portfolio Excel Workbook"),
+                        formatLabel = "XLSX",
+                        shareMessage = title,
+                        emailSubject = title,
+                        emailBody = m(
+                            "مرفق لكم ملف البيانات المالية بصيغة Excel (XLSX).",
+                            "Attached is the financial portfolio data workbook in Excel (XLSX) format."
+                        ),
+                        recipientEmail = state.settings.companyEmail
+                    )
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("حدث خطأ أثناء إنشاء ملف Excel", "Error generating Excel workbook"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun exportSingleReceiptPdf(payment: PaymentEntity, viaWhatsApp: Boolean = false) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        val tenantPhone = payment.tenantId?.let { tid -> state.tenants.find { it.id == tid }?.primaryPhone } ?: ""
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val file = ReportExporter.generateSingleReceiptPdf(
+                    context = context,
+                    settings = state.settings,
+                    payment = payment,
+                    tenantPhone = tenantPhone
+                )
+                val msg = m(
+                    "سند قبض رقم ${payment.receiptNumber} - ${payment.tenantNameSnapshot}",
+                    "Payment Receipt #${payment.receiptNumber} - ${payment.tenantNameSnapshot}"
+                )
+                if (viaWhatsApp) {
+                    val ok = ReportExporter.shareToWhatsAppOrChooser(
+                        context = context,
+                        file = file,
+                        mimeType = ReportExporter.MIME_PDF,
+                        message = msg
+                    )
+                    if (!ok) _toastMessage.emit(m("تعذر مشاركة السند عبر واتساب", "Unable to share receipt via WhatsApp"))
+                } else {
+                    _exportedFileSheet.value = ExportedFileInfo(
+                        file = file,
+                        mimeType = ReportExporter.MIME_PDF,
+                        title = m("سند قبض رقم ${payment.receiptNumber}", "Payment Receipt #${payment.receiptNumber}"),
+                        formatLabel = "PDF",
+                        shareMessage = msg,
+                        emailSubject = msg,
+                        emailBody = m(
+                            "مرفق لكم إيصال الدفع المالي رقم ${payment.receiptNumber}.",
+                            "Attached is payment receipt #${payment.receiptNumber}."
+                        ),
+                        recipientEmail = state.settings.companyEmail
+                    )
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر إنشاء سند PDF", "Unable to generate receipt PDF"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+}
+
+private data class CoreDataBundle(
+    val properties: List<PropertyEntity>,
+    val units: List<UnitEntity>,
+    val tenants: List<TenantEntity>,
+    val customSchedules: List<CustomScheduleItemEntity>,
+    val payments: List<PaymentEntity>,
+    val expenses: List<ExpenseEntity>,
+    val marketingOffers: List<MarketingOfferEntity>,
+    val marketingLeads: List<MarketingLeadEntity>,
+    val tasks: List<TaskEventEntity>,
+    val communicationTemplates: List<CommunicationTemplateEntity>,
+    val userAccounts: List<UserAccountEntity>,
+    val notificationLogs: List<NotificationLogEntity>,
+    val leaseGroups: List<LeaseGroupEntity>,
+    val leaseGroupUnits: List<LeaseGroupUnitCrossRef>,
+    val personUnitRoles: List<PersonUnitRoleEntity>,
+    val importedAttachments: List<ImportedAttachmentEntity>,
+    val importBatches: List<ImportBatchEntity>,
+    val activeDrafts: List<FormDraftEntity>
+)

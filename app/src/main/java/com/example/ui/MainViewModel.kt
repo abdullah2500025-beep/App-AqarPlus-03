@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.local.CommunicationTemplateEntity
 import com.example.data.local.CompanySettings
+import com.example.data.local.ContractScheduleAuditLogEntity
 import com.example.data.local.CustomScheduleDraft
 import com.example.data.local.CustomScheduleItemEntity
 import com.example.data.local.ExpenseEntity
@@ -14,6 +15,7 @@ import com.example.data.local.ExpenseStatus
 import com.example.data.local.FormDraftEntity
 import com.example.data.local.ImportBatchEntity
 import com.example.data.local.ImportedAttachmentEntity
+import com.example.data.local.InstallmentCollectionOperationResult
 import com.example.data.local.LeadApprovalResult
 import com.example.data.local.LeadSaveResult
 import com.example.data.local.LeadStatus
@@ -24,14 +26,19 @@ import com.example.data.local.MarketingOfferEntity
 import com.example.data.local.MediaBatchCopyResult
 import com.example.data.local.NotificationLogEntity
 import com.example.data.local.PaymentCategory
+import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentCycle
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentMethod
+import com.example.data.local.PaymentScheduleEntity
 import com.example.data.local.PaymentStatus
+import com.example.data.local.PendingReviewConfirmationResult
 import com.example.data.local.PersonUnitRoleEntity
 import com.example.data.local.PropertyEntity
 import com.example.data.local.PropertyRepository
 import com.example.data.local.PropertySaveResult
 import com.example.data.local.RentBasis
+import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
@@ -40,6 +47,12 @@ import com.example.data.local.UnitEntity
 import com.example.data.local.UnitSaveResult
 import com.example.data.local.UnitStatus
 import com.example.data.local.UserAccountEntity
+import com.example.data.local.toDomain
+import com.example.domain.payments.InstallmentStatusAutoUpdater
+import com.example.domain.payments.MoneyHalala
+import com.example.domain.payments.OverpaymentHandlingPolicy
+import com.example.domain.payments.PortfolioCollectionMetrics
+import com.example.domain.payments.RiyadhDate
 import com.example.forms.DraftApprovalResult
 import com.example.forms.DraftUpsertRequest
 import com.example.localization.localizedLabel
@@ -57,6 +70,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -64,6 +78,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Calendar
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DashboardMetrics(
     val totalProperties: Int = 0,
@@ -103,6 +119,23 @@ data class ExportedFileInfo(
     val recipientEmail: String = ""
 )
 
+sealed class InstallmentOperationState {
+    data object Idle : InstallmentOperationState()
+    data object Loading : InstallmentOperationState()
+    data class Success(
+        val operation: String,
+        val message: String,
+        val timestampMillis: Long = System.currentTimeMillis()
+    ) : InstallmentOperationState()
+
+    data class Error(
+        val operation: String,
+        val code: String,
+        val message: String,
+        val timestampMillis: Long = System.currentTimeMillis()
+    ) : InstallmentOperationState()
+}
+
 data class MainUiState(
     val isReady: Boolean = false,
     val isUnlocked: Boolean = false,
@@ -127,7 +160,28 @@ data class MainUiState(
     val activeDrafts: List<FormDraftEntity> = emptyList(),
     val settings: CompanySettings = CompanySettings(),
     val metrics: DashboardMetrics = DashboardMetrics(),
-    val isExporting: Boolean = false
+    val isExporting: Boolean = false,
+    val paymentSchedules: List<PaymentScheduleEntity> = emptyList(),
+    val scheduledInstallments: List<ScheduledInstallmentEntity> = emptyList(),
+    val paymentCollectionTransactions: List<PaymentCollectionTransactionEntity> = emptyList(),
+    val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity> = emptyList(),
+    val portfolioCollectionMetrics: PortfolioCollectionMetrics = PortfolioCollectionMetrics(
+        totalExpectedActiveHalalas = 0L,
+        totalCollectedHalalas = 0L,
+        totalRemainingActiveHalalas = 0L,
+        totalScheduledFutureHalalas = 0L,
+        totalDueTodayHalalas = 0L,
+        totalOverdueBalanceHalalas = 0L,
+        totalPartiallyPaidRemainingHalalas = 0L,
+        totalCancelledHalalas = 0L,
+        paidCount = 0,
+        partiallyPaidCount = 0,
+        dueTodayCount = 0,
+        overdueCount = 0,
+        scheduledCount = 0,
+        cancelledCount = 0
+    ),
+    val installmentOperationState: InstallmentOperationState = InstallmentOperationState.Idle
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -151,6 +205,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isExporting = MutableStateFlow(false)
     private val _exportedFileSheet = MutableStateFlow<ExportedFileInfo?>(null)
     val exportedFileSheet: StateFlow<ExportedFileInfo?> = _exportedFileSheet
+
+    private val _installmentOperationState = MutableStateFlow<InstallmentOperationState>(InstallmentOperationState.Idle)
+    val installmentOperationState: StateFlow<InstallmentOperationState> = _installmentOperationState.asStateFlow()
+    private val installmentOperationLock = AtomicBoolean(false)
 
     private var _pendingLegacyBackupJson: String? = null
     private val _pendingLegacyBackupRestore = MutableStateFlow<BackupRestoreInspection?>(null)
@@ -265,6 +323,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private data class ScheduleDataQuad(
+        val paymentSchedules: List<PaymentScheduleEntity>,
+        val scheduledInstallments: List<ScheduledInstallmentEntity>,
+        val paymentCollectionTransactions: List<PaymentCollectionTransactionEntity>,
+        val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity>
+    )
+
+    private val scheduleDataFlow = combine(
+        repository.paymentSchedules,
+        repository.scheduledInstallments,
+        repository.paymentCollectionTransactions,
+        repository.contractScheduleAuditLogs
+    ) { schedules, installments, transactions, auditLogs ->
+        ScheduleDataQuad(
+            paymentSchedules = schedules,
+            scheduledInstallments = installments,
+            paymentCollectionTransactions = transactions,
+            contractScheduleAuditLogs = auditLogs
+        )
+    }
+
+    private val uiControlFlow = combine(
+        _isExporting,
+        _installmentOperationState
+    ) { exporting, operationState ->
+        exporting to operationState
+    }
+
     private val coreDataFlow = combine(
         repository.properties,
         repository.units,
@@ -273,9 +359,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.payments,
         repository.expenses,
         repository.marketingOffers,
-        extraDataFlow
+        extraDataFlow,
+        scheduleDataFlow
     ) { values ->
         val extra = values[7] as ExtraDataHex
+        val v14Schedules = values[8] as ScheduleDataQuad
         @Suppress("UNCHECKED_CAST")
         CoreDataBundle(
             properties = values[0] as List<PropertyEntity>,
@@ -295,7 +383,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             personUnitRoles = extra.migration.personUnitRoles,
             importedAttachments = extra.migration.importedAttachments,
             importBatches = extra.migration.importBatches,
-            activeDrafts = extra.migration.activeDrafts
+            activeDrafts = extra.migration.activeDrafts,
+            paymentSchedules = v14Schedules.paymentSchedules,
+            scheduledInstallments = v14Schedules.scheduledInstallments,
+            paymentCollectionTransactions = v14Schedules.paymentCollectionTransactions,
+            contractScheduleAuditLogs = v14Schedules.contractScheduleAuditLogs
         )
     }
 
@@ -304,8 +396,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.companySettings,
         _isUnlocked,
         _pinError,
-        _isExporting
-    ) { bundle, settings, unlocked, pinError, exporting ->
+        uiControlFlow
+    ) { bundle, settings, unlocked, pinError, controls ->
+        val (exporting, installmentOpState) = controls
         Formatters.configure(
             dateFormatKey = settings.dateFormatPattern,
             numberFormatKey = settings.numberFormatMode,
@@ -397,6 +490,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             overduePaymentsCount = overdue.size
         )
 
+        val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(
+            installments = bundle.scheduledInstallments.map { it.toDomain() },
+            transactions = bundle.paymentCollectionTransactions.map { it.toDomain() },
+            today = RiyadhDate.today()
+        )
+
         MainUiState(
             isReady = true,
             isUnlocked = unlocked,
@@ -421,7 +520,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeDrafts = bundle.activeDrafts,
             settings = settings,
             metrics = metrics,
-            isExporting = exporting
+            isExporting = exporting,
+            paymentSchedules = bundle.paymentSchedules,
+            scheduledInstallments = bundle.scheduledInstallments,
+            paymentCollectionTransactions = bundle.paymentCollectionTransactions,
+            contractScheduleAuditLogs = bundle.contractScheduleAuditLogs,
+            portfolioCollectionMetrics = portfolioCollectionMetrics,
+            installmentOperationState = installmentOpState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -763,6 +868,310 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _toastMessage.emit(m("تم حذف السند", "Receipt deleted"))
         }
+    }
+
+    // --- V14 Installments, Collections & Review Workflow (Programmatic Wiring, Phase 3B) ---
+    fun clearInstallmentOperationState() {
+        _installmentOperationState.value = InstallmentOperationState.Idle
+    }
+
+    fun recordInstallmentCollectionFromMajorText(
+        installmentId: Long,
+        amountText: String,
+        receiptNumber: String,
+        paymentMethod: PaymentMethod,
+        collectedAtMillis: Long = System.currentTimeMillis(),
+        transactionKey: String = "TX-${UUID.randomUUID()}",
+        referenceNumber: String = "",
+        notes: String = "",
+        overpaymentPolicy: OverpaymentHandlingPolicy = OverpaymentHandlingPolicy.REJECT,
+        explicitOverpaymentApproved: Boolean = false,
+        overpaymentApprovalNote: String = "",
+        today: RiyadhDate = RiyadhDate.today()
+    ) {
+        val parsedHalalas = MoneyHalala.parseMajorInputToHalalas(amountText)
+        if (parsedHalalas == null || parsedHalalas <= 0L) {
+            val msg = m(
+                "يرجى إدخال مبلغ تحصيل صحيح أكبر من صفر بالهللات.",
+                "Please enter a valid positive collection amount."
+            )
+            _installmentOperationState.value = InstallmentOperationState.Error(
+                operation = "RECORD_COLLECTION",
+                code = "NON_POSITIVE_AMOUNT",
+                message = msg
+            )
+            _toastMessage.tryEmit(msg)
+            return
+        }
+        recordInstallmentCollection(
+            installmentId = installmentId,
+            amountHalalas = parsedHalalas,
+            receiptNumber = receiptNumber,
+            paymentMethod = paymentMethod,
+            collectedAtMillis = collectedAtMillis,
+            transactionKey = transactionKey,
+            referenceNumber = referenceNumber,
+            notes = notes,
+            overpaymentPolicy = overpaymentPolicy,
+            explicitOverpaymentApproved = explicitOverpaymentApproved,
+            overpaymentApprovalNote = overpaymentApprovalNote,
+            today = today
+        )
+    }
+
+    fun recordInstallmentCollection(
+        installmentId: Long,
+        amountHalalas: Long,
+        receiptNumber: String,
+        paymentMethod: PaymentMethod,
+        collectedAtMillis: Long = System.currentTimeMillis(),
+        transactionKey: String = "TX-${UUID.randomUUID()}",
+        referenceNumber: String = "",
+        notes: String = "",
+        overpaymentPolicy: OverpaymentHandlingPolicy = OverpaymentHandlingPolicy.REJECT,
+        explicitOverpaymentApproved: Boolean = false,
+        overpaymentApprovalNote: String = "",
+        today: RiyadhDate = RiyadhDate.today()
+    ) {
+        if (installmentId <= 0L) {
+            val msg = m("معرف القسط غير صالح.", "Invalid installment identifier.")
+            _installmentOperationState.value = InstallmentOperationState.Error(
+                operation = "RECORD_COLLECTION",
+                code = "INVALID_INSTALLMENT_ID",
+                message = msg
+            )
+            _toastMessage.tryEmit(msg)
+            return
+        }
+        if (amountHalalas <= 0L) {
+            val msg = m("يجب أن يكون مبلغ التحصيل أكبر من صفر.", "Collection amount must be greater than zero.")
+            _installmentOperationState.value = InstallmentOperationState.Error(
+                operation = "RECORD_COLLECTION",
+                code = "NON_POSITIVE_AMOUNT",
+                message = msg
+            )
+            _toastMessage.tryEmit(msg)
+            return
+        }
+        val cleanReceipt = receiptNumber.trim()
+        if (cleanReceipt.isBlank()) {
+            val msg = m("رقم السند مطلوب لكل عملية تحصيل.", "A receipt number is required for every collection.")
+            _installmentOperationState.value = InstallmentOperationState.Error(
+                operation = "RECORD_COLLECTION",
+                code = "INVALID_RECEIPT_NUMBER",
+                message = msg
+            )
+            _toastMessage.tryEmit(msg)
+            return
+        }
+        if (!installmentOperationLock.compareAndSet(false, true)) {
+            return
+        }
+        _installmentOperationState.value = InstallmentOperationState.Loading
+        runCatching {
+            viewModelScope.launch {
+                try {
+                    val result = repository.recordInstallmentCollection(
+                        installmentId = installmentId,
+                        amountHalalas = amountHalalas,
+                        receiptNumber = cleanReceipt,
+                        paymentMethod = paymentMethod,
+                        collectedAtMillis = collectedAtMillis,
+                        transactionKey = transactionKey,
+                        referenceNumber = referenceNumber,
+                        notes = notes,
+                        overpaymentPolicy = overpaymentPolicy,
+                        explicitOverpaymentApproved = explicitOverpaymentApproved,
+                        overpaymentApprovalNote = overpaymentApprovalNote,
+                        today = today
+                    )
+                    when (result) {
+                        is InstallmentCollectionOperationResult.Success -> {
+                            val msg = m(
+                                "تم تسجيل التحصيل رقم ${result.transaction.receiptNumber} بنجاح",
+                                "Collection ${result.transaction.receiptNumber} recorded successfully"
+                            )
+                            _installmentOperationState.value = InstallmentOperationState.Success(
+                                operation = "RECORD_COLLECTION",
+                                message = msg
+                            )
+                            _toastMessage.emit(msg)
+                            triggerNotificationResync(triggerSource = "record_installment_collection")
+                        }
+                        is InstallmentCollectionOperationResult.Rejected -> {
+                            val msg = m(result.messageAr, result.messageEn)
+                            _installmentOperationState.value = InstallmentOperationState.Error(
+                                operation = "RECORD_COLLECTION",
+                                code = result.code,
+                                message = msg
+                            )
+                            _toastMessage.emit(msg)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    val msg = m(
+                        "تعذر تسجيل التحصيل: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                        "Failed to record collection: ${t.localizedMessage ?: "Unexpected error"}"
+                    )
+                    _installmentOperationState.value = InstallmentOperationState.Error(
+                        operation = "RECORD_COLLECTION",
+                        code = "UNEXPECTED_ERROR",
+                        message = msg
+                    )
+                    _toastMessage.emit(msg)
+                } finally {
+                    installmentOperationLock.set(false)
+                }
+            }
+        }.onFailure {
+            installmentOperationLock.set(false)
+        }
+    }
+
+    fun allocateUnallocatedCollectionToInstallment(
+        transactionId: Long,
+        targetInstallmentId: Long,
+        today: RiyadhDate = RiyadhDate.today()
+    ) {
+        if (transactionId <= 0L || targetInstallmentId <= 0L) {
+            val msg = m("معرف التحصيل أو القسط غير صالح.", "Invalid transaction or target installment identifier.")
+            _installmentOperationState.value = InstallmentOperationState.Error(
+                operation = "ALLOCATE_COLLECTION",
+                code = "INVALID_IDENTIFIERS",
+                message = msg
+            )
+            _toastMessage.tryEmit(msg)
+            return
+        }
+        if (!installmentOperationLock.compareAndSet(false, true)) {
+            return
+        }
+        _installmentOperationState.value = InstallmentOperationState.Loading
+        runCatching {
+            viewModelScope.launch {
+                try {
+                    val result = repository.allocateUnallocatedCollectionToInstallment(
+                        transactionId = transactionId,
+                        targetInstallmentId = targetInstallmentId,
+                        today = today
+                    )
+                    when (result) {
+                        is InstallmentCollectionOperationResult.Success -> {
+                            val msg = m(
+                                "تم تخصيص التحصيل للقسط بنجاح",
+                                "Collection allocated to installment successfully"
+                            )
+                            _installmentOperationState.value = InstallmentOperationState.Success(
+                                operation = "ALLOCATE_COLLECTION",
+                                message = msg
+                            )
+                            _toastMessage.emit(msg)
+                            triggerNotificationResync(triggerSource = "allocate_collection")
+                        }
+                        is InstallmentCollectionOperationResult.Rejected -> {
+                            val msg = m(result.messageAr, result.messageEn)
+                            _installmentOperationState.value = InstallmentOperationState.Error(
+                                operation = "ALLOCATE_COLLECTION",
+                                code = result.code,
+                                message = msg
+                            )
+                            _toastMessage.emit(msg)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    val msg = m(
+                        "تعذر تخصيص التحصيل: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                        "Failed to allocate collection: ${t.localizedMessage ?: "Unexpected error"}"
+                    )
+                    _installmentOperationState.value = InstallmentOperationState.Error(
+                        operation = "ALLOCATE_COLLECTION",
+                        code = "UNEXPECTED_ERROR",
+                        message = msg
+                    )
+                    _toastMessage.emit(msg)
+                } finally {
+                    installmentOperationLock.set(false)
+                }
+            }
+        }.onFailure {
+            installmentOperationLock.set(false)
+        }
+    }
+
+    fun confirmPendingReviewInstallment(
+        installmentId: Long,
+        approvedBy: String = uiState.value.settings.ownerName.ifBlank { "SYSTEM_USER" },
+        reviewNote: String = "",
+        today: RiyadhDate = RiyadhDate.today()
+    ) {
+        if (installmentId <= 0L) {
+            val msg = m("معرف القسط قيد المراجعة غير صالح.", "Invalid installment identifier.")
+            _installmentOperationState.value = InstallmentOperationState.Error(
+                operation = "CONFIRM_PENDING_REVIEW",
+                code = "INVALID_INSTALLMENT_ID",
+                message = msg
+            )
+            _toastMessage.tryEmit(msg)
+            return
+        }
+        if (!installmentOperationLock.compareAndSet(false, true)) {
+            return
+        }
+        _installmentOperationState.value = InstallmentOperationState.Loading
+        runCatching {
+            viewModelScope.launch {
+                try {
+                    val result = repository.confirmPendingReviewInstallment(
+                        installmentId = installmentId,
+                        approvedBy = approvedBy,
+                        reviewNote = reviewNote,
+                        today = today
+                    )
+                    when (result) {
+                        is PendingReviewConfirmationResult.Confirmed -> {
+                            val msg = m(
+                                "تم اعتماد القسط والتحقق من ${result.verifiedCollectionsCount} تحصيلات مرتبطة ذرياً",
+                                "Installment confirmed; ${result.verifiedCollectionsCount} linked collections verified atomically"
+                            )
+                            _installmentOperationState.value = InstallmentOperationState.Success(
+                                operation = "CONFIRM_PENDING_REVIEW",
+                                message = msg
+                            )
+                            _toastMessage.emit(msg)
+                            triggerNotificationResync(triggerSource = "confirm_pending_review")
+                        }
+                        is PendingReviewConfirmationResult.Rejected -> {
+                            val msg = m(result.messageAr, result.messageEn)
+                            _installmentOperationState.value = InstallmentOperationState.Error(
+                                operation = "CONFIRM_PENDING_REVIEW",
+                                code = result.code,
+                                message = msg
+                            )
+                            _toastMessage.emit(msg)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    val msg = m(
+                        "تعذر اعتماد القسط: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                        "Failed to confirm pending-review installment: ${t.localizedMessage ?: "Unexpected error"}"
+                    )
+                    _installmentOperationState.value = InstallmentOperationState.Error(
+                        operation = "CONFIRM_PENDING_REVIEW",
+                        code = "UNEXPECTED_ERROR",
+                        message = msg
+                    )
+                    _toastMessage.emit(msg)
+                } finally {
+                    installmentOperationLock.set(false)
+                }
+            }
+        }.onFailure {
+            installmentOperationLock.set(false)
+        }
+    }
+
+    suspend fun computePortfolioMetricsSnapshot(today: RiyadhDate = RiyadhDate.today()): PortfolioCollectionMetrics {
+        return repository.computePortfolioMetricsSnapshot(today)
     }
 
     // --- Maintenance & Expenses ---
@@ -1910,5 +2319,9 @@ private data class CoreDataBundle(
     val personUnitRoles: List<PersonUnitRoleEntity>,
     val importedAttachments: List<ImportedAttachmentEntity>,
     val importBatches: List<ImportBatchEntity>,
-    val activeDrafts: List<FormDraftEntity>
+    val activeDrafts: List<FormDraftEntity>,
+    val paymentSchedules: List<PaymentScheduleEntity>,
+    val scheduledInstallments: List<ScheduledInstallmentEntity>,
+    val paymentCollectionTransactions: List<PaymentCollectionTransactionEntity>,
+    val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity>
 )

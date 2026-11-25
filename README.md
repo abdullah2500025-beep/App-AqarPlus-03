@@ -8,6 +8,11 @@ This contains everything you need to run your app locally.
 
 View your app in AI Studio: https://ai.studio/apps/1e384edb-8648-4003-a450-a989eaf14758
 
+## Project Governance & Session Rules
+
+- **Mandatory Pre-Work Rules:** Read [`PROJECT_RULES.md`](./PROJECT_RULES.md) before starting any development or audit session.
+- **Permanent Governance & Handover:** See [`docs/project-governance/`](./docs/project-governance/DOC_INDEX.md), including [`MASTER_PROJECT_REFERENCE.md`](./docs/project-governance/MASTER_PROJECT_REFERENCE.md) and [`NEXT_SESSION_HANDOVER.md`](./docs/project-governance/NEXT_SESSION_HANDOVER.md).
+
 ## Run Locally
 
 **Prerequisites:**  [Android Studio](https://developer.android.com/studio)

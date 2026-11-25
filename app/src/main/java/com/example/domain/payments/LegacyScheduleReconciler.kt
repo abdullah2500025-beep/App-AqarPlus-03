@@ -529,7 +529,6 @@ object LegacyScheduleReconciler {
                 }
                 if (matchingSlot != null) {
                     matchedBySlotIndex.getOrPut(matchingSlot.periodIndex) { mutableListOf() }.add(pay)
-                    coveredSlotKeys.add(tenantId to matchingSlot.periodIndex)
                 }
             }
 
@@ -603,6 +602,7 @@ object LegacyScheduleReconciler {
                         paidInSlot.forEach { p ->
                             transactions.add(buildTx(p, instKey, CollectionAllocationStatus.ALLOCATED))
                         }
+                        coveredSlotKeys.add(tenantId to slotIdx)
                     } else {
                         // Lump-sum (sumPaid > provenE), advance-mixed, waiver, or unproven E -> UNALLOCATED_HISTORICAL!
                         paidInSlot.forEach { p ->
@@ -675,6 +675,7 @@ object LegacyScheduleReconciler {
                             )
                         )
                     }
+                    coveredSlotKeys.add(tenantId to slotIdx)
                 } else {
                     // Mixed PAID + PENDING/OVERDUE in the exact same period -> preserve receipts cleanly without dropping anything
                     val sumPaid = paidInSlot.sumOf { MoneyHalala.toHalalas(it.amount) }
@@ -787,6 +788,7 @@ object LegacyScheduleReconciler {
                             )
                         }
                     }
+                    coveredSlotKeys.add(tenantId to slotIdx)
                 }
             }
         }

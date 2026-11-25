@@ -1,0 +1,9 @@
+6eef72e8ac01a68e774dd90b2e89c6b4634b919ec4a24dea4a62e80886eac950  app/src/main/java/com/example/data/local/PaymentScheduleMappers.kt
+82b11f304df4c091f4d62c5645b902c98e5ee399e0c7d33626c42c67522d07c9  app/src/main/java/com/example/utils/BackupManager.kt
+febecc48e6029375b069419613c9d18f54d80bb2c8cde133bda05782bece9e28  app/src/main/java/com/example/data/local/PropertyRepository.kt
+e507173be4b0f76f516d7b8f0faa10426abdf0869835ee850295871c303bd48b  app/src/main/java/com/example/ui/MainViewModel.kt
+3c4ecfabe6629761551659872f7badcb582ebe6f180734611f428904571f2e89  app/src/main/java/com/example/ui/screens/CompanyAndBackupScreens.kt
+5adbb15fa80c43fa4fcffa693884389dd20eb50993615f1a9045dd3cd018af8d  app/src/main/java/com/example/MainActivity.kt
+3ab638ff58ff49faff09afc7c37a824da6bbacb6806cf409fc80c9f230db15a7  app/src/test/java/com/example/Phase3RepositoryAndBackupTest.kt
+6cd70e27ea9b53384df862577d8673f8dc2715f77f2521e20b6caca8767f6453  app/src/main/java/com/example/data/local/Daos.kt
+3908c3a300443a28f145d2082ef67b65524a8ceba92c0483580e6a1b36fe41cb  app/src/main/java/com/example/domain/payments/LegacyScheduleReconciler.kt

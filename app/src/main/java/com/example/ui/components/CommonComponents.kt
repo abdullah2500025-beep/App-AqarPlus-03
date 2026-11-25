@@ -1659,14 +1659,21 @@ fun DashboardAlertsDrawerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.primaryAccent.copy(alpha = 0.14f),
+                        onClick = onCloseDrawer,
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
+                            .size(48.dp)
+                            .testTag("drawer_close_menu_button")
                     ) {
-                        Icon(Icons.Rounded.Menu, contentDescription = null, tint = colors.primaryAccent)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Menu,
+                                contentDescription = tr("إغلاق القائمة", "Close Menu"),
+                                tint = colors.primaryAccent
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {

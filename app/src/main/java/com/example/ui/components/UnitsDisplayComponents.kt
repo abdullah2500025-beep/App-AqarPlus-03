@@ -690,10 +690,8 @@ fun PropertyUnitsMatrixBody(
                         onLongClickUnit = onLongClickUnit,
                         colors = colors,
                         lang = lang,
-                        overdueTenantIds = overdueTenantIds,
                         testTagPrefix = "units_floor_card_${propertyId}",
-                        tileTagPrefix = tileTagPrefix,
-                        floorToggleTagPrefix = "units_floor_toggle_${propertyId}"
+                        tileTagPrefix = tileTagPrefix
                     )
                 }
             }
@@ -781,13 +779,11 @@ fun PropertyUnitsMatrixBody(
                                     ) {
                                         pair.forEach { unit ->
                                             val ctx = contexts[unit.id]
-                                            val hasOverdue = ctx?.activeTenants?.any { it.id in overdueTenantIds } == true
                                             ArchitecturalMatrixUnitTile(
                                                 unit = unit,
                                                 context = ctx,
                                                 isSelected = selectedUnitId == unit.id,
                                                 dimmed = false,
-                                                hasOverduePayment = hasOverdue,
                                                 onClick = { onSelectUnit(unit) },
                                                 onLongClick = { onLongClickUnit(unit) },
                                                 colors = colors,
@@ -852,13 +848,11 @@ fun PropertyUnitsMatrixBody(
                                     ) {
                                         rowUnits.forEach { unit ->
                                             val ctx = contexts[unit.id]
-                                            val hasOverdue = ctx?.activeTenants?.any { it.id in overdueTenantIds } == true
                                             ArchitecturalMatrixUnitTile(
                                                 unit = unit,
                                                 context = ctx,
                                                 isSelected = selectedUnitId == unit.id,
                                                 dimmed = false,
-                                                hasOverduePayment = hasOverdue,
                                                 onClick = { onSelectUnit(unit) },
                                                 onLongClick = { onLongClickUnit(unit) },
                                                 colors = colors,

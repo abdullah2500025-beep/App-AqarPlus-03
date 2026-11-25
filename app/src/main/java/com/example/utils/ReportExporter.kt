@@ -236,6 +236,7 @@ object ReportExporter {
             PaymentCategory.ADVANCE -> "Advance"
             PaymentCategory.BROKERAGE_FEE -> "Brokerage Fee"
             PaymentCategory.CANCELLATION_FEE -> "Early Termination"
+            PaymentCategory.DEBT -> "Remaining Debt"
             PaymentCategory.OTHER_FEE -> "Other Fee"
         }
     }
@@ -248,6 +249,7 @@ object ReportExporter {
             com.example.data.local.PaymentMethod.MADA -> "Card / Mada"
             com.example.data.local.PaymentMethod.CASH -> "Cash"
             com.example.data.local.PaymentMethod.CHEQUE -> "Cheque"
+            com.example.data.local.PaymentMethod.EJAR_PLATFORM -> "Ejar Platform"
         }
     }
 

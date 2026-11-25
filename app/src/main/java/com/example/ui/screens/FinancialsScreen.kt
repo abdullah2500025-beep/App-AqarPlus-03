@@ -1,8 +1,16 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,13 +33,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.RequestQuote
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +61,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -117,18 +131,21 @@ fun FinancialsScreen(
     onExportPdf: (viaWhatsApp: Boolean) -> Unit,
     onExportExcel: (viaWhatsApp: Boolean) -> Unit,
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit,
+    onBatchPay: (List<PaymentEntity>) -> Unit = {},
     isRouteActive: Boolean = true,
     resetTick: Int = 0
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
-    var selectedSection by rememberSaveable { mutableStateOf(0) } // 0 = Receipts, 1 = Maintenance & Expenses
+    var selectedSection by rememberSaveable { mutableStateOf(0) } // 0 = Receipts, 1 = Maintenance & Expenses, 2 = Debts
     var statusFilter by rememberSaveable { mutableStateOf<PaymentStatus?>(null) }
     var categoryFilter by rememberSaveable { mutableStateOf<PaymentCategory?>(null) }
     var receiptPreview by remember { mutableStateOf<PaymentEntity?>(null) }
+    var selectedPaymentIds by rememberSaveable { mutableStateOf(emptyList<Long>()) }
 
     val listState = rememberLazyListState()
     val filterRowScrollState = rememberScrollState()
+    val sectionRowScrollState = rememberScrollState()
     var handledResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
 
     LaunchedEffect(resetTick) {
@@ -138,24 +155,75 @@ fun FinancialsScreen(
             statusFilter = null
             categoryFilter = null
             receiptPreview = null
+            selectedPaymentIds = emptyList()
             filterRowScrollState.animateScrollTo(0)
+            sectionRowScrollState.animateScrollTo(0)
             listState.animateScrollToItem(0)
         }
+    }
+
+    LaunchedEffect(uiState.payments) {
+        val validUnpaidIds = uiState.payments
+            .asSequence()
+            .filter { it.statusEnum != PaymentStatus.PAID }
+            .map { it.id }
+            .toHashSet()
+        if (selectedPaymentIds.any { it !in validUnpaidIds }) {
+            selectedPaymentIds = selectedPaymentIds.filter { it in validUnpaidIds }
+        }
+    }
+
+    BackHandler(enabled = selectedPaymentIds.isNotEmpty()) {
+        selectedPaymentIds = emptyList()
     }
 
     val currency = uiState.settings.currencySymbol
     val metrics = uiState.metrics
 
-    val filteredPayments = remember(uiState.payments, statusFilter, categoryFilter) {
+    val debtPaymentsAll = remember(uiState.payments) {
+        uiState.payments.filter { it.categoryEnum == PaymentCategory.DEBT }
+    }
+    val unpaidDebts = remember(debtPaymentsAll) {
+        debtPaymentsAll.filter { it.statusEnum != PaymentStatus.PAID }
+    }
+    val paidDebts = remember(debtPaymentsAll) {
+        debtPaymentsAll.filter { it.statusEnum == PaymentStatus.PAID }
+    }
+
+    val receiptSectionBase = remember(uiState.payments, categoryFilter) {
         uiState.payments.filter { p ->
+            categoryFilter == PaymentCategory.DEBT ||
+                p.categoryEnum != PaymentCategory.DEBT ||
+                p.statusEnum == PaymentStatus.PAID
+        }
+    }
+
+    val filteredPayments = remember(receiptSectionBase, statusFilter, categoryFilter) {
+        receiptSectionBase.filter { p ->
             val okStatus = statusFilter == null || p.statusEnum == statusFilter
             val okCat = categoryFilter == null || p.categoryEnum == categoryFilter
             okStatus && okCat
         }
     }
 
+    val selectedIdSet = remember(selectedPaymentIds) { selectedPaymentIds.toHashSet() }
+    val selectedPayments = remember(uiState.payments, selectedIdSet) {
+        uiState.payments.filter { it.id in selectedIdSet && it.statusEnum != PaymentStatus.PAID }
+    }
+    val isSelectionMode = selectedPayments.isNotEmpty()
+
+    fun togglePaymentSelection(payment: PaymentEntity) {
+        if (payment.statusEnum == PaymentStatus.PAID) return
+        selectedPaymentIds = if (payment.id in selectedIdSet) {
+            selectedPaymentIds.filter { it != payment.id }
+        } else {
+            selectedPaymentIds + payment.id
+        }
+    }
+
     val bottomClearance = LocalBottomBarClearance.current
 
+    Box(modifier = Modifier.fillMaxSize().background(colors.canvasBg)) {
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -165,7 +233,7 @@ fun FinancialsScreen(
             start = 16.dp,
             top = 16.dp,
             end = 16.dp,
-            bottom = 16.dp + bottomClearance
+            bottom = 16.dp + bottomClearance + if (isSelectionMode) 88.dp else 0.dp
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -225,28 +293,36 @@ fun FinancialsScreen(
             }
         }
 
-        // Section Switcher: Receipts vs Maintenance & Expenses
+        // Section Switcher: Receipts vs Maintenance & Expenses vs Debts
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(sectionRowScrollState),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
                     selected = selectedSection == 0,
-                    onClick = { selectedSection = 0 },
+                    onClick = {
+                        selectedSection = 0
+                        selectedPaymentIds = emptyList()
+                    },
                     label = {
                         Text(
-                            if (lang == "en") "Receipts & Payments (${uiState.payments.size})" else "السندات والدفعات (${uiState.payments.size})"
+                            if (lang == "en") "Receipts & Payments (${receiptSectionBase.size})" else "السندات والدفعات (${receiptSectionBase.size})"
                         )
                     },
                     leadingIcon = { Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     colors = emeraldFilterChipColors(),
                     border = emeraldFilterChipBorder(selectedSection == 0),
-                    modifier = Modifier.weight(1f).testTag("tab_receipts")
+                    modifier = Modifier.testTag("tab_receipts")
                 )
                 FilterChip(
                     selected = selectedSection == 1,
-                    onClick = { selectedSection = 1 },
+                    onClick = {
+                        selectedSection = 1
+                        selectedPaymentIds = emptyList()
+                    },
                     label = {
                         Text(
                             if (lang == "en") "Maintenance & Expenses (${uiState.expenses.size})" else "الصيانات والمصاريف (${uiState.expenses.size})"
@@ -255,7 +331,23 @@ fun FinancialsScreen(
                     leadingIcon = { Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     colors = emeraldFilterChipColors(),
                     border = emeraldFilterChipBorder(selectedSection == 1),
-                    modifier = Modifier.weight(1f).testTag("tab_expenses")
+                    modifier = Modifier.testTag("tab_expenses")
+                )
+                FilterChip(
+                    selected = selectedSection == 2,
+                    onClick = {
+                        selectedSection = 2
+                        selectedPaymentIds = emptyList()
+                    },
+                    label = {
+                        Text(
+                            if (lang == "en") "Debts (${unpaidDebts.size})" else "المديونية (${unpaidDebts.size})"
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.RequestQuote, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    colors = emeraldFilterChipColors(),
+                    border = emeraldFilterChipBorder(selectedSection == 2),
+                    modifier = Modifier.testTag("tab_debts")
                 )
             }
         }
@@ -402,17 +494,30 @@ fun FinancialsScreen(
                     )
                 }
             } else {
+                if (filteredPayments.any { it.statusEnum != PaymentStatus.PAID } && !isSelectionMode) {
+                    item {
+                        Text(
+                            text = tr("تلميح: اضغط مطولاً على السندات غير المدفوعة لتحديد مجموعة ودفعها معاً", "Tip: Long-press unpaid receipts to select a batch and pay together"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                }
                 items(filteredPayments, key = { it.id }) { payment ->
                     PaymentItemCard(
                         payment = payment,
                         currency = currency,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = payment.id in selectedIdSet,
+                        onToggleSelect = { togglePaymentSelection(payment) },
                         onMarkPaid = { onMarkPaid(payment) },
                         onPreviewReceipt = { receiptPreview = payment },
                         onDelete = { onDeletePayment(payment) }
                     )
                 }
             }
-        } else {
+        } else if (selectedSection == 1) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -453,9 +558,201 @@ fun FinancialsScreen(
                     )
                 }
             }
+        } else {
+            // Section 2: Debts List (قائمة المديونية)
+            item {
+                val totalUnpaidDebt = remember(unpaidDebts) { unpaidDebts.sumOf { it.amount } }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.amberBackground,
+                    border = BorderStroke(1.dp, colors.amberBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("debts_summary_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("إجمالي المديونيات المتبقية", "Total Outstanding Debts"),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.amberText
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = Formatters.formatAmount(totalUnpaidDebt, currency),
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = colors.error
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surface,
+                            border = BorderStroke(1.dp, colors.amberBorder)
+                        ) {
+                            Text(
+                                text = if (lang == "en") "${unpaidDebts.size} active" else "${unpaidDebts.size} متبقية",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.amberText,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (unpaidDebts.isEmpty() && paidDebts.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.RequestQuote,
+                        title = tr("لا توجد مديونيات مسجلة", "No Debts Recorded"),
+                        subtitle = tr("عند اختيار الدفع الجزئي لأي سند، سيُدرج الفرق المتبقي هنا تلقائياً لمتابعة تحصيله.", "When selecting Partial payment on any receipt, the remaining balance will appear here automatically."),
+                        actionLabel = tr("عرض السندات", "View Receipts"),
+                        onActionClick = { selectedSection = 0 }
+                    )
+                }
+            } else {
+                if (unpaidDebts.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = tr("مديونيات مستحقة للتحصيل", "Active Debts Due"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                    }
+                    items(unpaidDebts, key = { "debt_${it.id}" }) { debt ->
+                        PaymentItemCard(
+                            payment = debt,
+                            currency = currency,
+                            isSelectionMode = isSelectionMode,
+                            isSelected = debt.id in selectedIdSet,
+                            onToggleSelect = { togglePaymentSelection(debt) },
+                            onMarkPaid = { onMarkPaid(debt) },
+                            onPreviewReceipt = { receiptPreview = debt },
+                            onDelete = { onDeletePayment(debt) },
+                            cardTestTag = "debt_card_${debt.id}"
+                        )
+                    }
+                }
+                if (paidDebts.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = tr("مديونيات تم سدادها", "Settled Debts"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textMuted
+                        )
+                    }
+                    items(paidDebts, key = { "debt_paid_${it.id}" }) { debt ->
+                        PaymentItemCard(
+                            payment = debt,
+                            currency = currency,
+                            isSelectionMode = isSelectionMode,
+                            isSelected = false,
+                            onToggleSelect = {},
+                            onMarkPaid = { onMarkPaid(debt) },
+                            onPreviewReceipt = { receiptPreview = debt },
+                            onDelete = { onDeletePayment(debt) },
+                            cardTestTag = "debt_card_${debt.id}"
+                        )
+                    }
+                }
+            }
         }
 
         item { Spacer(modifier = Modifier.height(72.dp)) }
+    }
+
+    // Floating Batch Selection Action Bar
+    AnimatedVisibility(
+        visible = isSelectionMode,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut(),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp + bottomClearance)
+    ) {
+        val selectedTotal = remember(selectedPayments) { selectedPayments.sumOf { it.amount } }
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = colors.surface,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.5.dp, colors.primaryAccent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("batch_payment_bar")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = { selectedPaymentIds = emptyList() },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = tr("إلغاء التحديد", "Clear Selection"), tint = colors.textMuted)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (lang == "en") "${selectedPayments.size} selected" else "تم تحديد ${selectedPayments.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted
+                    )
+                    Text(
+                        text = Formatters.formatAmount(selectedTotal, currency),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.primaryAccent
+                    )
+                }
+                val visibleUnpaid = if (selectedSection == 2) {
+                    unpaidDebts
+                } else {
+                    filteredPayments.filter { it.statusEnum != PaymentStatus.PAID }
+                }
+                if (visibleUnpaid.size > selectedPayments.size) {
+                    IconButton(
+                        onClick = { selectedPaymentIds = visibleUnpaid.map { it.id }.distinct() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("batch_select_all_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.SelectAll,
+                            contentDescription = tr("تحديد الكل", "Select All"),
+                            tint = colors.primaryAccent
+                        )
+                    }
+                }
+                Button(
+                    onClick = { onBatchPay(selectedPayments) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("batch_pay_confirm_button")
+                ) {
+                    Icon(Icons.Rounded.Payments, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = tr("دفع المحدد", "Pay Selected"),
+                        color = colors.onPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
     }
 
     receiptPreview?.let { payment ->
@@ -582,24 +879,41 @@ private fun ExpenseItemCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PaymentItemCard(
     payment: PaymentEntity,
     currency: String,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     onMarkPaid: () -> Unit,
     onPreviewReceipt: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    cardTestTag: String = "payment_card_${payment.id}"
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
+    val canSelect = payment.statusEnum != PaymentStatus.PAID
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
+        color = if (isSelected) colors.primaryAccent.copy(alpha = 0.08f) else colors.surface,
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) colors.primaryAccent else colors.border
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onPreviewReceipt)
+            .combinedClickable(
+                onClick = {
+                    if (isSelectionMode && canSelect) onToggleSelect() else onPreviewReceipt()
+                },
+                onLongClick = {
+                    if (canSelect) onToggleSelect()
+                }
+            )
+            .testTag(cardTestTag)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -607,6 +921,16 @@ private fun PaymentItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
+                if (isSelectionMode && canSelect) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                        contentDescription = tr("تحديد السند", "Select receipt"),
+                        tint = if (isSelected) colors.primaryAccent else colors.textMuted,
+                        modifier = Modifier
+                            .padding(end = 10.dp, top = 2.dp)
+                            .size(22.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -639,13 +963,23 @@ private fun PaymentItemCard(
                             color = colors.textMuted
                         )
                     }
+                    if (payment.notes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = localizeDefaultSystemText(payment.notes, lang),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = Formatters.formatAmount(payment.amount, currency),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        color = colors.textPrimary
+                        color = if (payment.categoryEnum == PaymentCategory.DEBT && canSelect) colors.error else colors.textPrimary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
@@ -668,15 +1002,27 @@ private fun PaymentItemCard(
                         "استحقاق: ${Formatters.formatDate(payment.dueDateMillis)} • ${payment.methodEnum.arabicLabel}"
                     },
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.textMuted
+                    color = colors.textMuted,
+                    modifier = Modifier.weight(1f)
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (payment.statusEnum != PaymentStatus.PAID) {
-                        TextButton(onClick = onMarkPaid) {
+                    if (canSelect) {
+                        TextButton(
+                            onClick = onMarkPaid,
+                            modifier = Modifier.testTag("payment_mark_paid_button_${payment.id}")
+                        ) {
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("تأكيد السداد", "Mark Paid"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (payment.categoryEnum == PaymentCategory.DEBT) {
+                                    tr("سداد المديونية", "Pay Debt")
+                                } else {
+                                    tr("تأكيد السداد", "Mark Paid")
+                                },
+                                color = colors.primaryAccent,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     } else {
                         TextButton(onClick = onPreviewReceipt) {

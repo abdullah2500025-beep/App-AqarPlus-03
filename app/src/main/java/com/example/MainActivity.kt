@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -51,13 +52,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -72,6 +77,7 @@ import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.FormDraftEntity
+import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
@@ -111,6 +117,7 @@ import com.example.ui.screens.ExpenseFormSheet
 import com.example.ui.screens.FinancialsScreen
 import com.example.ui.screens.MarketingScreen
 import com.example.ui.screens.MoreScreen
+import com.example.ui.screens.PaymentConfirmationSheet
 import com.example.ui.screens.PaymentFormSheet
 import com.example.ui.screens.PropertiesScreen
 import com.example.ui.screens.PropertyDetailScreen
@@ -118,6 +125,7 @@ import com.example.ui.screens.PropertyFormSheet
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TaskFormSheet
+import kotlin.math.abs
 import com.example.ui.screens.TenantDetailScreen
 import com.example.ui.screens.TenantFormScreen
 import com.example.ui.screens.TenantsScreen
@@ -302,12 +310,17 @@ private fun EmeraldEstateApp(
 
     var preselectedTenantIdForPayment by remember { mutableStateOf<Long?>(null) }
     var showPaymentForm by remember { mutableStateOf(false) }
+    var pendingPaymentsForConfirmation by remember { mutableStateOf<List<PaymentEntity>>(emptyList()) }
     var preselectedUnitIdForExpense by remember { mutableStateOf<Long?>(null) }
     var defaultExpenseCategory by remember { mutableStateOf(ExpenseCategory.MAINTENANCE) }
     var resumingExpenseDraft by remember { mutableStateOf<FormDraftEntity?>(null) }
     var editingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
     var showExpenseForm by remember { mutableStateOf(false) }
     var showTaskForm by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
 
     var dashboardResetTick by remember { mutableIntStateOf(0) }
     var propertiesResetTick by remember { mutableIntStateOf(0) }
@@ -440,23 +453,48 @@ private fun EmeraldEstateApp(
     }
     val drawerBadgeCount = uiState.metrics.overduePaymentsCount + uiState.metrics.vacantUnits
 
+    var drawerWidthPx by remember { mutableFloatStateOf(0f) }
+    var hasDrawerAnchoredClosed by remember { mutableStateOf(false) }
+    LaunchedEffect(drawerState, drawerWidthPx) {
+        if (drawerWidthPx > 0f) {
+            snapshotFlow { drawerState.currentOffset }
+                .collect { offset ->
+                    if (!offset.isNaN() && abs(offset) >= drawerWidthPx - 2f) {
+                        hasDrawerAnchoredClosed = true
+                    }
+                }
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = currentRoute == NavRoutes.DASHBOARD,
         drawerContent = {
-            DashboardAlertsDrawerSheet(
-                uiState = uiState,
-                onCloseDrawer = { scope.launch { drawerState.close() } },
-                onMarkPaymentPaid = viewModel::markPaymentPaid,
-                onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
-                onAssignTenantToUnit = { unit ->
-                    editingTenant = null
-                    preselectedUnitIdForTenant = unit.id
-                    showTenantForm = true
-                },
-                onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
-                onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) }
-            )
+            Box(
+                modifier = Modifier
+                    .onSizeChanged { drawerWidthPx = it.width.toFloat() }
+                    .graphicsLayer {
+                        val offset = drawerState.currentOffset
+                        val suppressFlash = offset.isNaN() ||
+                            (!hasDrawerAnchoredClosed && drawerState.targetValue == DrawerValue.Closed)
+                        alpha = if (suppressFlash) 0f else 1f
+                    }
+            ) {
+                DashboardAlertsDrawerSheet(
+                    uiState = uiState,
+                    onCloseDrawer = { scope.launch { drawerState.close() } },
+                    onMarkPaymentPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
+                    onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
+                    onAssignTenantToUnit = { unit ->
+                        editingTenant = null
+                        preselectedUnitIdForTenant = unit.id
+                        showTenantForm = true
+                    },
+                    onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
+                    onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
+                    isOpen = drawerState.isOpen
+                )
+            }
         }
         ) {
             Scaffold(
@@ -533,7 +571,11 @@ private fun EmeraldEstateApp(
                                         badgeCount = drawerBadgeCount,
                                         badgeColor = colors.tertiary,
                                         testTag = "dashboard_alerts_menu_button",
-                                        onClick = { scope.launch { drawerState.open() } }
+                                        onClick = {
+                                            scope.launch {
+                                                if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                                            }
+                                        }
                                     )
                                 }
                             } else null,
@@ -786,7 +828,7 @@ private fun EmeraldEstateApp(
                                     preselectedUnitIdForExpense = null
                                     showExpenseForm = true
                                 },
-                                onMarkPaid = viewModel::markPaymentPaid,
+                                onMarkPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
                                 onDeletePayment = viewModel::deletePayment,
                                 onMarkExpensePaid = viewModel::markExpensePaid,
                                 onDeleteExpense = viewModel::deleteExpense,
@@ -794,6 +836,11 @@ private fun EmeraldEstateApp(
                                 onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
                                 onExportSingleReceiptPdf = { payment, viaWa ->
                                     viewModel.exportSingleReceiptPdf(payment, viaWa)
+                                },
+                                onBatchPay = { selectedList ->
+                                    if (selectedList.isNotEmpty()) {
+                                        pendingPaymentsForConfirmation = selectedList
+                                    }
                                 },
                                 isRouteActive = true,
                                 resetTick = financialsResetTick
@@ -893,7 +940,7 @@ private fun EmeraldEstateApp(
                                 onRenewContract = viewModel::renewTenantContract,
                                 onVacateUnitWithReason = viewModel::vacateTenantUnit,
                                 onDeleteTenant = viewModel::deleteTenant,
-                                onMarkPaymentPaid = viewModel::markPaymentPaid,
+                                onMarkPaymentPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
                                 onExportSingleReceiptPdf = { payment, viaWa ->
                                     viewModel.exportSingleReceiptPdf(payment, viaWa)
                                 },
@@ -945,7 +992,7 @@ private fun EmeraldEstateApp(
                                 },
                                 onMarkExpensePaid = viewModel::markExpensePaid,
                                 onDeleteExpense = viewModel::deleteExpense,
-                                onMarkPaymentPaid = viewModel::markPaymentPaid,
+                                onMarkPaymentPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
                                 onExportSingleReceiptPdf = { payment, viaWa ->
                                     viewModel.exportSingleReceiptPdf(payment, viaWa)
                                 },
@@ -1012,7 +1059,7 @@ private fun EmeraldEstateApp(
                         CompositionLocalProvider(LocalRouteActive provides true) {
                             ExpectedCollectionsScreen(
                                 uiState = uiState,
-                                onMarkPaid = viewModel::markPaymentPaid,
+                                onMarkPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
                                 onAddPaymentClick = {
                                     preselectedTenantIdForPayment = null
                                     showPaymentForm = true
@@ -1388,6 +1435,25 @@ private fun EmeraldEstateApp(
                 viewModel.savePayment(payment)
                 showPaymentForm = false
                 preselectedTenantIdForPayment = null
+            }
+        )
+    }
+
+    if (pendingPaymentsForConfirmation.isNotEmpty()) {
+        PaymentConfirmationSheet(
+            payments = pendingPaymentsForConfirmation,
+            currency = uiState.settings.currencySymbol,
+            onDismiss = { pendingPaymentsForConfirmation = emptyList() },
+            onConfirm = { sourcePayments, extraItems, isPartial, paidAmount, paymentMethod, notes ->
+                viewModel.confirmUnifiedPayment(
+                    sourcePayments = sourcePayments,
+                    extraItems = extraItems,
+                    isPartial = isPartial,
+                    paidAmount = paidAmount,
+                    paymentMethod = paymentMethod,
+                    notes = notes
+                )
+                pendingPaymentsForConfirmation = emptyList()
             }
         )
     }

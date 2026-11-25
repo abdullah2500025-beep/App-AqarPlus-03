@@ -906,6 +906,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun confirmUnifiedPayment(
+        sourcePayments: List<PaymentEntity>,
+        extraItems: List<com.example.data.local.ExtraPaymentLineItem>,
+        isPartial: Boolean,
+        paidAmount: Double,
+        paymentMethod: PaymentMethod,
+        notes: String,
+        onCompleted: ((PropertyRepository.UnifiedPaymentConfirmationResult) -> Unit)? = null
+    ) {
+        if (sourcePayments.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.confirmPaymentsUnified(
+                sourcePayments = sourcePayments,
+                extraItems = extraItems,
+                isPartial = isPartial,
+                paidAmount = paidAmount,
+                paymentMethod = paymentMethod,
+                userNotes = notes,
+                languageCode = lang()
+            )
+            val cancelPrefixes = sourcePayments.flatMap { p ->
+                listOf(
+                    "pay_upcoming_${p.id}_",
+                    "pay_due_${p.id}_",
+                    "pay_overdue_${p.id}_"
+                )
+            }
+            triggerNotificationResync(
+                cancelPrefixes = cancelPrefixes,
+                triggerSource = "confirm_unified_payment"
+            )
+            val msg = if (result.createdDebt != null) {
+                m(
+                    "تم إصدار الإيصال ${result.paidReceipt.receiptNumber} وإضافة المتبقي (${Formatters.formatAmount(result.createdDebt.amount, uiState.value.settings.currencySymbol)}) لقائمة المديونية",
+                    "Receipt ${result.paidReceipt.receiptNumber} issued and remaining balance (${Formatters.formatAmount(result.createdDebt.amount, uiState.value.settings.currencySymbol)}) added to Debts"
+                )
+            } else {
+                m(
+                    "تم تأكيد السداد وإصدار الإيصال رقم ${result.paidReceipt.receiptNumber}",
+                    "Payment confirmed and receipt #${result.paidReceipt.receiptNumber} issued"
+                )
+            }
+            _toastMessage.emit(msg)
+            onCompleted?.invoke(result)
+        }
+    }
+
     fun deletePayment(payment: PaymentEntity) {
         viewModelScope.launch {
             repository.deletePayment(payment)

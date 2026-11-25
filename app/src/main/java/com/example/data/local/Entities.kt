@@ -76,6 +76,7 @@ enum class PaymentCategory(val arabicLabel: String) {
     ADVANCE("دفعة مقدمة"),
     BROKERAGE_FEE("عمولة سعي / وساطة"),
     CANCELLATION_FEE("رسوم إلغاء مبكر / شرط جزائي"),
+    DEBT("مديونية"),
     OTHER_FEE("رسوم أخرى")
 }
 
@@ -89,8 +90,14 @@ enum class PaymentMethod(val arabicLabel: String) {
     BANK_TRANSFER("تحويل بنكي"),
     MADA("شبكة / مدى"),
     CASH("نقداً"),
-    CHEQUE("شيك")
+    CHEQUE("شيك"),
+    EJAR_PLATFORM("عبر منصة إيجار")
 }
+
+data class ExtraPaymentLineItem(
+    val title: String,
+    val amount: Double
+)
 
 enum class PropertyCardColor(val arabicLabel: String, val hexColor: Long) {
     DEFAULT("افتراضي", 0xFF000000L),

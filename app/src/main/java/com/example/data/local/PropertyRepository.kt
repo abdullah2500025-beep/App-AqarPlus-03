@@ -1072,6 +1072,311 @@ class PropertyRepository(
         }
     }
 
+    data class UnifiedPaymentConfirmationResult(
+        val paidReceipt: PaymentEntity,
+        val createdDebt: PaymentEntity?,
+        val settledCount: Int
+    )
+
+    suspend fun confirmPaymentsUnified(
+        sourcePayments: List<PaymentEntity>,
+        extraItems: List<ExtraPaymentLineItem>,
+        isPartial: Boolean,
+        paidAmount: Double,
+        paymentMethod: PaymentMethod,
+        userNotes: String,
+        languageCode: String = "ar"
+    ): UnifiedPaymentConfirmationResult {
+        return database.withTransaction {
+            val currentPaymentsById = paymentDao.getAllPaymentsOnce().associateBy { it.id }
+            val resolvedSources = sourcePayments
+                .mapNotNull { src -> currentPaymentsById[src.id] ?: src.takeIf { it.id == 0L } }
+                .distinctBy { it.id }
+                .sortedWith(compareBy<PaymentEntity> { it.dueDateMillis }.thenBy { it.id })
+
+            require(resolvedSources.isNotEmpty()) { "At least one payment is required for confirmation." }
+
+            val isEn = languageCode == "en"
+            val now = System.currentTimeMillis()
+            val cleanExtras = extraItems
+                .filter { it.amount > 0.0 }
+                .map { item ->
+                    item.copy(
+                        title = item.title.trim().ifBlank {
+                            if (isEn) "Additional Item" else "بند إضافي"
+                        }
+                    )
+                }
+
+            fun fmtPlain(value: Double): String {
+                val rounded = kotlin.math.round(value * 100.0) / 100.0
+                return if (kotlin.math.abs(rounded - rounded.toLong()) < 0.005) {
+                    rounded.toLong().toString()
+                } else {
+                    String.format(java.util.Locale.US, "%.2f", rounded)
+                }
+            }
+
+            val baseTotal = resolvedSources.sumOf { it.amount.coerceAtLeast(0.0) }
+            val extrasTotal = cleanExtras.sumOf { it.amount }
+            val grandTotal = (kotlin.math.round((baseTotal + extrasTotal) * 100.0) / 100.0).coerceAtLeast(0.0)
+            val effectivePaid = if (isPartial) {
+                (kotlin.math.round(paidAmount.coerceIn(0.01, grandTotal) * 100.0) / 100.0)
+            } else {
+                grandTotal
+            }
+            val rawRemaining = grandTotal - effectivePaid
+            val remainingDebt = if (rawRemaining < 0.01) 0.0 else (kotlin.math.round(rawRemaining * 100.0) / 100.0)
+
+            val primary = resolvedSources.first()
+            val isSettlingDebtOnly = resolvedSources.all { it.categoryEnum == PaymentCategory.DEBT }
+            val unifiedReceiptNumber = when {
+                resolvedSources.size == 1 && !isSettlingDebtOnly && primary.receiptNumber.isNotBlank() -> primary.receiptNumber
+                else -> generateReceiptNumber("REC")
+            }
+            val unifiedCategory = when {
+                resolvedSources.size == 1 && !isSettlingDebtOnly -> primary.category
+                isSettlingDebtOnly -> PaymentCategory.DEBT.name
+                resolvedSources.all { it.category == PaymentCategory.RENT.name } -> PaymentCategory.RENT.name
+                else -> PaymentCategory.OTHER_FEE.name
+            }
+
+            val mergedNoteParts = mutableListOf<String>()
+            if (resolvedSources.size > 1) {
+                val refs = resolvedSources.joinToString(if (isEn) ", " else "، ") { src ->
+                    "${src.receiptNumber.ifBlank { "#${src.id}" }} (${fmtPlain(src.amount)})"
+                }
+                mergedNoteParts += if (isEn) {
+                    "Unified receipt for ${resolvedSources.size} items: $refs"
+                } else {
+                    "إيصال موحد لـ ${resolvedSources.size} سندات: $refs"
+                }
+            } else if (isSettlingDebtOnly) {
+                mergedNoteParts += if (isEn) {
+                    "Debt settlement (${primary.receiptNumber})"
+                } else {
+                    "سداد مديونية (${primary.receiptNumber})"
+                }
+            }
+            if (cleanExtras.isNotEmpty()) {
+                val extrasDesc = cleanExtras.joinToString(if (isEn) ", " else "، ") {
+                    "+ ${it.title} (${fmtPlain(it.amount)})"
+                }
+                mergedNoteParts += if (isEn) "Added items: $extrasDesc" else "بنود مضافة: $extrasDesc"
+            }
+            if (remainingDebt > 0.0) {
+                mergedNoteParts += if (isEn) {
+                    "Partial payment: Total ${fmtPlain(grandTotal)} • Paid ${fmtPlain(effectivePaid)} • Remaining debt ${fmtPlain(remainingDebt)}"
+                } else {
+                    "دفع جزئي: الإجمالي ${fmtPlain(grandTotal)} • المدفوع ${fmtPlain(effectivePaid)} • المتبقي مديونية ${fmtPlain(remainingDebt)}"
+                }
+            }
+            val cleanUserNotes = userNotes.trim()
+            if (cleanUserNotes.isNotBlank()) {
+                mergedNoteParts += cleanUserNotes
+            }
+            val combinedNotes = mergedNoteParts.joinToString("\n").ifBlank { primary.notes }
+
+            val distinctTenants = resolvedSources.mapNotNull { it.tenantId }.distinct()
+            val singleTenantId = if (distinctTenants.size == 1) distinctTenants.first() else primary.tenantId
+            val tenantSnapshot = resolvedSources.map { it.tenantNameSnapshot.trim() }.filter { it.isNotBlank() }.distinct().let { names ->
+                if (names.size <= 1) primary.tenantNameSnapshot else names.joinToString(" • ")
+            }
+
+            val updatedPrimary = primary.copy(
+                receiptNumber = unifiedReceiptNumber,
+                tenantId = singleTenantId,
+                tenantNameSnapshot = tenantSnapshot,
+                category = unifiedCategory,
+                amount = effectivePaid,
+                paidDateMillis = now,
+                status = PaymentStatus.PAID.name,
+                paymentMethod = paymentMethod.name,
+                notes = combinedNotes,
+                isManuallyEdited = primary.isManuallyEdited || primary.sourceSystem == "MICROSOFT_TODO"
+            )
+            val savedReceipt = if (updatedPrimary.id == 0L) {
+                val newId = paymentDao.insertPayment(updatedPrimary)
+                updatedPrimary.copy(id = newId)
+            } else {
+                paymentDao.updatePayment(updatedPrimary)
+                updatedPrimary
+            }
+
+            resolvedSources.drop(1).forEach { extraSource ->
+                if (extraSource.id != 0L) {
+                    paymentDao.deletePayment(extraSource)
+                }
+            }
+
+            syncUnifiedPaymentIntoV14Locked(
+                savedReceipt = savedReceipt,
+                settledSources = resolvedSources,
+                effectivePaid = effectivePaid
+            )
+
+            val createdDebt = if (remainingDebt > 0.0) {
+                val todayStart = RiyadhDate.today().toStartOfDayMillis()
+                val debtStatus = if (primary.dueDateMillis < todayStart) {
+                    PaymentStatus.OVERDUE.name
+                } else {
+                    PaymentStatus.PENDING.name
+                }
+                val debtNotes = buildString {
+                    append(
+                        if (isEn) {
+                            "Remaining balance from receipt $unifiedReceiptNumber (Total ${fmtPlain(grandTotal)}, Paid ${fmtPlain(effectivePaid)})"
+                        } else {
+                            "مديونية متبقية من الإيصال $unifiedReceiptNumber (الإجمالي ${fmtPlain(grandTotal)}، المدفوع ${fmtPlain(effectivePaid)})"
+                        }
+                    )
+                    if (cleanUserNotes.isNotBlank()) {
+                        append("\n")
+                        append(cleanUserNotes)
+                    }
+                }
+                val debtDraft = PaymentEntity(
+                    receiptNumber = generateReceiptNumber("DEBT"),
+                    tenantId = singleTenantId,
+                    tenantNameSnapshot = tenantSnapshot,
+                    propertyId = primary.propertyId,
+                    propertyNameSnapshot = primary.propertyNameSnapshot,
+                    unitId = primary.unitId,
+                    unitNumberSnapshot = primary.unitNumberSnapshot,
+                    category = PaymentCategory.DEBT.name,
+                    amount = remainingDebt,
+                    dueDateMillis = primary.dueDateMillis,
+                    paidDateMillis = null,
+                    status = debtStatus,
+                    paymentMethod = paymentMethod.name,
+                    notes = debtNotes,
+                    createdAt = now
+                )
+                val debtId = paymentDao.insertPayment(debtDraft)
+                debtDraft.copy(id = debtId)
+            } else {
+                null
+            }
+
+            UnifiedPaymentConfirmationResult(
+                paidReceipt = savedReceipt,
+                createdDebt = createdDebt,
+                settledCount = resolvedSources.size
+            )
+        }
+    }
+
+    private suspend fun syncUnifiedPaymentIntoV14Locked(
+        savedReceipt: PaymentEntity,
+        settledSources: List<PaymentEntity>,
+        effectivePaid: Double
+    ) {
+        if (savedReceipt.id <= 0L) return
+        val totalHalalas = MoneyHalala.toHalalas(effectivePaid.coerceAtLeast(0.0))
+        if (totalHalalas <= 0L) return
+        Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+
+        val paidAt = savedReceipt.paidDateMillis ?: System.currentTimeMillis()
+        var remainingToAllocate = totalHalalas
+        val tenantIds = settledSources.mapNotNull { it.tenantId }.distinct()
+        val candidateInstallments = if (tenantIds.isNotEmpty()) {
+            tenantIds.flatMap { tid ->
+                scheduledInstallmentDao.getInstallmentsForTenantOnce(tid)
+            }
+                .distinctBy { it.id }
+                .filter { it.status != InstallmentStatus.CANCELLED.name }
+                .sortedWith(
+                    compareByDescending<ScheduledInstallmentEntity> { inst ->
+                        settledSources.any { it.id > 0L && inst.legacyPaymentId == it.id }
+                    }.thenBy { it.dueDateIso }
+                )
+        } else emptyList()
+
+        for (inst in candidateInstallments) {
+            if (remainingToAllocate <= 0L) break
+            val alreadyAllocated = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+            val remainingOnInst = (inst.expectedHalalas - alreadyAllocated).coerceAtLeast(0L)
+            if (remainingOnInst <= 0L) continue
+
+            val matchesSource = settledSources.any { src ->
+                (src.id > 0L && inst.legacyPaymentId == src.id) ||
+                    (src.category == inst.category &&
+                        RiyadhDate.fromEpochMillis(src.dueDateMillis).toIsoDate() == inst.dueDateIso)
+            }
+            if (!matchesSource) continue
+
+            val allocateNow = minOf(remainingToAllocate, remainingOnInst)
+            val txKey = "UNIFIED_TX_${savedReceipt.id}_INST_${inst.id}_$paidAt"
+            if (paymentCollectionDao.getByTransactionKey(txKey) == null && allocateNow > 0L) {
+                paymentCollectionDao.insertCollection(
+                    PaymentCollectionTransactionEntity(
+                        transactionKey = txKey,
+                        installmentId = inst.id,
+                        installmentKey = inst.installmentKey,
+                        tenantId = inst.tenantId,
+                        propertyId = inst.propertyId,
+                        unitId = inst.unitId,
+                        tenantNameSnapshot = savedReceipt.tenantNameSnapshot.ifBlank { inst.tenantNameSnapshot },
+                        propertyNameSnapshot = savedReceipt.propertyNameSnapshot.ifBlank { inst.propertyNameSnapshot },
+                        unitNumberSnapshot = savedReceipt.unitNumberSnapshot.ifBlank { inst.unitNumberSnapshot },
+                        receiptNumber = savedReceipt.receiptNumber,
+                        internalReferenceCode = "",
+                        amountHalalas = allocateNow,
+                        paymentMethod = savedReceipt.paymentMethod,
+                        collectedAtMillis = paidAt,
+                        recordedAtMillis = paidAt,
+                        allocationStatus = CollectionAllocationStatus.ALLOCATED.name,
+                        allocatedAtMillis = paidAt,
+                        notes = savedReceipt.notes,
+                        legacyPaymentId = savedReceipt.id
+                    )
+                )
+                val newSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+                val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                    inst.toDomain().copy(collectedHalalas = newSum),
+                    RiyadhDate.today()
+                )
+                scheduledInstallmentDao.updateInstallment(
+                    inst.copy(
+                        collectedHalalas = newSum,
+                        status = resolvedStatus.name,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
+                remainingToAllocate -= allocateNow
+            }
+        }
+
+        if (remainingToAllocate > 0L && totalHalalas == remainingToAllocate) {
+            val unallocatedKey = "UNIFIED_TX_${savedReceipt.id}_UNALLOC_$paidAt"
+            if (paymentCollectionDao.getByTransactionKey(unallocatedKey) == null) {
+                paymentCollectionDao.insertCollection(
+                    PaymentCollectionTransactionEntity(
+                        transactionKey = unallocatedKey,
+                        installmentId = null,
+                        installmentKey = null,
+                        tenantId = savedReceipt.tenantId,
+                        propertyId = savedReceipt.propertyId,
+                        unitId = savedReceipt.unitId,
+                        tenantNameSnapshot = savedReceipt.tenantNameSnapshot,
+                        propertyNameSnapshot = savedReceipt.propertyNameSnapshot,
+                        unitNumberSnapshot = savedReceipt.unitNumberSnapshot,
+                        receiptNumber = savedReceipt.receiptNumber,
+                        internalReferenceCode = "",
+                        amountHalalas = remainingToAllocate,
+                        paymentMethod = savedReceipt.paymentMethod,
+                        collectedAtMillis = paidAt,
+                        recordedAtMillis = paidAt,
+                        allocationStatus = CollectionAllocationStatus.UNALLOCATED_REVIEW.name,
+                        allocatedAtMillis = null,
+                        notes = savedReceipt.notes,
+                        legacyPaymentId = savedReceipt.id
+                    )
+                )
+            }
+        }
+    }
+
     suspend fun deletePayment(payment: PaymentEntity) {
         paymentDao.deletePayment(payment)
     }

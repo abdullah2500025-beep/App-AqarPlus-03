@@ -183,6 +183,7 @@ fun PaymentCategory.localizedLabel(lang: String): String = when (this) {
     PaymentCategory.ADVANCE -> lLang(lang, arabicLabel, "Advance Deposit")
     PaymentCategory.BROKERAGE_FEE -> lLang(lang, arabicLabel, "Brokerage / Commission Fee")
     PaymentCategory.CANCELLATION_FEE -> lLang(lang, arabicLabel, "Early Cancellation / Penalty")
+    PaymentCategory.DEBT -> lLang(lang, arabicLabel, "Remaining Debt")
     PaymentCategory.OTHER_FEE -> lLang(lang, arabicLabel, "Other Fees")
 }
 
@@ -197,6 +198,7 @@ fun PaymentMethod.localizedLabel(lang: String): String = when (this) {
     PaymentMethod.MADA -> lLang(lang, arabicLabel, "Card / Mada")
     PaymentMethod.CASH -> lLang(lang, arabicLabel, "Cash")
     PaymentMethod.CHEQUE -> lLang(lang, arabicLabel, "Cheque")
+    PaymentMethod.EJAR_PLATFORM -> lLang(lang, arabicLabel, "Ejar Platform")
 }
 
 fun PropertyCardColor.localizedLabel(lang: String): String = when (this) {

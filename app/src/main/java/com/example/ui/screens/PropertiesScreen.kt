@@ -14,6 +14,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -90,8 +92,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -161,15 +161,24 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import com.example.ui.components.ArchitecturalFloorStripCard
 import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.FloorMatrixHelper
-import com.example.ui.components.FloorStatusDotsPill
 import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.LocalRouteActive
+import com.example.ui.components.MatrixArrowEaseOut
+import com.example.ui.components.MatrixPhysicsEasing
 import com.example.ui.components.PropertyAvatar
+import com.example.ui.components.PropertyUnitsMatrixBody
+import com.example.ui.components.SelectedUnitQuickBar
 import com.example.ui.components.StatusPill
+import com.example.ui.components.UnitMatrixContext
+import com.example.ui.components.UnitsSegmentedTabItem
+import com.example.ui.components.UnitsSegmentedTabRow
+import com.example.ui.components.UnitsStatusFilterRow
+import com.example.ui.components.UnitsVisualizerMode
 import com.example.forms.AttachmentHelper
 import com.example.forms.DraftManager
 import com.example.forms.DraftUpsertRequest
@@ -181,9 +190,8 @@ import com.example.forms.PropertyFormSchemaFactory
 import com.example.forms.SmartSelectableItem
 import com.example.forms.SmartSelectionFieldBinding
 import com.example.forms.rememberFormDraftAutoSave
-import com.example.ui.components.emeraldFilterChipBorder
-import com.example.ui.components.emeraldFilterChipColors
 import com.example.ui.components.emeraldSwitchColors
+import com.example.ui.components.rememberMatrixVisualTokens
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.AppPalette
 import com.example.ui.theme.LocalAppLanguage
@@ -210,14 +218,23 @@ fun PropertiesScreen(
     val lang = LocalAppLanguage.current
     val isEn = lang == "en"
     val colors = AppColors.current
+    val matrixTokens = rememberMatrixVisualTokens(colors)
     var isGridView by rememberSaveable { mutableStateOf(false) }
     var unitStatusFilter by rememberSaveable { mutableStateOf<UnitStatus?>(null) }
     var expandedPropertyId by rememberSaveable { mutableStateOf<Long?>(null) }
     var lastExpandedPropertyId by remember { mutableStateOf<Long?>(expandedPropertyId) }
     var collapsedUnitGroupIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var unitsVisualizerModeName by rememberSaveable { mutableStateOf(UnitsVisualizerMode.ELEVATION.name) }
+    val unitsVisualizerMode = UnitsVisualizerMode.entries.find { it.name == unitsVisualizerModeName }
+        ?: UnitsVisualizerMode.ELEVATION
+    var selectedUnitId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var isQuickBarVisible by rememberSaveable { mutableStateOf(false) }
+    var unitsMatrixSortAscByProp by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
+    var unitsFloorExpandByProp by remember { mutableStateOf<Map<Long, Map<String, Boolean>>>(emptyMap()) }
+    var unitsSelectedFloorByProp by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+
     val listState = rememberLazyListState()
     val gridListState = rememberLazyListState()
-    val filterRowScrollState = rememberScrollState()
     val effectiveRouteActive = LocalRouteActive.current && isRouteActive
     var handledResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
 
@@ -228,7 +245,8 @@ fun PropertiesScreen(
             unitStatusFilter = null
             expandedPropertyId = null
             collapsedUnitGroupIds = emptySet()
-            filterRowScrollState.animateScrollTo(0)
+            selectedUnitId = null
+            isQuickBarVisible = false
             listState.animateScrollToItem(0)
             gridListState.scrollToItem(0)
         }
@@ -240,12 +258,20 @@ fun PropertiesScreen(
         }
     }
 
-    BackHandler(enabled = effectiveRouteActive && expandedPropertyId != null) {
+    BackHandler(enabled = effectiveRouteActive && isGridView && isQuickBarVisible) {
+        isQuickBarVisible = false
+        selectedUnitId = null
+    }
+
+    BackHandler(enabled = effectiveRouteActive && expandedPropertyId != null && !(isGridView && isQuickBarVisible)) {
         expandedPropertyId = null
     }
 
     val unitsByPropertyId = remember(uiState.units) {
         uiState.units.groupBy { it.propertyId }
+    }
+    val propertiesById = remember(uiState.properties) {
+        uiState.properties.associateBy { it.id }
     }
     val activeTenantByUnitId = remember(uiState.tenants) {
         com.example.data.local.buildActiveTenantByUnitMap(uiState.tenants)
@@ -260,6 +286,30 @@ fun PropertiesScreen(
             .filter { it.statusEnum == PaymentStatus.OVERDUE }
             .mapNotNull { it.tenantId }
             .toSet()
+    }
+    val unitMatrixContextMap = remember(
+        unitsByPropertyId,
+        propertiesById,
+        uiState.tenants,
+        uiState.personUnitRoles,
+        uiState.leaseGroupUnits,
+        uiState.marketingLeads
+    ) {
+        val map = LinkedHashMap<Long, UnitMatrixContext>(uiState.units.size)
+        unitsByPropertyId.forEach { (propId, propUnits) ->
+            val propType = propertiesById[propId]?.typeEnum ?: PropertyType.APARTMENT_BUILDING
+            map.putAll(
+                FloorMatrixHelper.buildUnitMatrixContextMap(
+                    units = propUnits,
+                    propertyType = propType,
+                    tenants = uiState.tenants,
+                    personUnitRoles = uiState.personUnitRoles,
+                    leaseGroupUnits = uiState.leaseGroupUnits,
+                    marketingLeads = uiState.marketingLeads
+                )
+            )
+        }
+        map
     }
 
     val filteredProperties = uiState.properties
@@ -281,9 +331,6 @@ fun PropertiesScreen(
         lastExpandedPropertyId = targetId
     }
 
-    val propertiesById = remember(uiState.properties) {
-        uiState.properties.associateBy { it.id }
-    }
     val filteredAllUnits = remember(
         uiState.units,
         propertiesById,
@@ -298,348 +345,387 @@ fun PropertiesScreen(
         }
     }
 
-    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.canvasBg)
-    ) {
-        // View Mode Toggle (List / Grid) & Unit Status Filters
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(filterRowScrollState)
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterChip(
-                selected = !isGridView,
-                onClick = {
-                    isGridView = false
-                    expandedPropertyId = null
-                },
-                label = { Text(tr("عقار", "Properties"), style = MaterialTheme.typography.labelMedium) },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Apartment, contentDescription = tr("عرض العقارات", "Properties view"), modifier = Modifier.size(16.dp))
-                },
-                colors = emeraldFilterChipColors(),
-                border = emeraldFilterChipBorder(!isGridView),
-                modifier = Modifier.testTag("units_view_list")
-            )
-            FilterChip(
-                selected = isGridView,
-                onClick = {
-                    isGridView = true
-                    expandedPropertyId = null
-                    collapsedUnitGroupIds = emptySet()
-                },
-                label = { Text(tr("وحدات", "Units"), style = MaterialTheme.typography.labelMedium) },
-                leadingIcon = {
-                    Icon(Icons.Rounded.MeetingRoom, contentDescription = tr("عرض الوحدات", "Units view"), modifier = Modifier.size(16.dp))
-                },
-                colors = emeraldFilterChipColors(),
-                border = emeraldFilterChipBorder(isGridView),
-                modifier = Modifier.testTag("units_view_grid")
-            )
-            FilterChip(
-                selected = unitStatusFilter == UnitStatus.VACANT,
-                onClick = {
-                    unitStatusFilter = if (unitStatusFilter == UnitStatus.VACANT) null else UnitStatus.VACANT
-                },
-                label = { Text(tr("الشاغرة", "Vacant"), style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.amberBackground,
-                    selectedLabelColor = colors.amberText,
-                    labelColor = colors.textMuted
-                ),
-                border = emeraldFilterChipBorder(unitStatusFilter == UnitStatus.VACANT),
-                modifier = Modifier.testTag("filter_status_vacant")
-            )
-            FilterChip(
-                selected = unitStatusFilter == UnitStatus.OCCUPIED,
-                onClick = {
-                    unitStatusFilter = if (unitStatusFilter == UnitStatus.OCCUPIED) null else UnitStatus.OCCUPIED
-                },
-                label = { Text(tr("المؤجرة", "Occupied"), style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.successBg,
-                    selectedLabelColor = colors.successText,
-                    labelColor = colors.textMuted
-                ),
-                border = emeraldFilterChipBorder(unitStatusFilter == UnitStatus.OCCUPIED),
-                modifier = Modifier.testTag("filter_status_occupied")
-            )
-            FilterChip(
-                selected = unitStatusFilter == UnitStatus.MAINTENANCE,
-                onClick = {
-                    unitStatusFilter = if (unitStatusFilter == UnitStatus.MAINTENANCE) null else UnitStatus.MAINTENANCE
-                },
-                label = { Text(tr("صيانة", "Maintenance"), style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.errorContainer,
-                    selectedLabelColor = colors.error,
-                    labelColor = colors.textMuted
-                ),
-                border = emeraldFilterChipBorder(unitStatusFilter == UnitStatus.MAINTENANCE),
-                modifier = Modifier.testTag("filter_status_maintenance")
-            )
-            FilterChip(
-                selected = unitStatusFilter == UnitStatus.NOT_ELIGIBLE,
-                onClick = {
-                    unitStatusFilter = if (unitStatusFilter == UnitStatus.NOT_ELIGIBLE) null else UnitStatus.NOT_ELIGIBLE
-                },
-                label = { Text(tr("غير مؤهلة", "Ineligible"), style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.surfaceSubtle,
-                    selectedLabelColor = colors.textPrimary,
-                    labelColor = colors.textMuted
-                ),
-                border = emeraldFilterChipBorder(unitStatusFilter == UnitStatus.NOT_ELIGIBLE),
-                modifier = Modifier.testTag("filter_status_not_eligible")
-            )
+    LaunchedEffect(filteredAllUnits, isGridView) {
+        if (!isGridView || (selectedUnitId != null && filteredAllUnits.none { it.id == selectedUnitId })) {
+            selectedUnitId = null
+            isQuickBarVisible = false
         }
+    }
 
-        Spacer(modifier = Modifier.height(6.dp))
+    val visibleAllUnitsCount = remember(uiState.units, propertiesById) {
+        uiState.units.count { unit ->
+            val prop = propertiesById[unit.propertyId]
+            !(prop?.hideIneligibleUnits == true && unit.statusEnum == UnitStatus.NOT_ELIGIBLE)
+        }
+    }
+    val occupiedAllCount = remember(uiState.units) { uiState.units.count { it.statusEnum == UnitStatus.OCCUPIED } }
+    val vacantAllCount = remember(uiState.units) { uiState.units.count { it.statusEnum == UnitStatus.VACANT } }
+    val maintenanceAllCount = remember(uiState.units) { uiState.units.count { it.statusEnum == UnitStatus.MAINTENANCE } }
+    val notEligibleAllCount = remember(uiState.units) { uiState.units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE } }
 
-        val bottomClearance = LocalBottomBarClearance.current
-
-        if (filteredProperties.isEmpty()) {
-            Box(
-                modifier = Modifier.padding(
-                    start = 16.dp,
-                    top = 16.dp,
-                    end = 16.dp,
-                    bottom = 16.dp + bottomClearance
-                )
+    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(matrixTokens.canvasSurface)
+        ) {
+            // Segmented Primary Mode Switcher + Live-Count Status Pills
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                EmptyStateCard(
-                    icon = Icons.Rounded.Apartment,
-                    title = tr("لا توجد عقارات مسجلة", "No Properties Yet"),
-                    subtitle = tr("أضف أول عقار أو مبنى ثم أضف الشقق والوحدات التابعة له لمتابعة الإشغال والإيجار.", "Add your first building or property, then add apartments and units to track occupancy and rent."),
-                    actionLabel = tr("إضافة عقار جديد", "Add New Property"),
-                    onActionClick = onAddProperty
-                )
-            }
-        } else if (isGridView) {
-            val groupedPropertyUnits = remember(
-                filteredProperties,
-                unitsByPropertyId,
-                unitStatusFilter
-            ) {
-                filteredProperties.mapNotNull { prop ->
-                    val propUnits = (unitsByPropertyId[prop.id] ?: emptyList())
-                        .filter { unit ->
-                            val matchesFilter = unitStatusFilter == null || unit.statusEnum == unitStatusFilter
-                            val hiddenByPropSetting = prop.hideIneligibleUnits &&
-                                unitStatusFilter != UnitStatus.NOT_ELIGIBLE &&
-                                unit.statusEnum == UnitStatus.NOT_ELIGIBLE
-                            matchesFilter && !hiddenByPropSetting
-                        }
-                        .sortedWith(
-                            compareBy<UnitEntity> { extractFloorSortRank(it.floor) }
-                                .thenBy { it.unitNumber }
-                        )
-                    if (unitStatusFilter != null && propUnits.isEmpty()) {
-                        null
-                    } else {
-                        prop to propUnits
-                    }
-                }
-            }
-
-            LazyColumn(
-                state = gridListState,
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    bottom = 16.dp + bottomClearance
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (isEn) "Units by Property (${Formatters.formatCount(filteredAllUnits.size)})" else "الوحدات حسب العقار (${filteredAllUnits.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                        if (filteredProperties.size == 1) {
-                            IconButton(
-                                onClick = { onAddUnit(filteredProperties.first()) },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.primaryAccent.copy(alpha = 0.12f))
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Add,
-                                    contentDescription = tr("إضافة وحدة", "Add Unit"),
-                                    tint = colors.primaryAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (groupedPropertyUnits.isEmpty() || (unitStatusFilter != null && filteredAllUnits.isEmpty())) {
-                    item {
-                        EmptyStateCard(
+                UnitsSegmentedTabRow(
+                    items = listOf(
+                        UnitsSegmentedTabItem(
+                            key = false,
+                            label = tr("عقار", "Properties"),
+                            icon = Icons.Rounded.Apartment,
+                            testTag = "units_view_list"
+                        ),
+                        UnitsSegmentedTabItem(
+                            key = true,
+                            label = tr("وحدات", "Units"),
                             icon = Icons.Rounded.MeetingRoom,
-                            title = tr("لا توجد وحدات مطابقة", "No Matching Units"),
-                            subtitle = tr("جرّب تغيير الفلتر أو إضافة وحدة جديدة داخل أحد العقارات.", "Try changing the filter or adding a unit inside a property."),
-                            actionLabel = if (filteredProperties.isNotEmpty()) tr("إضافة وحدة", "Add Unit") else null,
-                            onActionClick = filteredProperties.firstOrNull()?.let { p -> { onAddUnit(p) } }
+                            testTag = "units_view_grid"
                         )
-                    }
-                } else {
-                    items(
-                        items = groupedPropertyUnits,
-                        key = { (prop, _) -> "unit_group_${prop.id}" }
-                    ) { (property, propUnits) ->
-                        val isGroupExpanded = property.id !in collapsedUnitGroupIds
-                        val cardColors = resolvePropertyCardColors(property.cardColorEnum, colors)
+                    ),
+                    selectedKey = isGridView,
+                    onSelect = { targetGrid ->
+                        isGridView = targetGrid
+                        expandedPropertyId = null
+                        if (targetGrid) {
+                            collapsedUnitGroupIds = emptySet()
+                        } else {
+                            selectedUnitId = null
+                            isQuickBarVisible = false
+                        }
+                    },
+                    colors = colors
+                )
 
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = cardColors.container,
-                            border = BorderStroke(1.dp, cardColors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("units_group_${property.id}")
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                UnitsStatusFilterRow(
+                    totalCount = visibleAllUnitsCount,
+                    occupiedCount = occupiedAllCount,
+                    vacantCount = vacantAllCount,
+                    maintenanceCount = maintenanceAllCount,
+                    notEligibleCount = notEligibleAllCount,
+                    selectedStatus = unitStatusFilter,
+                    onSelectAll = { unitStatusFilter = null },
+                    onSelectStatus = { targetStatus ->
+                        unitStatusFilter = if (unitStatusFilter == targetStatus) null else targetStatus
+                    },
+                    colors = colors,
+                    lang = lang,
+                    tagPrefix = "filter_status"
+                )
+            }
+
+            val bottomClearance = LocalBottomBarClearance.current
+
+            if (filteredProperties.isEmpty()) {
+                Box(
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = 16.dp + bottomClearance
+                    )
+                ) {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.Apartment,
+                        title = tr("لا توجد عقارات مسجلة", "No Properties Yet"),
+                        subtitle = tr("أضف أول عقار أو مبنى ثم أضف الشقق والوحدات التابعة له لمتابعة الإشغال والإيجار.", "Add your first building or property, then add apartments and units to track occupancy and rent."),
+                        actionLabel = tr("إضافة عقار جديد", "Add New Property"),
+                        onActionClick = onAddProperty
+                    )
+                }
+            } else if (isGridView) {
+                val groupedPropertyUnits = remember(
+                    filteredProperties,
+                    unitsByPropertyId,
+                    unitStatusFilter
+                ) {
+                    filteredProperties.mapNotNull { prop ->
+                        val propUnits = (unitsByPropertyId[prop.id] ?: emptyList())
+                            .filter { unit ->
+                                val matchesFilter = unitStatusFilter == null || unit.statusEnum == unitStatusFilter
+                                val hiddenByPropSetting = prop.hideIneligibleUnits &&
+                                    unitStatusFilter != UnitStatus.NOT_ELIGIBLE &&
+                                    unit.statusEnum == UnitStatus.NOT_ELIGIBLE
+                                matchesFilter && !hiddenByPropSetting
+                            }
+                        if (unitStatusFilter != null && propUnits.isEmpty()) {
+                            null
+                        } else {
+                            prop to propUnits
+                        }
+                    }
+                }
+                val quickBarContext = selectedUnitId?.let { unitMatrixContextMap[it] }
+                val quickBarProperty = quickBarContext?.let { propertiesById[it.unit.propertyId] }
+                val quickBarShown = quickBarContext != null && isQuickBarVisible
+
+                LazyColumn(
+                    state = gridListState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 4.dp,
+                        bottom = if (quickBarShown) 8.dp else 16.dp + bottomClearance
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                        item(key = "units_view_header_controls") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            collapsedUnitGroupIds = if (isGroupExpanded) {
-                                                collapsedUnitGroupIds + property.id
-                                            } else {
-                                                collapsedUnitGroupIds - property.id
-                                            }
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                                        .testTag("units_group_header_${property.id}"),
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        PropertyAvatar(
-                                            imagePath = property.imagePath,
-                                            accentColor = cardColors.accent,
-                                            contentDescription = property.name,
-                                            size = 38.dp,
-                                            cornerRadius = 10.dp,
-                                            propertyType = property.typeEnum
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = property.name,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = colors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = if (isEn) {
-                                                    "${Formatters.formatCount(propUnits.size)} units"
-                                                } else {
-                                                    "${propUnits.size} وحدة"
-                                                },
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = colors.textMuted
-                                            )
-                                        }
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
+                                    Text(
+                                        text = if (isEn) {
+                                            "Units Matrix (${Formatters.formatCount(filteredAllUnits.size)})"
+                                        } else {
+                                            "مخطط الوحدات (${filteredAllUnits.size})"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    if (filteredProperties.size == 1) {
                                         IconButton(
-                                            onClick = { onAddUnit(property) },
-                                            modifier = Modifier.size(36.dp)
+                                            onClick = { onAddUnit(filteredProperties.first()) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(12.dp))
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Add,
-                                                contentDescription = tr("إضافة وحدة", "Add Unit"),
-                                                tint = cardColors.accent,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(colors.primaryAccent.copy(alpha = 0.12f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Add,
+                                                    contentDescription = tr("إضافة وحدة", "Add Unit"),
+                                                    tint = colors.primaryAccent,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
-                                        Icon(
-                                            imageVector = if (isGroupExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                            contentDescription = if (isGroupExpanded) {
-                                                tr("إغلاق قائمة الوحدات", "Collapse units group")
-                                            } else {
-                                                tr("فتح قائمة الوحدات", "Expand units group")
-                                            },
-                                            tint = cardColors.accent
-                                        )
                                     }
                                 }
 
-                                AnimatedVisibility(
-                                    visible = isGroupExpanded,
-                                    enter = expandVertically(
-                                        animationSpec = tween(durationMillis = 180),
-                                        expandFrom = Alignment.Top
-                                    ) + fadeIn(animationSpec = tween(durationMillis = 150)),
-                                    exit = ExitTransition.None
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(cardColors.subtleSurface)
-                                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                                            .testTag("units_group_content_${property.id}"),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        if (propUnits.isEmpty()) {
-                                            Text(
-                                                text = tr("لا توجد وحدات مضافة بعد لهذا العقار.", "No units added to this property yet."),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.textMuted,
-                                                modifier = Modifier.padding(4.dp)
+                                UnitsSegmentedTabRow(
+                                    items = UnitsVisualizerMode.entries.map { mode ->
+                                        UnitsSegmentedTabItem(
+                                            key = mode,
+                                            label = if (isEn) mode.enLabel else mode.arLabel,
+                                            icon = mode.icon,
+                                            testTag = "units_visualizer_${mode.name.lowercase()}"
+                                        )
+                                    },
+                                    selectedKey = unitsVisualizerMode,
+                                    onSelect = { unitsVisualizerModeName = it.name },
+                                    colors = colors
+                                )
+                            }
+                        }
+
+                        if (groupedPropertyUnits.isEmpty() || (unitStatusFilter != null && filteredAllUnits.isEmpty())) {
+                            item(key = "units_view_empty") {
+                                EmptyStateCard(
+                                    icon = Icons.Rounded.MeetingRoom,
+                                    title = tr("لا توجد وحدات مطابقة", "No Matching Units"),
+                                    subtitle = tr("جرّب تغيير الفلتر أو إضافة وحدة جديدة داخل أحد العقارات.", "Try changing the filter or adding a unit inside a property."),
+                                    actionLabel = if (filteredProperties.isNotEmpty()) tr("إضافة وحدة", "Add Unit") else null,
+                                    onActionClick = filteredProperties.firstOrNull()?.let { p -> { onAddUnit(p) } }
+                                )
+                            }
+                        } else {
+                            items(
+                                items = groupedPropertyUnits,
+                                key = { (prop, _) -> "unit_group_${prop.id}" }
+                            ) { (property, propUnits) ->
+                                val isGroupExpanded = property.id !in collapsedUnitGroupIds
+                                val cardColors = resolvePropertyCardColors(property.cardColorEnum, colors)
+                                val sortAsc = unitsMatrixSortAscByProp[property.id]
+                                    ?: (unitsVisualizerMode != UnitsVisualizerMode.ELEVATION)
+                                val sortedFloorGroups = remember(propUnits, sortAsc) {
+                                    val grouped = propUnits.groupBy { it.floor.ifBlank { "الأول" } }.entries.map { (floorKey, list) ->
+                                        val orderedList = if (sortAsc) {
+                                            list.sortedWith(
+                                                compareBy<UnitEntity> { unitNumberSortRank(it.unitNumber) }
+                                                    .thenBy { it.unitNumber }
                                             )
                                         } else {
-                                            propUnits.chunked(2).forEach { pair ->
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            list.sortedWith(
+                                                compareByDescending<UnitEntity> { unitNumberSortRank(it.unitNumber) }
+                                                    .thenByDescending { it.unitNumber }
+                                            )
+                                        }
+                                        floorKey to orderedList
+                                    }
+                                    if (sortAsc) {
+                                        grouped.sortedBy { extractFloorSortRank(it.first) }
+                                    } else {
+                                        grouped.sortedByDescending { extractFloorSortRank(it.first) }
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = cardColors.container,
+                                    border = BorderStroke(1.dp, cardColors.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("units_group_${property.id}")
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    collapsedUnitGroupIds = if (isGroupExpanded) {
+                                                        collapsedUnitGroupIds + property.id
+                                                    } else {
+                                                        collapsedUnitGroupIds - property.id
+                                                    }
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                .testTag("units_group_header_${property.id}"),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                PropertyAvatar(
+                                                    imagePath = property.imagePath,
+                                                    accentColor = cardColors.accent,
+                                                    contentDescription = property.name,
+                                                    size = 38.dp,
+                                                    cornerRadius = 10.dp,
+                                                    propertyType = property.typeEnum
+                                                )
+                                                Spacer(modifier = Modifier.width(10.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = property.name,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val occ = propUnits.count { it.statusEnum == UnitStatus.OCCUPIED }
+                                                    Text(
+                                                        text = if (isEn) {
+                                                            "${Formatters.formatCount(propUnits.size)} units • ${Formatters.formatCount(occ)} occupied"
+                                                        } else {
+                                                            "${propUnits.size} وحدة • $occ مؤجرة"
+                                                        },
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.textMuted
+                                                    )
+                                                }
+                                            }
+
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                IconButton(
+                                                    onClick = { onAddUnit(property) },
+                                                    modifier = Modifier.size(48.dp)
                                                 ) {
-                                                    pair.forEach { unit ->
-                                                        val activeTenant = activeTenantByUnitId[unit.id]
-                                                        val unitExpenses = expensesByUnitId[unit.id] ?: emptyList()
-                                                        UnitGridCard(
-                                                            unit = unit,
-                                                            propertyName = property.name,
-                                                            activeTenant = activeTenant,
-                                                            unitExpenses = unitExpenses,
-                                                            currency = uiState.settings.currencySymbol,
-                                                            officeName = uiState.settings.officeName,
-                                                            onClick = {
-                                                                onOpenUnitDetail(unit)
-                                                            },
-                                                            onAssignTenant = { onAssignTenantToUnit(unit) },
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                    }
-                                                    if (pair.size == 1) {
-                                                        Spacer(modifier = Modifier.weight(1f))
-                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Add,
+                                                        contentDescription = tr("إضافة وحدة", "Add Unit"),
+                                                        tint = cardColors.accent,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = if (isGroupExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                    contentDescription = if (isGroupExpanded) {
+                                                        tr("إغلاق قائمة الوحدات", "Collapse units group")
+                                                    } else {
+                                                        tr("فتح قائمة الوحدات", "Expand units group")
+                                                    },
+                                                    tint = cardColors.accent
+                                                )
+                                            }
+                                        }
+
+                                        AnimatedVisibility(
+                                            visible = isGroupExpanded,
+                                            enter = expandVertically(
+                                                animationSpec = tween(durationMillis = 180),
+                                                expandFrom = Alignment.Top
+                                            ) + fadeIn(animationSpec = tween(durationMillis = 150)),
+                                            exit = ExitTransition.None
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(cardColors.subtleSurface)
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                                    .testTag("units_group_content_${property.id}"),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                if (propUnits.isEmpty()) {
+                                                    Text(
+                                                        text = tr("لا توجد وحدات مضافة بعد لهذا العقار.", "No units added to this property yet."),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.textMuted,
+                                                        modifier = Modifier.padding(4.dp)
+                                                    )
+                                                } else {
+                                                    PropertyUnitsMatrixBody(
+                                                        propertyId = property.id,
+                                                        visualizerMode = unitsVisualizerMode,
+                                                        floorGroups = sortedFloorGroups,
+                                                        contexts = unitMatrixContextMap,
+                                                        selectedUnitId = selectedUnitId,
+                                                        activeStatusFilter = unitStatusFilter,
+                                                        floorExpandOverrides = unitsFloorExpandByProp[property.id].orEmpty(),
+                                                        selectedFloor = unitsSelectedFloorByProp[property.id],
+                                                        onSelectFloor = { floorName ->
+                                                            unitsSelectedFloorByProp = unitsSelectedFloorByProp + (property.id to floorName)
+                                                        },
+                                                        onToggleFloor = { floorName, expand ->
+                                                            val currentMap = unitsFloorExpandByProp[property.id].orEmpty()
+                                                            unitsFloorExpandByProp = unitsFloorExpandByProp + (property.id to (currentMap + (floorName to expand)))
+                                                        },
+                                                        onToggleAllFloors = { expandAll ->
+                                                            val nextMap = sortedFloorGroups.associate { it.first to expandAll }
+                                                            unitsFloorExpandByProp = unitsFloorExpandByProp + (property.id to nextMap)
+                                                        },
+                                                        isMatrixSortAscending = sortAsc,
+                                                        onToggleSort = {
+                                                            unitsMatrixSortAscByProp = unitsMatrixSortAscByProp + (property.id to !sortAsc)
+                                                        },
+                                                        onSelectUnit = { unit ->
+                                                            selectedUnitId = unit.id
+                                                            isQuickBarVisible = true
+                                                        },
+                                                        onLongClickUnit = { unit ->
+                                                            onOpenUnitDetail(unit)
+                                                        },
+                                                        overdueTenantIds = overdueTenantIds,
+                                                        colors = colors,
+                                                        lang = lang,
+                                                        currency = uiState.settings.currencySymbol,
+                                                        tileTagPrefix = "unit_grid_card"
+                                                    )
                                                 }
                                             }
                                         }
@@ -648,109 +734,141 @@ fun PropertiesScreen(
                             }
                         }
                     }
-                }
-            }
-        } else {
-            val propertySummaries = remember(filteredProperties, unitsByPropertyId, unitStatusFilter) {
-                filteredProperties.map { property ->
-                    val allPropUnits = unitsByPropertyId[property.id] ?: emptyList()
-                    val propUnits = allPropUnits.filter { unit ->
-                        val matchesFilter = unitStatusFilter == null || unit.statusEnum == unitStatusFilter
-                        val hiddenByPropSetting = property.hideIneligibleUnits &&
-                            unitStatusFilter != UnitStatus.NOT_ELIGIBLE &&
-                            unit.statusEnum == UnitStatus.NOT_ELIGIBLE
-                        matchesFilter && !hiddenByPropSetting
-                    }
-                    var occupiedCount = 0
-                    var vacantCount = 0
-                    var maintenanceCount = 0
-                    var notEligibleCount = 0
-                    allPropUnits.forEach { u ->
-                        when (u.statusEnum) {
-                            UnitStatus.OCCUPIED -> occupiedCount++
-                            UnitStatus.VACANT -> vacantCount++
-                            UnitStatus.MAINTENANCE -> maintenanceCount++
-                            UnitStatus.NOT_ELIGIBLE -> notEligibleCount++
-                        }
-                    }
-                    val leasableCount = (allPropUnits.size - notEligibleCount).coerceAtLeast(0)
-                    val totalUnits = allPropUnits.size
-                    val rate = if (leasableCount > 0) {
-                        (occupiedCount.toFloat() / leasableCount.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    PropertyCardSummary(
-                        property = property,
-                        filteredUnits = propUnits,
-                        occupiedCount = occupiedCount,
-                        vacantCount = vacantCount,
-                        maintenanceCount = maintenanceCount,
-                        notEligibleCount = notEligibleCount,
-                        leasableCount = leasableCount,
-                        totalUnitsCount = totalUnits,
-                        occupancyRate = rate
-                    )
-                }
-            }
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    bottom = 16.dp + bottomClearance
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(propertySummaries, key = { it.property.id }) { summary ->
-                    val property = summary.property
-                    val propUnits = summary.filteredUnits
-                    val occupiedCount = summary.occupiedCount
-                    val vacantCount = summary.vacantCount
-                    val maintenanceCount = summary.maintenanceCount
-                    val notEligibleCount = summary.notEligibleCount
-                    val leasableCount = summary.leasableCount
-                    val totalUnits = summary.totalUnitsCount
-                    val rate = summary.occupancyRate
-                    val isExpanded = expandedPropertyId == property.id
 
-                    PropertyCard(
-                        property = property,
-                        units = propUnits,
-                        activeTenantByUnitId = activeTenantByUnitId,
-                        overdueTenantIds = overdueTenantIds,
-                        expensesByUnitId = expensesByUnitId,
-                        occupiedCount = occupiedCount,
-                        vacantCount = vacantCount,
-                        maintenanceCount = maintenanceCount,
-                        notEligibleCount = notEligibleCount,
-                        leasableCount = leasableCount,
-                        totalUnitsCount = totalUnits,
-                        occupancyRate = rate,
-                        hasActiveStatusFilter = unitStatusFilter != null,
-                        onClearStatusFilter = { unitStatusFilter = null },
-                        currency = uiState.settings.currencySymbol,
-                        officeName = uiState.settings.officeName,
-                        isExpanded = isExpanded,
-                        onOpenPropertyDetail = {
-                            onOpenPropertyDetail(property)
-                        },
-                        onToggleExpand = {
-                            expandedPropertyId = if (isExpanded) null else property.id
-                        },
-                        onAddUnit = { onAddUnit(property) },
-                        onAssignTenantToUnit = onAssignTenantToUnit,
-                        onOpenUnitDetail = { unit ->
-                            onOpenUnitDetail(unit)
-                        },
-                        onOpenTenantDetail = { tenant ->
-                            onOpenTenantDetail(tenant)
+                AnimatedVisibility(
+                    visible = quickBarShown,
+                    enter = expandVertically(
+                        animationSpec = tween(durationMillis = 240, easing = MatrixArrowEaseOut),
+                        expandFrom = Alignment.Bottom
+                    ) + fadeIn(tween(durationMillis = 200, easing = MatrixArrowEaseOut)),
+                    exit = shrinkVertically(
+                        animationSpec = tween(durationMillis = 200, easing = MatrixPhysicsEasing),
+                        shrinkTowards = Alignment.Bottom
+                    ) + fadeOut(tween(durationMillis = 160, easing = MatrixPhysicsEasing))
+                ) {
+                    quickBarContext?.let { ctx ->
+                        SelectedUnitQuickBar(
+                            context = ctx,
+                            colors = colors,
+                            lang = lang,
+                            propertySubtitle = quickBarProperty?.name,
+                            onOpenUnitDetail = { onOpenUnitDetail(ctx.unit) },
+                            onAssignTenant = if (ctx.unit.statusEnum == UnitStatus.VACANT) {
+                                { onAssignTenantToUnit(ctx.unit) }
+                            } else null,
+                            assignButtonTestTag = "unit_grid_assign",
+                            applyNavigationBarsPadding = false,
+                            modifier = Modifier.padding(bottom = bottomClearance),
+                            onDismiss = {
+                                isQuickBarVisible = false
+                                selectedUnitId = null
+                            }
+                        )
+                    }
+                }
+            } else {
+                val propertySummaries = remember(filteredProperties, unitsByPropertyId, unitStatusFilter) {
+                    filteredProperties.map { property ->
+                        val allPropUnits = unitsByPropertyId[property.id] ?: emptyList()
+                        val propUnits = allPropUnits.filter { unit ->
+                            val matchesFilter = unitStatusFilter == null || unit.statusEnum == unitStatusFilter
+                            val hiddenByPropSetting = property.hideIneligibleUnits &&
+                                unitStatusFilter != UnitStatus.NOT_ELIGIBLE &&
+                                unit.statusEnum == UnitStatus.NOT_ELIGIBLE
+                            matchesFilter && !hiddenByPropSetting
                         }
-                    )
+                        var occupiedCount = 0
+                        var vacantCount = 0
+                        var maintenanceCount = 0
+                        var notEligibleCount = 0
+                        allPropUnits.forEach { u ->
+                            when (u.statusEnum) {
+                                UnitStatus.OCCUPIED -> occupiedCount++
+                                UnitStatus.VACANT -> vacantCount++
+                                UnitStatus.MAINTENANCE -> maintenanceCount++
+                                UnitStatus.NOT_ELIGIBLE -> notEligibleCount++
+                            }
+                        }
+                        val leasableCount = (allPropUnits.size - notEligibleCount).coerceAtLeast(0)
+                        val totalUnits = allPropUnits.size
+                        val rate = if (leasableCount > 0) {
+                            (occupiedCount.toFloat() / leasableCount.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        PropertyCardSummary(
+                            property = property,
+                            filteredUnits = propUnits,
+                            occupiedCount = occupiedCount,
+                            vacantCount = vacantCount,
+                            maintenanceCount = maintenanceCount,
+                            notEligibleCount = notEligibleCount,
+                            leasableCount = leasableCount,
+                            totalUnitsCount = totalUnits,
+                            occupancyRate = rate
+                        )
+                    }
+                }
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 4.dp,
+                        bottom = 16.dp + bottomClearance
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(propertySummaries, key = { it.property.id }) { summary ->
+                        val property = summary.property
+                        val propUnits = summary.filteredUnits
+                        val occupiedCount = summary.occupiedCount
+                        val vacantCount = summary.vacantCount
+                        val maintenanceCount = summary.maintenanceCount
+                        val notEligibleCount = summary.notEligibleCount
+                        val leasableCount = summary.leasableCount
+                        val totalUnits = summary.totalUnitsCount
+                        val rate = summary.occupancyRate
+                        val isExpanded = expandedPropertyId == property.id
+
+                        PropertyCard(
+                            property = property,
+                            units = propUnits,
+                            unitMatrixContexts = unitMatrixContextMap,
+                            activeTenantByUnitId = activeTenantByUnitId,
+                            overdueTenantIds = overdueTenantIds,
+                            expensesByUnitId = expensesByUnitId,
+                            occupiedCount = occupiedCount,
+                            vacantCount = vacantCount,
+                            maintenanceCount = maintenanceCount,
+                            notEligibleCount = notEligibleCount,
+                            leasableCount = leasableCount,
+                            totalUnitsCount = totalUnits,
+                            occupancyRate = rate,
+                            hasActiveStatusFilter = unitStatusFilter != null,
+                            onClearStatusFilter = { unitStatusFilter = null },
+                            currency = uiState.settings.currencySymbol,
+                            officeName = uiState.settings.officeName,
+                            isExpanded = isExpanded,
+                            onOpenPropertyDetail = {
+                                onOpenPropertyDetail(property)
+                            },
+                            onToggleExpand = {
+                                expandedPropertyId = if (isExpanded) null else property.id
+                            },
+                            onAddUnit = { onAddUnit(property) },
+                            onAssignTenantToUnit = onAssignTenantToUnit,
+                            onOpenUnitDetail = { unit ->
+                                onOpenUnitDetail(unit)
+                            },
+                            onOpenTenantDetail = { tenant ->
+                                onOpenTenantDetail(tenant)
+                            }
+                        )
+                    }
                 }
             }
         }
-    }
     }
 }
 
@@ -790,6 +908,7 @@ private enum class InlineUnitsMatrixMode {
 private fun PropertyCard(
     property: PropertyEntity,
     units: List<UnitEntity>,
+    unitMatrixContexts: Map<Long, UnitMatrixContext>,
     activeTenantByUnitId: Map<Long, TenantEntity>,
     overdueTenantIds: Set<Long>,
     expensesByUnitId: Map<Long, List<ExpenseEntity>>,
@@ -1083,34 +1202,25 @@ private fun PropertyCard(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(
-                            selected = matrixMode == InlineUnitsMatrixMode.BY_FLOORS,
-                            onClick = { matrixModeName = InlineUnitsMatrixMode.BY_FLOORS.name },
-                            label = { Text(tr("حسب الأدوار", "By Floors"), style = MaterialTheme.typography.labelMedium) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            colors = emeraldFilterChipColors(),
-                            border = emeraldFilterChipBorder(matrixMode == InlineUnitsMatrixMode.BY_FLOORS),
-                            modifier = Modifier.testTag("matrix_view_floors_${property.id}")
-                        )
-                        FilterChip(
-                            selected = matrixMode == InlineUnitsMatrixMode.VERTICAL,
-                            onClick = { matrixModeName = InlineUnitsMatrixMode.VERTICAL.name },
-                            label = { Text(tr("عمودي", "Vertical"), style = MaterialTheme.typography.labelMedium) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.ViewAgenda, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            colors = emeraldFilterChipColors(),
-                            border = emeraldFilterChipBorder(matrixMode == InlineUnitsMatrixMode.VERTICAL),
-                            modifier = Modifier.testTag("matrix_view_vertical_${property.id}")
-                        )
-                    }
+                    UnitsSegmentedTabRow(
+                        items = listOf(
+                            UnitsSegmentedTabItem(
+                                key = InlineUnitsMatrixMode.BY_FLOORS,
+                                label = tr("حسب الأدوار", "By Floors"),
+                                icon = Icons.Rounded.Layers,
+                                testTag = "matrix_view_floors_${property.id}"
+                            ),
+                            UnitsSegmentedTabItem(
+                                key = InlineUnitsMatrixMode.VERTICAL,
+                                label = tr("عمودي", "Vertical"),
+                                icon = Icons.Rounded.ViewAgenda,
+                                testTag = "matrix_view_vertical_${property.id}"
+                            )
+                        ),
+                        selectedKey = matrixMode,
+                        onSelect = { matrixModeName = it.name },
+                        colors = colors
+                    )
 
                     if (units.isEmpty()) {
                         Surface(
@@ -1152,130 +1262,50 @@ private fun PropertyCard(
                             }
                         }
                         val expandAllInlineByDefault = hasActiveStatusFilter || (floorGroups.size <= 4 && units.size <= 16)
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, cardColors.border),
-                            modifier = Modifier.fillMaxWidth()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("inline_matrix_floors_${property.id}"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .padding(10.dp)
-                                    .testTag("inline_matrix_floors_${property.id}"),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                floorGroups.forEach { (floorLabel, floorUnits) ->
-                                    val orderedFloorUnits = remember(floorUnits, sortUnitsAscending) {
-                                        if (sortUnitsAscending) {
-                                            floorUnits.sortedWith(compareBy<UnitEntity> { unitNumberSortRank(it.unitNumber) }.thenBy { it.unitNumber })
-                                        } else {
-                                            floorUnits.sortedWith(compareByDescending<UnitEntity> { unitNumberSortRank(it.unitNumber) }.thenByDescending { it.unitNumber })
-                                        }
-                                    }
-                                    val isFloorOpen = inlineFloorOverrides[floorLabel]
-                                        ?: (expandAllInlineByDefault || floorLabel == floorGroups.firstOrNull()?.key)
-
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = colors.surfaceSubtle.copy(alpha = 0.55f),
-                                        border = BorderStroke(1.dp, if (isFloorOpen) cardColors.accent.copy(alpha = 0.35f) else cardColors.border),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        val next = inlineFloorOverrides.toMutableMap()
-                                                        next[floorLabel] = !isFloorOpen
-                                                        updateInlineFloorOverrides(next)
-                                                    }
-                                                    .testTag("inline_floor_toggle_${property.id}_${floorLabel}"),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = cardColors.accent
-                                                ) {
-                                                    Text(
-                                                        text = "${FloorMatrixHelper.floorBadgeShortLabel(floorLabel, lang)} (${Formatters.formatCount(orderedFloorUnits.size)})",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        color = colors.onPrimary,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                    )
-                                                }
-                                                FloorStatusDotsPill(
-                                                    unitsInFloor = orderedFloorUnits,
-                                                    contexts = emptyMap(),
-                                                    colors = colors
-                                                )
-                                                Text(
-                                                    text = formatFloorDisplay(floorLabel, lang),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = colors.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Icon(
-                                                    imageVector = if (isFloorOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                                    contentDescription = if (isFloorOpen) tr("طي الدور", "Collapse floor") else tr("توسيع الدور", "Expand floor"),
-                                                    tint = cardColors.accent,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-
-                                            AnimatedVisibility(
-                                                visible = isFloorOpen,
-                                                enter = expandVertically() + fadeIn(),
-                                                exit = shrinkVertically() + fadeOut()
-                                            ) {
-                                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                                    val cols = when {
-                                                        maxWidth >= 520.dp -> 5
-                                                        maxWidth >= 300.dp -> 4
-                                                        else -> 3
-                                                    }
-                                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        orderedFloorUnits.chunked(cols).forEach { rowUnits ->
-                                                            Row(
-                                                                modifier = Modifier.fillMaxWidth(),
-                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                            ) {
-                                                                rowUnits.forEach { unit ->
-                                                                    val activeTenant = activeTenantByUnitId[unit.id]
-                                                                    val hasOverdue = activeTenant != null && activeTenant.id in overdueTenantIds
-                                                                    InlineFloorMatrixUnitTile(
-                                                                        unit = unit,
-                                                                        tenant = activeTenant,
-                                                                        hasOverduePayment = hasOverdue,
-                                                                        colors = colors,
-                                                                        lang = lang,
-                                                                        onClick = { onOpenUnitDetail(unit) },
-                                                                        onLongClick = if (activeTenant != null) {
-                                                                            { onOpenTenantDetail(activeTenant) }
-                                                                        } else null,
-                                                                        modifier = Modifier.weight(1f)
-                                                                    )
-                                                                }
-                                                                repeat((cols - rowUnits.size).coerceAtLeast(0)) {
-                                                                    Spacer(modifier = Modifier.weight(1f))
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                            floorGroups.forEach { (floorLabel, floorUnits) ->
+                                val orderedFloorUnits = remember(floorUnits, sortUnitsAscending) {
+                                    if (sortUnitsAscending) {
+                                        floorUnits.sortedWith(compareBy<UnitEntity> { unitNumberSortRank(it.unitNumber) }.thenBy { it.unitNumber })
+                                    } else {
+                                        floorUnits.sortedWith(compareByDescending<UnitEntity> { unitNumberSortRank(it.unitNumber) }.thenByDescending { it.unitNumber })
                                     }
                                 }
+                                val isFloorOpen = inlineFloorOverrides[floorLabel]
+                                    ?: (expandAllInlineByDefault || floorLabel == floorGroups.firstOrNull()?.key)
+
+                                ArchitecturalFloorStripCard(
+                                    floorName = floorLabel,
+                                    unitsInFloor = orderedFloorUnits,
+                                    displayUnits = orderedFloorUnits,
+                                    contexts = unitMatrixContexts,
+                                    isExpanded = isFloorOpen,
+                                    onToggleExpand = {
+                                        val next = inlineFloorOverrides.toMutableMap()
+                                        next[floorLabel] = !isFloorOpen
+                                        updateInlineFloorOverrides(next)
+                                    },
+                                    selectedUnitId = null,
+                                    activeStatusFilter = null,
+                                    onSelectUnit = onOpenUnitDetail,
+                                    onLongClickUnit = { unit ->
+                                        activeTenantByUnitId[unit.id]?.let(onOpenTenantDetail)
+                                    },
+                                    colors = colors,
+                                    lang = lang,
+                                    accentColor = cardColors.accent,
+                                    onAccentColor = colors.onPrimary,
+                                    overdueTenantIds = overdueTenantIds,
+                                    testTagPrefix = "inline_floor_card_${property.id}",
+                                    tileTagPrefix = "unit_card",
+                                    floorToggleTagPrefix = "inline_floor_toggle_${property.id}",
+                                    useUnitDotTestTags = true
+                                )
                             }
                         }
                     } else {
@@ -1322,150 +1352,6 @@ private fun PropertyCard(
         }
     }
 }
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun InlineFloorMatrixUnitTile(
-    unit: UnitEntity,
-    tenant: TenantEntity?,
-    hasOverduePayment: Boolean,
-    colors: AppPalette,
-    lang: String,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val isEn = lang == "en"
-    val statusColor = when {
-        hasOverduePayment -> colors.error
-        unit.statusEnum == UnitStatus.OCCUPIED -> colors.successText
-        unit.statusEnum == UnitStatus.VACANT -> colors.primaryAccent
-        unit.statusEnum == UnitStatus.MAINTENANCE -> colors.tertiary
-        else -> colors.textMuted
-    }
-    val tileBg = when (unit.statusEnum) {
-        UnitStatus.OCCUPIED -> colors.surfaceSubtle
-        UnitStatus.VACANT -> colors.surface
-        UnitStatus.MAINTENANCE -> colors.amberBackground
-        UnitStatus.NOT_ELIGIBLE -> colors.surfaceSubtle.copy(alpha = 0.72f)
-    }
-    val tileBorder = when {
-        hasOverduePayment -> colors.error.copy(alpha = 0.55f)
-        unit.statusEnum == UnitStatus.VACANT -> colors.primaryAccent.copy(alpha = 0.25f)
-        unit.statusEnum == UnitStatus.MAINTENANCE -> colors.amberBorder.copy(alpha = 0.65f)
-        else -> colors.border
-    }
-    val centerIcon = when (unit.statusEnum) {
-        UnitStatus.OCCUPIED -> Icons.Rounded.DoorFront
-        UnitStatus.VACANT -> Icons.Rounded.MeetingRoom
-        UnitStatus.MAINTENANCE -> Icons.Rounded.Build
-        UnitStatus.NOT_ELIGIBLE -> Icons.Rounded.Inventory2
-    }
-    val bottomText = when {
-        tenant != null -> compactTenantDisplayName(tenant.fullName)
-        else -> unit.statusEnum.localizedLabel(lang)
-    }
-    val unitNumDisplay = formatUnitDisplayNumber(unit.unitNumber, lang)
-
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = tileBg,
-        border = BorderStroke(1.dp, tileBorder),
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .semantics {
-                contentDescription = if (isEn) {
-                    "Unit $unitNumDisplay - $bottomText"
-                } else {
-                    "وحدة $unitNumDisplay - $bottomText"
-                }
-            }
-            .testTag("unit_card_${unit.id}")
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = unitNumDisplay,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = when (unit.statusEnum) {
-                        UnitStatus.MAINTENANCE -> colors.amberText
-                        UnitStatus.NOT_ELIGIBLE, UnitStatus.VACANT -> colors.textMuted
-                        UnitStatus.OCCUPIED -> colors.textPrimary
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                when (unit.statusEnum) {
-                    UnitStatus.MAINTENANCE -> Icon(
-                        imageVector = Icons.Rounded.Build,
-                        contentDescription = null,
-                        tint = colors.tertiary,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    UnitStatus.NOT_ELIGIBLE -> Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    else -> Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusColor)
-                            .testTag(if (hasOverduePayment) "unit_overdue_dot_${unit.id}" else "unit_status_dot_${unit.id}")
-                    )
-                }
-            }
-
-            Icon(
-                imageVector = centerIcon,
-                contentDescription = null,
-                tint = when (unit.statusEnum) {
-                    UnitStatus.OCCUPIED -> colors.textPrimary.copy(alpha = 0.78f)
-                    UnitStatus.VACANT -> colors.primaryAccent
-                    UnitStatus.MAINTENANCE -> colors.tertiary
-                    UnitStatus.NOT_ELIGIBLE -> colors.textMuted
-                },
-                modifier = Modifier.size(20.dp)
-            )
-
-            Text(
-                text = bottomText,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (unit.statusEnum == UnitStatus.VACANT || unit.statusEnum == UnitStatus.MAINTENANCE) {
-                    FontWeight.SemiBold
-                } else {
-                    FontWeight.Medium
-                },
-                color = when (unit.statusEnum) {
-                    UnitStatus.VACANT -> colors.primaryAccent
-                    UnitStatus.MAINTENANCE -> colors.amberText
-                    else -> colors.textMuted
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
-}
-
-private fun compactTenantDisplayName(fullName: String): String =
-    FloorMatrixHelper.compactPersonName(fullName)
 
 @Composable
 private fun UnitListItemCard(
@@ -1724,207 +1610,6 @@ private fun UnitListItemCard(
                         color = if (unit.statusEnum == UnitStatus.MAINTENANCE) colors.error else colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun UnitGridCard(
-    unit: UnitEntity,
-    propertyName: String,
-    activeTenant: TenantEntity?,
-    unitExpenses: List<ExpenseEntity>,
-    currency: String,
-    officeName: String,
-    onClick: () -> Unit,
-    onAssignTenant: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val lang = LocalAppLanguage.current
-    val isEn = lang == "en"
-    val colors = AppColors.current
-    val context = LocalContext.current
-    val openMaintenanceCount = unitExpenses.count { it.statusEnum == ExpenseStatus.PENDING }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .testTag("unit_grid_card_${unit.id}")
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isEn) "Unit ${formatUnitDisplayNumber(unit.unitNumber, lang)}" else "وحدة ${unit.unitNumber}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                val gridStatusStyle = unitStatusStyle(unit.statusEnum, colors)
-                StatusPill(
-                    text = unit.statusEnum.localizedLabel(lang),
-                    containerColor = gridStatusStyle.container,
-                    contentColor = gridStatusStyle.content,
-                    borderColor = gridStatusStyle.border
-                )
-            }
-
-            Text(
-                text = propertyName.ifBlank { tr("عقار", "Property") },
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Text(
-                text = Formatters.formatAmount(unit.rentAmount, currency),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.primaryAccent,
-                fontWeight = FontWeight.ExtraBold
-            )
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(14.dp))
-                Text(
-                    text = activeTenant?.fullName ?: tr("بدون مستأجر", "No Tenant"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (activeTenant != null) colors.textPrimary else colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (openMaintenanceCount > 0 || unitExpenses.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(
-                        Icons.Rounded.Build,
-                        contentDescription = null,
-                        tint = if (openMaintenanceCount > 0) colors.error else colors.textMuted,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = if (openMaintenanceCount > 0) {
-                            if (isEn) "${Formatters.formatCount(openMaintenanceCount)} open maint." else "$openMaintenanceCount صيانة مفتوحة"
-                        } else {
-                            if (isEn) "${Formatters.formatCount(unitExpenses.size)} maint." else "${unitExpenses.size} صيانة"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (openMaintenanceCount > 0) colors.error else colors.textMuted
-                    )
-                }
-            }
-
-            HorizontalDivider(color = colors.border)
-
-            if (activeTenant != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${activeTenant.primaryPhone}")))
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.12f))
-                            .testTag("unit_grid_call_${unit.id}")
-                    ) {
-                        Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(
-                        onClick = {
-                            ReportExporter.shareTextToWhatsApp(
-                                context = context,
-                                message = if (isEn) {
-                                    "Hello ${activeTenant.fullName}, regarding unit ${unit.unitNumber}:"
-                                } else {
-                                    "السلام عليكم ${activeTenant.fullName}، بخصوص وحدة ${unit.unitNumber}:"
-                                },
-                                targetPhone = activeTenant.primaryPhone
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.secondaryAccent.copy(alpha = 0.14f))
-                            .testTag("unit_grid_whatsapp_${unit.id}")
-                    ) {
-                        WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(18.dp))
-                    }
-                }
-            } else if (unit.statusEnum == UnitStatus.VACANT) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    IconButton(
-                        onClick = onAssignTenant,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.primary)
-                            .testTag("unit_grid_assign_${unit.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.HowToReg,
-                            contentDescription = tr("تسكين مستأجر", "Assign Tenant"),
-                            tint = colors.onPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            ReportExporter.shareTextToWhatsApp(
-                                context = context,
-                                message = if (isEn) {
-                                    "Unit ${unit.unitNumber} ($propertyName) available for rent at ${Formatters.formatAmount(unit.rentAmount, currency)} — ${officeName.ifBlank { "Aqar Plus" }}"
-                                } else {
-                                    "وحدة ${unit.unitNumber} ($propertyName) متاحة للإيجار بسعر ${Formatters.formatAmount(unit.rentAmount, currency)} — ${officeName.ifBlank { "Aqar Plus" }}"
-                                }
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.secondaryAccent.copy(alpha = 0.14f))
-                            .testTag("unit_grid_share_${unit.id}")
-                    ) {
-                        WhatsAppIcon(contentDescription = tr("مشاركة واتساب", "Share WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(18.dp))
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(38.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = if (unit.statusEnum == UnitStatus.MAINTENANCE) Icons.Rounded.Build else Icons.Rounded.Block,
-                        contentDescription = unit.statusEnum.localizedLabel(lang),
-                        tint = if (unit.statusEnum == UnitStatus.MAINTENANCE) colors.error else colors.textMuted,
-                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

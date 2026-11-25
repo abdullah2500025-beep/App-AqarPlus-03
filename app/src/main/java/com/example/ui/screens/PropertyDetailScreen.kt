@@ -1,17 +1,15 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -34,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,20 +45,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Apartment
-import androidx.compose.material.icons.rounded.Architecture
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Domain
 import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.Engineering
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.People
@@ -67,7 +60,6 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -134,6 +126,11 @@ import com.example.ui.components.PropertyAvatar
 import com.example.ui.components.SelectedUnitQuickBar
 import com.example.ui.components.StatusPill
 import com.example.ui.components.UnitMatrixContext
+import com.example.ui.components.UnitsArchitecturalHeaderCard
+import com.example.ui.components.UnitsSegmentedTabItem
+import com.example.ui.components.UnitsSegmentedTabRow
+import com.example.ui.components.UnitsStatusFilterRow
+import com.example.ui.components.UnitsVisualizerMode
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.components.matrixBouncePress
 import com.example.ui.components.rememberMatrixVisualTokens
@@ -148,16 +145,6 @@ import com.example.ui.theme.resolvePropertyCardColors
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import kotlin.math.roundToInt
-
-private enum class PropertyVisualizerMode(
-    val arLabel: String,
-    val enLabel: String,
-    val icon: ImageVector
-) {
-    ELEVATION("الواجهة\nالرأسية", "Main\nFacade", Icons.Rounded.Domain),
-    FLOOR_PLAN("مسقط الأدوار", "Floor Plan", Icons.Rounded.Layers),
-    SMART_GRID("الشبكة الذكية", "Smart Grid", Icons.Rounded.GridView)
-}
 
 @Composable
 fun PropertyDetailScreen(
@@ -182,17 +169,16 @@ fun PropertyDetailScreen(
     val officeName = uiState.settings.officeName
 
     val listState = rememberLazyListState()
-    val filterScrollState = rememberScrollState()
     val floorStripScrollState = rememberScrollState()
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var visualizerModeName by rememberSaveable(propertyId) {
-        mutableStateOf(PropertyVisualizerMode.ELEVATION.name)
+        mutableStateOf(UnitsVisualizerMode.ELEVATION.name)
     }
-    val visualizerMode = PropertyVisualizerMode.entries.find { it.name == visualizerModeName }
-        ?: PropertyVisualizerMode.ELEVATION
+    val visualizerMode = UnitsVisualizerMode.entries.find { it.name == visualizerModeName }
+        ?: UnitsVisualizerMode.ELEVATION
     var isMatrixSortAscending by rememberSaveable(propertyId, visualizerModeName) {
-        mutableStateOf(visualizerMode != PropertyVisualizerMode.ELEVATION)
+        mutableStateOf(visualizerMode != UnitsVisualizerMode.ELEVATION)
     }
     var statusFilterName by rememberSaveable(propertyId) { mutableStateOf<String?>(null) }
     var viewingHoldFilterOnly by rememberSaveable(propertyId) { mutableStateOf(false) }
@@ -355,7 +341,7 @@ fun PropertyDetailScreen(
     }
 
     LaunchedEffect(visualizerMode) {
-        if (visualizerMode == PropertyVisualizerMode.FLOOR_PLAN && floorGroups.isNotEmpty()) {
+        if (visualizerMode == UnitsVisualizerMode.FLOOR_PLAN && floorGroups.isNotEmpty()) {
             if (selectedFloor == null || floorGroups.none { it.key == selectedFloor }) {
                 selectedFloor = floorGroups.first().key
             }
@@ -364,15 +350,22 @@ fun PropertyDetailScreen(
     }
 
     LaunchedEffect(filteredUnits, displayableUnits) {
-        val currentValid = filteredUnits.any { it.id == selectedUnitId }
-        if (!currentValid) {
-            selectedUnitId = filteredUnits.firstOrNull()?.id ?: displayableUnits.firstOrNull()?.id
+        val currentId = selectedUnitId
+        if (currentId != null &&
+            filteredUnits.none { it.id == currentId } &&
+            displayableUnits.none { it.id == currentId }
+        ) {
+            selectedUnitId = null
+            isQuickBarVisible = false
         }
     }
 
-    val inspectedUnit = displayableUnits.find { it.id == selectedUnitId }
-        ?: filteredUnits.firstOrNull()
-        ?: displayableUnits.firstOrNull()
+    BackHandler(enabled = isRouteActive && (isQuickBarVisible || selectedUnitId != null)) {
+        isQuickBarVisible = false
+        selectedUnitId = null
+    }
+
+    val inspectedUnit = selectedUnitId?.let { id -> displayableUnits.find { it.id == id } }
     val inspectedContext = inspectedUnit?.let { unitMatrixContexts[it.id] }
     val pendingPropertyExpenses = remember(propertyUnits, expensesByUnitId) {
         propertyUnits.flatMap { expensesByUnitId[it.id].orEmpty() }
@@ -381,6 +374,7 @@ fun PropertyDetailScreen(
     val pendingExpensesTotal = remember(pendingPropertyExpenses) {
         pendingPropertyExpenses.sumOf { it.amount }
     }
+    val quickBarOverlayVisible = inspectedContext != null && isQuickBarVisible
 
     Column(
         modifier = Modifier
@@ -481,267 +475,49 @@ fun PropertyDetailScreen(
                 )
             }
 
-            // 3. Visualizer Mode Segmented Switcher & Status Filter Pills (code.html:131-179)
+            // 3. Visualizer Mode Segmented Switcher & Status Filter Pills
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = matrixTokens.surfaceContainer,
-                        border = BorderStroke(1.dp, matrixTokens.surfaceContainerBorder),
-                        shadowElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            PropertyVisualizerMode.entries.forEach { mode ->
-                                val selected = visualizerMode == mode
-                                val tabInteraction = remember(mode) { MutableInteractionSource() }
-                                val bg by animateColorAsState(
-                                    targetValue = if (selected) matrixTokens.surfaceCard else Color.Transparent,
-                                    animationSpec = tween(durationMillis = 220, easing = MatrixPhysicsEasing),
-                                    label = "vis_mode_bg"
-                                )
-                                val elev by animateDpAsState(
-                                    targetValue = if (selected) 2.dp else 0.dp,
-                                    animationSpec = tween(durationMillis = 220, easing = MatrixPhysicsEasing),
-                                    label = "vis_mode_elev"
-                                )
-                                val contentColor by animateColorAsState(
-                                    targetValue = if (selected) matrixTokens.emeraldDeep else matrixTokens.textMuted,
-                                    animationSpec = tween(durationMillis = 200, easing = MatrixPhysicsEasing),
-                                    label = "vis_mode_fg"
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = bg,
-                                    shadowElevation = elev,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .matrixBouncePress(tabInteraction, pressedScale = 0.98f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(
-                                            interactionSource = tabInteraction,
-                                            indication = null,
-                                            onClick = { visualizerModeName = mode.name }
-                                        )
-                                        .testTag("property_visualizer_${mode.name.lowercase()}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = mode.icon,
-                                            contentDescription = null,
-                                            tint = contentColor,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = if (isEn) mode.enLabel else mode.arLabel,
-                                            fontSize = 11.sp,
-                                            lineHeight = 13.sp,
-                                            fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
-                                            color = contentColor,
-                                            textAlign = TextAlign.Start,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(filterScrollState)
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val allSelected = statusFilter == null && !viewingHoldFilterOnly
-                        val allInteraction = remember { MutableInteractionSource() }
-                        val allBg by animateColorAsState(
-                            targetValue = if (allSelected) matrixTokens.emeraldDeep else matrixTokens.surfaceContainer,
-                            animationSpec = tween(200, easing = MatrixPhysicsEasing),
-                            label = "all_pill_bg"
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = allBg,
-                            border = BorderStroke(
-                                1.dp,
-                                if (allSelected) matrixTokens.emeraldDeep else matrixTokens.surfaceContainerBorder
-                            ),
-                            shadowElevation = if (allSelected) 2.dp else 0.dp,
-                            modifier = Modifier
-                                .matrixBouncePress(allInteraction, pressedScale = 0.95f)
-                                .clip(CircleShape)
-                                .clickable(
-                                    interactionSource = allInteraction,
-                                    indication = null,
-                                    onClick = {
-                                        statusFilterName = null
-                                        viewingHoldFilterOnly = false
-                                    }
-                                )
-                                .testTag("property_detail_filter_all")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = tr("الكل", "All"),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = if (allSelected) Color.White else matrixTokens.textStrong
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (allSelected) matrixTokens.emeraldContainer else matrixTokens.surfaceCard
-                                ) {
-                                    Text(
-                                        text = Formatters.formatCount(propertyUnits.size),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (allSelected) Color.White else matrixTokens.textStrong,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        listOf(
-                            Triple(UnitStatus.OCCUPIED, occupiedCount, matrixTokens.dotEmerald),
-                            Triple(UnitStatus.VACANT, vacantCount, matrixTokens.dotMutedRing),
-                            Triple(UnitStatus.MAINTENANCE, maintenanceCount, matrixTokens.dotAmber),
-                            Triple(UnitStatus.NOT_ELIGIBLE, notEligibleCount, matrixTokens.textMuted)
-                        ).forEach { (status, count, dotColor) ->
-                            val selected = statusFilter == status && !viewingHoldFilterOnly
-                            val pillInteraction = remember(status) { MutableInteractionSource() }
-                            val pillBg by animateColorAsState(
-                                targetValue = if (selected) matrixTokens.emeraldDeep else matrixTokens.surfaceContainer,
-                                animationSpec = tween(200, easing = MatrixPhysicsEasing),
-                                label = "status_pill_${status.name}"
+                    UnitsSegmentedTabRow(
+                        items = UnitsVisualizerMode.entries.map { mode ->
+                            UnitsSegmentedTabItem(
+                                key = mode,
+                                label = if (isEn) mode.enLabel else mode.arLabel,
+                                icon = mode.icon,
+                                testTag = "property_visualizer_${mode.name.lowercase()}"
                             )
-                            Surface(
-                                shape = CircleShape,
-                                color = pillBg,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) matrixTokens.emeraldDeep else matrixTokens.surfaceContainerBorder
-                                ),
-                                modifier = Modifier
-                                    .matrixBouncePress(pillInteraction, pressedScale = 0.95f)
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        interactionSource = pillInteraction,
-                                        indication = null,
-                                        onClick = {
-                                            viewingHoldFilterOnly = false
-                                            statusFilterName = if (selected) null else status.name
-                                        }
-                                    )
-                                    .testTag("property_detail_filter_${status.name.lowercase()}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (status == UnitStatus.VACANT) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .border(
-                                                    1.5.dp,
-                                                    if (selected) Color.White else matrixTokens.textMuted,
-                                                    CircleShape
-                                                )
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(if (selected) Color.White else dotColor)
-                                        )
-                                    }
-                                    Text(
-                                        text = if (isEn) {
-                                            "${status.localizedLabel(lang)} (${Formatters.formatCount(count)})"
-                                        } else {
-                                            "${status.arabicLabel} ($count)"
-                                        },
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) Color.White else matrixTokens.textStrong
-                                    )
-                                }
-                            }
-                        }
+                        },
+                        selectedKey = visualizerMode,
+                        onSelect = { visualizerModeName = it.name },
+                        colors = colors
+                    )
 
-                        if (viewingHoldCount > 0) {
-                            val holdInteraction = remember { MutableInteractionSource() }
-                            val holdBg by animateColorAsState(
-                                targetValue = if (viewingHoldFilterOnly) matrixTokens.emeraldDeep else matrixTokens.surfaceContainer,
-                                animationSpec = tween(200, easing = MatrixPhysicsEasing),
-                                label = "hold_pill_bg"
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = holdBg,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (viewingHoldFilterOnly) matrixTokens.emeraldDeep else matrixTokens.surfaceContainerBorder
-                                ),
-                                modifier = Modifier
-                                    .matrixBouncePress(holdInteraction, pressedScale = 0.95f)
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        interactionSource = holdInteraction,
-                                        indication = null,
-                                        onClick = {
-                                            statusFilterName = null
-                                            viewingHoldFilterOnly = !viewingHoldFilterOnly
-                                        }
-                                    )
-                                    .testTag("property_detail_filter_reserved_viewing")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(if (viewingHoldFilterOnly) Color.White else matrixTokens.dotBlue)
-                                    )
-                                    Text(
-                                        text = if (isEn) {
-                                            "Viewing Hold (${Formatters.formatCount(viewingHoldCount)})"
-                                        } else {
-                                            "محجوزة / معاينة ($viewingHoldCount)"
-                                        },
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (viewingHoldFilterOnly) Color.White else matrixTokens.textStrong
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    UnitsStatusFilterRow(
+                        totalCount = propertyUnits.size,
+                        occupiedCount = occupiedCount,
+                        vacantCount = vacantCount,
+                        maintenanceCount = maintenanceCount,
+                        notEligibleCount = notEligibleCount,
+                        viewingHoldCount = viewingHoldCount,
+                        selectedStatus = statusFilter,
+                        viewingHoldOnly = viewingHoldFilterOnly,
+                        onSelectAll = {
+                            statusFilterName = null
+                            viewingHoldFilterOnly = false
+                        },
+                        onSelectStatus = { targetStatus ->
+                            val already = statusFilter == targetStatus && !viewingHoldFilterOnly
+                            viewingHoldFilterOnly = false
+                            statusFilterName = if (already) null else targetStatus.name
+                        },
+                        onSelectViewingHold = {
+                            statusFilterName = null
+                            viewingHoldFilterOnly = !viewingHoldFilterOnly
+                        },
+                        colors = colors,
+                        lang = lang,
+                        tagPrefix = "property_detail_filter"
+                    )
                 }
             }
 
@@ -786,14 +562,14 @@ fun PropertyDetailScreen(
                     if (isEn) "Total Units" else "إجمالي الوحدات"
                 }
 
-                val compactElevation = visualizerMode == PropertyVisualizerMode.ELEVATION &&
+                val compactElevation = visualizerMode == UnitsVisualizerMode.ELEVATION &&
                     floorGroups.size <= 4 &&
                     displayableUnits.size <= 16
 
                 if (compactElevation) {
                     item(key = "property_detail_matrix_compact") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ArchitecturalMatrixHeaderCard(
+                            UnitsArchitecturalHeaderCard(
                                 visualizerMode = visualizerMode,
                                 isMatrixSortAscending = isMatrixSortAscending,
                                 onToggleSort = { isMatrixSortAscending = !isMatrixSortAscending },
@@ -810,7 +586,7 @@ fun PropertyDetailScreen(
                                 distributionMetricValue = distributionMetricValue,
                                 distributionMetricLabel = distributionMetricLabel,
                                 colors = colors,
-                                isEn = isEn
+                                lang = lang
                             )
                             floorGroups.forEach { (floorName, unitsInFloor) ->
                                 val matchingOnFloor = when {
@@ -847,13 +623,13 @@ fun PropertyDetailScreen(
                     }
                 } else {
                     item(key = "property_detail_matrix_header") {
-                        ArchitecturalMatrixHeaderCard(
+                        UnitsArchitecturalHeaderCard(
                             visualizerMode = visualizerMode,
                             isMatrixSortAscending = isMatrixSortAscending,
                             onToggleSort = { isMatrixSortAscending = !isMatrixSortAscending },
                             floorRangeText = floorRangeText,
                             floorCount = floorGroups.size,
-                            showExpandAll = visualizerMode == PropertyVisualizerMode.ELEVATION && floorGroups.size > 1,
+                            showExpandAll = visualizerMode == UnitsVisualizerMode.ELEVATION && floorGroups.size > 1,
                             allExpandedNow = allExpandedNow,
                             onToggleExpandAll = {
                                 val targetExpanded = !allExpandedNow
@@ -864,13 +640,13 @@ fun PropertyDetailScreen(
                             distributionMetricValue = distributionMetricValue,
                             distributionMetricLabel = distributionMetricLabel,
                             colors = colors,
-                            isEn = isEn
+                            lang = lang
                         )
                     }
                 }
 
                 when (visualizerMode) {
-                    PropertyVisualizerMode.ELEVATION -> {
+                    UnitsVisualizerMode.ELEVATION -> {
                         if (!compactElevation) {
                             items(
                                 items = floorGroups,
@@ -909,7 +685,7 @@ fun PropertyDetailScreen(
                         }
                     }
 
-                    PropertyVisualizerMode.FLOOR_PLAN -> {
+                    UnitsVisualizerMode.FLOOR_PLAN -> {
                         item(key = "matrix_floor_plan_body") {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -959,7 +735,7 @@ fun PropertyDetailScreen(
                                                         text = formatFloorDisplay(floorName, lang),
                                                         style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (isFloorSelected) Color.White else matrixTokens.textStrong
+                                                        color = if (isFloorSelected) matrixTokens.onEmeraldDeep else matrixTokens.textStrong
                                                     )
                                                     Text(
                                                         text = if (isEn) "$occ/${unitsInFloor.size} Occ." else "$occ/${unitsInFloor.size} مؤجرة",
@@ -1016,7 +792,7 @@ fun PropertyDetailScreen(
                                                                 colors = colors,
                                                                 lang = lang,
                                                                 showRentAmount = true,
-                                                                showStatusBadge = true,
+                                                                showStatusBadge = false,
                                                                 currency = currency,
                                                                 modifier = Modifier.weight(1f)
                                                             )
@@ -1032,7 +808,7 @@ fun PropertyDetailScreen(
                         }
                     }
 
-                    PropertyVisualizerMode.SMART_GRID -> {
+                    UnitsVisualizerMode.SMART_GRID -> {
                         if (filteredUnits.isEmpty()) {
                             item(key = "matrix_smart_grid_empty") {
                                 Surface(
@@ -1116,8 +892,8 @@ fun PropertyDetailScreen(
                                                             onLongClick = { onOpenUnitDetail(unit) },
                                                             colors = colors,
                                                             lang = lang,
-                                                            showRentAmount = true,
-                                                            showStatusBadge = true,
+                                                            showRentAmount = false,
+                                                            showStatusBadge = false,
                                                             currency = currency,
                                                             modifier = Modifier.weight(1f)
                                                         )
@@ -1259,30 +1035,29 @@ fun PropertyDetailScreen(
         }
 
         AnimatedVisibility(
-            visible = inspectedContext != null && isQuickBarVisible,
-            enter = slideInVertically(
-                animationSpec = tween(durationMillis = 250, easing = MatrixArrowEaseOut),
-                initialOffsetY = { fullHeight -> fullHeight + fullHeight / 2 }
-            ) + fadeIn(tween(durationMillis = 220, easing = MatrixArrowEaseOut)),
-            exit = slideOutVertically(
-                animationSpec = tween(durationMillis = 220, easing = MatrixPhysicsEasing),
-                targetOffsetY = { fullHeight -> fullHeight + fullHeight / 2 }
-            ) + fadeOut(tween(durationMillis = 180, easing = MatrixPhysicsEasing))
+            visible = quickBarOverlayVisible,
+            enter = expandVertically(
+                animationSpec = tween(durationMillis = 240, easing = MatrixArrowEaseOut),
+                expandFrom = Alignment.Bottom
+            ) + fadeIn(tween(durationMillis = 200, easing = MatrixArrowEaseOut)),
+            exit = shrinkVertically(
+                animationSpec = tween(durationMillis = 200, easing = MatrixPhysicsEasing),
+                shrinkTowards = Alignment.Bottom
+            ) + fadeOut(tween(durationMillis = 160, easing = MatrixPhysicsEasing))
         ) {
             inspectedContext?.let { ctx ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(matrixTokens.canvasSurface)
-                ) {
-                    SelectedUnitQuickBar(
-                        context = ctx,
-                        colors = colors,
-                        lang = lang,
-                        onOpenUnitDetail = { onOpenUnitDetail(ctx.unit) },
-                        onDismiss = { isQuickBarVisible = false }
-                    )
-                }
+                SelectedUnitQuickBar(
+                    context = ctx,
+                    colors = colors,
+                    lang = lang,
+                    onOpenUnitDetail = { onOpenUnitDetail(ctx.unit) },
+                    onAssignTenant = if (ctx.unit.statusEnum == UnitStatus.VACANT) {
+                        { onAssignTenantToUnit(ctx.unit) }
+                    } else null,
+                    applyNavigationBarsPadding = false,
+                    modifier = Modifier.navigationBarsPadding(),
+                    onDismiss = { isQuickBarVisible = false }
+                )
             }
         }
     }
@@ -1513,188 +1288,6 @@ private fun PropertyHeroMatrixCard(
                             )
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ArchitecturalMatrixHeaderCard(
-    visualizerMode: PropertyVisualizerMode,
-    isMatrixSortAscending: Boolean,
-    onToggleSort: () -> Unit,
-    floorRangeText: String,
-    floorCount: Int,
-    showExpandAll: Boolean,
-    allExpandedNow: Boolean,
-    onToggleExpandAll: () -> Unit,
-    distributionMetricValue: String,
-    distributionMetricLabel: String,
-    colors: AppPalette,
-    isEn: Boolean
-) {
-    val tokens = rememberMatrixVisualTokens(colors)
-    val toggleAllInteraction = remember { MutableInteractionSource() }
-    val toggleIconRotation by animateFloatAsState(
-        targetValue = if (allExpandedNow) 0f else 180f,
-        animationSpec = tween(durationMillis = 250, easing = MatrixArrowEaseOut),
-        label = "toggle_all_icon_rot"
-    )
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = tokens.surfaceCard.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, tokens.cardBorder),
-        shadowElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("property_detail_matrix_card")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onToggleSort)
-                    .padding(horizontal = 2.dp, vertical = 2.dp)
-                    .testTag("property_detail_matrix_sort_toggle")
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (!colors.isDark) Color(0xFFF1F5F9) else colors.surfaceSubtle,
-                    border = BorderStroke(1.dp, tokens.cardBorder),
-                    modifier = Modifier.size(30.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Architecture,
-                            contentDescription = null,
-                            tint = tokens.textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = when (visualizerMode) {
-                                PropertyVisualizerMode.ELEVATION -> tr("مصفوفة الواجهة الهندسية", "Architectural Facade Matrix")
-                                PropertyVisualizerMode.FLOOR_PLAN -> tr("مسقط الأدوار الهندسي", "2D Architectural Floor Plan")
-                                PropertyVisualizerMode.SMART_GRID -> tr("شبكة الوحدات الذكية", "Smart Units Grid")
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = tokens.textStrong,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = if (isMatrixSortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
-                            contentDescription = if (isMatrixSortAscending) {
-                                tr("ترتيب تصاعدي", "Ascending order")
-                            } else {
-                                tr("ترتيب تنازلي", "Descending order")
-                            },
-                            tint = tokens.emeraldContainer,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                    if (floorRangeText.isNotBlank()) {
-                        Text(
-                            text = if (isEn) {
-                                "Range ($floorRangeText) • ${Formatters.formatCount(floorCount)} Floors"
-                            } else {
-                                "المعتمدة ($floorRangeText)"
-                            },
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (showExpandAll) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (!colors.isDark) Color(0xFFF8FAFC) else colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, tokens.cardBorder),
-                        modifier = Modifier
-                            .matrixBouncePress(toggleAllInteraction, pressedScale = 0.95f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(
-                                interactionSource = toggleAllInteraction,
-                                indication = null,
-                                onClick = onToggleExpandAll
-                            )
-                            .testTag("matrix_expand_collapse_all")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = if (allExpandedNow) {
-                                    tr("طي الأدوار", "Collapse")
-                                } else {
-                                    tr("توسيع الأدوار", "Expand All")
-                                },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = tokens.textStrong
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.UnfoldMore,
-                                contentDescription = null,
-                                tint = tokens.textMuted,
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .graphicsLayer { rotationZ = toggleIconRotation }
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(26.dp)
-                        .background(tokens.cardBorder)
-                )
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = distributionMetricValue,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Black,
-                        color = tokens.textStrong
-                    )
-                    Text(
-                        text = distributionMetricLabel,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.textMuted
-                    )
                 }
             }
         }

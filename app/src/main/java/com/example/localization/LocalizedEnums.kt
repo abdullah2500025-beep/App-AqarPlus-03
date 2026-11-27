@@ -181,6 +181,7 @@ fun TenantType.localizedLabel(lang: String): String =
 fun PaymentCategory.localizedLabel(lang: String): String = when (this) {
     PaymentCategory.RENT -> lLang(lang, arabicLabel, "Rent")
     PaymentCategory.ADVANCE -> lLang(lang, arabicLabel, "Advance Deposit")
+    PaymentCategory.SECURITY_DEPOSIT -> lLang(lang, arabicLabel, "Security Deposit")
     PaymentCategory.BROKERAGE_FEE -> lLang(lang, arabicLabel, "Brokerage / Commission Fee")
     PaymentCategory.CANCELLATION_FEE -> lLang(lang, arabicLabel, "Early Cancellation / Penalty")
     PaymentCategory.DEBT -> lLang(lang, arabicLabel, "Remaining Debt")

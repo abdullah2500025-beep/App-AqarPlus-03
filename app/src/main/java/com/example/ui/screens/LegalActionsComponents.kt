@@ -42,7 +42,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -185,7 +185,7 @@ internal fun LazyListScope.tenantLegalActionsSection(
     if (filteredActions.isEmpty()) {
         item(key = "legal_empty_state") {
             EmptyStateCard(
-                icon = Icons.Rounded.Gavel,
+                icon = Icons.Rounded.Balance,
                 title = if (legalActions.isEmpty()) {
                     tr("لا توجد إجراءات قانونية مسجلة", "No Legal Procedures Recorded")
                 } else {
@@ -269,7 +269,7 @@ private fun LegalActionsHeaderSummaryCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Gavel,
+                            imageVector = Icons.Rounded.Balance,
                             contentDescription = null,
                             tint = colors.primaryAccent,
                             modifier = Modifier.size(22.dp)
@@ -709,9 +709,9 @@ private fun LegalActionCard(
                         ) {
                             Text(
                                 text = if (lang == "en") {
-                                    "Linked: ${linkedDuesSummary.linkedInstallmentsCount} installments • ${linkedDuesSummary.linkedPaymentsCount} receipts"
+                                    "Linked: ${linkedDuesSummary.linkedInstallmentsCount} payments • ${linkedDuesSummary.linkedPaymentsCount} receipts"
                                 } else {
-                                    "مربوط بـ ${linkedDuesSummary.linkedInstallmentsCount} قسط • ${linkedDuesSummary.linkedPaymentsCount} سند"
+                                    "مربوط بـ ${linkedDuesSummary.linkedInstallmentsCount} دفعة • ${linkedDuesSummary.linkedPaymentsCount} سند"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.primaryAccent,

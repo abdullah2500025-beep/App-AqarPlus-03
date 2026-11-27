@@ -318,6 +318,11 @@ class AttachmentTransferManager(
                 .takeIf { it.isNotBlank() && it != "application/octet-stream" }
                 ?: effectiveMime
 
+            runCatching {
+                val category = com.example.storage.FileOptimizationEngine.classifyFile(targetFile.name, resolvedMime)
+                com.example.storage.FileOptimizationEngine.generateThumbnailForFile(context, targetFile, sha256, category)
+            }
+
             val verifiedEntity = ImportedAttachmentEntity(
                 id = existingRowId,
                 propertyId = propertyId,

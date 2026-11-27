@@ -5,7 +5,7 @@ import com.example.data.local.PaymentCycle
 
 /**
  * Deterministic schedule generator covering MONTHLY, QUARTERLY, SEMI_ANNUALLY, ANNUALLY, and CUSTOM
- * payment cycles with strict Asia/Riyadh calendar math, anchor-day preservation, leap-year support,
+ * payment cycles with device-timezone Proleptic Gregorian calendar math, anchor-day preservation, leap-year support,
  * exact halala allocation, and idempotent installment keys.
  */
 object InstallmentScheduleGenerator {

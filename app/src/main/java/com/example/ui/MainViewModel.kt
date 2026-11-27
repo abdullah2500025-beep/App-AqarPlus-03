@@ -54,17 +54,31 @@ import com.example.data.local.toDomain
 import com.example.domain.payments.InstallmentStatusAutoUpdater
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.OverpaymentHandlingPolicy
+import com.example.domain.payments.PaymentSequenceInfo
+import com.example.domain.payments.PaymentSequenceResolution
+import com.example.domain.payments.PaymentSequenceResolver
 import com.example.domain.payments.PortfolioCollectionMetrics
 import com.example.domain.payments.RiyadhDate
+import com.example.domain.receipts.DocumentLanguage
+import com.example.domain.receipts.ReceiptTemplateType
+import com.example.domain.reports.ReportPeriodFilter
+import com.example.domain.reports.ReportsAnalyticsEngine
 import com.example.forms.DraftApprovalResult
 import com.example.forms.DraftUpsertRequest
 import com.example.localization.localizedLabel
 import com.example.migration.mstodo.MsToDoImportCoordinator
 import com.example.notifications.LocalNotificationScheduler
 import com.example.notifications.NotificationPermissionHelper
+import com.example.storage.StorageOptimizationStats
+import com.example.utils.BackupArchiveExportResult
+import com.example.utils.BackupInvalidPassphraseOrCorruptException
 import com.example.utils.BackupManager
+import com.example.utils.BackupPassphraseRequiredException
 import com.example.utils.BackupRestoreInspection
+import com.example.utils.BackupSizeEstimate
 import com.example.utils.BackupSnapshot
+import com.example.utils.ComprehensiveExcelReportGenerator
+import com.example.utils.ComprehensivePdfReportGenerator
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +112,6 @@ data class DashboardMetrics(
     val totalCollected: Double = 0.0,
     val totalPending: Double = 0.0,
     val totalOverdue: Double = 0.0,
-    val totalDebts: Double = 0.0,
     val monthlyCollected: Double = 0.0,
     val monthlyDueOrOverdue: Double = 0.0,
     val totalExpenses: Double = 0.0,
@@ -111,8 +124,7 @@ data class DashboardMetrics(
     val activeTenantsCount: Int = 0,
     val expiringSoonContractsCount: Int = 0,
     val expiredContractsCount: Int = 0,
-    val overduePaymentsCount: Int = 0,
-    val unpaidDebtsCount: Int = 0
+    val overduePaymentsCount: Int = 0
 )
 
 data class ExportedFileInfo(
@@ -190,7 +202,13 @@ data class MainUiState(
         scheduledCount = 0,
         cancelledCount = 0
     ),
-    val installmentOperationState: InstallmentOperationState = InstallmentOperationState.Idle
+    val installmentOperationState: InstallmentOperationState = InstallmentOperationState.Idle,
+    val paymentSequenceResolution: PaymentSequenceResolution = PaymentSequenceResolution(
+        paymentSequenceById = emptyMap(),
+        installmentSequenceById = emptyMap(),
+        collectionSequenceById = emptyMap(),
+        tenantProgressById = emptyMap()
+    )
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -223,6 +241,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingLegacyBackupRestore = MutableStateFlow<BackupRestoreInspection?>(null)
     val pendingLegacyBackupRestore: StateFlow<BackupRestoreInspection?> = _pendingLegacyBackupRestore
 
+    private var _pendingEncryptedBackupFile: File? = null
+    private val _pendingEncryptedRestorePrompt = MutableStateFlow(false)
+    val pendingEncryptedRestorePrompt: StateFlow<Boolean> = _pendingEncryptedRestorePrompt.asStateFlow()
+
+    private val _storageOptimizationStats = MutableStateFlow(StorageOptimizationStats())
+    val storageOptimizationStats: StateFlow<StorageOptimizationStats> = _storageOptimizationStats.asStateFlow()
+
+    private val _backupSizeEstimate = MutableStateFlow<BackupSizeEstimate?>(null)
+    val backupSizeEstimate: StateFlow<BackupSizeEstimate?> = _backupSizeEstimate.asStateFlow()
+
+    private val _lastBackupExportResult = MutableStateFlow<BackupArchiveExportResult?>(null)
+    val lastBackupExportResult: StateFlow<BackupArchiveExportResult?> = _lastBackupExportResult.asStateFlow()
+
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastMessage = _toastMessage.asSharedFlow()
 
@@ -233,6 +264,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         LocalNotificationScheduler.ensurePeriodicWork(application)
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.reclassifyLegacyFeeBondsSafely()
+            }
             val initialSettings = repository.companySettings.first()
             repository.seedDefaultTemplatesIfEmpty(initialSettings.languageCode)
             if (initialSettings.hasCompletedOnboarding && !initialSettings.pinEnabled) {
@@ -456,14 +490,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             millis in monthStartMillis until nextMonthStartMillis
 
         val paid = payments.filter { it.statusEnum == PaymentStatus.PAID }
-        val activeDebts = payments.filter { it.categoryEnum == PaymentCategory.DEBT && it.statusEnum != PaymentStatus.PAID }
-        val pending = payments.filter { it.statusEnum == PaymentStatus.PENDING && it.categoryEnum != PaymentCategory.DEBT }
-        val overdue = payments.filter { it.statusEnum == PaymentStatus.OVERDUE && it.categoryEnum != PaymentCategory.DEBT }
+        val pending = payments.filter { it.statusEnum == PaymentStatus.PENDING }
+        val overdue = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
 
         val monthlyCollected = paid
             .filter { isSameMonth(it.paidDateMillis ?: it.dueDateMillis) }
             .sumOf { it.amount }
-        val monthlyDueOrOverdue = (pending + overdue + activeDebts)
+        val monthlyDueOrOverdue = (pending + overdue)
             .filter { isSameMonth(it.dueDateMillis) || it.statusEnum == PaymentStatus.OVERDUE }
             .sumOf { it.amount }
 
@@ -477,7 +510,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val totalCollected = paid.sumOf { it.amount }
         val totalPending = pending.sumOf { it.amount }
         val totalOverdue = overdue.sumOf { it.amount }
-        val totalDebts = activeDebts.sumOf { it.amount }
 
         val now = System.currentTimeMillis()
         val thirtyDaysMillis = 30L * 86_400_000L
@@ -499,27 +531,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             totalCollected = totalCollected,
             totalPending = totalPending,
             totalOverdue = totalOverdue,
-            totalDebts = totalDebts,
             monthlyCollected = monthlyCollected,
             monthlyDueOrOverdue = monthlyDueOrOverdue,
             totalExpenses = totalExpenses,
             monthlyExpenses = monthlyExpenses,
             pendingExpenses = pendingExpenses,
             netProfit = totalCollected - paidExpenses,
-            expectedTotalCollections = totalPending + totalOverdue + totalDebts,
+            expectedTotalCollections = totalPending + totalOverdue,
             totalBrokerageFees = payments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount },
             totalCancellationFees = payments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount },
             activeTenantsCount = activeTenants.size,
             expiringSoonContractsCount = expiringSoonCount,
             expiredContractsCount = expiredCount,
-            overduePaymentsCount = overdue.size,
-            unpaidDebtsCount = activeDebts.size
+            overduePaymentsCount = overdue.size
         )
 
         val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(
             installments = bundle.scheduledInstallments.map { it.toDomain() },
             transactions = bundle.paymentCollectionTransactions.map { it.toDomain() },
             today = RiyadhDate.today()
+        )
+        val paymentSequenceResolution = PaymentSequenceResolver.resolve(
+            payments = payments,
+            schedules = bundle.paymentSchedules,
+            installments = bundle.scheduledInstallments,
+            collections = bundle.paymentCollectionTransactions,
+            customSchedules = customSchedules
         )
 
         MainUiState(
@@ -554,7 +591,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             paymentCollectionTransactions = bundle.paymentCollectionTransactions,
             contractScheduleAuditLogs = bundle.contractScheduleAuditLogs,
             portfolioCollectionMetrics = portfolioCollectionMetrics,
-            installmentOperationState = installmentOpState
+            installmentOperationState = installmentOpState,
+            paymentSequenceResolution = paymentSequenceResolution
         )
     }.distinctUntilChanged()
         .flowOn(Dispatchers.Default)
@@ -971,6 +1009,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 triggerSource = "delete_payment"
             )
             _toastMessage.emit(m("تم حذف السند", "Receipt deleted"))
+        }
+    }
+
+    fun revertPayment(
+        payment: PaymentEntity,
+        reason: String,
+        onCompleted: (() -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val result = repository.revertPaymentTransaction(
+                payment = payment,
+                reason = reason,
+                languageCode = lang()
+            )
+            triggerNotificationResync(
+                cancelPrefixes = listOf(
+                    "pay_upcoming_${payment.id}_",
+                    "pay_due_${payment.id}_",
+                    "pay_overdue_${payment.id}_"
+                ),
+                triggerSource = "revert_payment"
+            )
+            val toast = if (result.wasPaid) {
+                m(
+                    "تم التراجع عن السند ${payment.receiptNumber} وإرجاعه من المالية والحسابات",
+                    "Receipt ${payment.receiptNumber} reversed from financials and accounting"
+                )
+            } else {
+                m(
+                    "تم إلغاء السند ${payment.receiptNumber}",
+                    "Receipt ${payment.receiptNumber} cancelled"
+                )
+            }
+            _toastMessage.emit(toast)
+            onCompleted?.invoke()
         }
     }
 
@@ -1505,6 +1578,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveFullReceiptCustomization(updatedSettings: CompanySettings) {
+        viewModelScope.launch {
+            repository.saveFullReceiptCustomization(updatedSettings)
+            _toastMessage.emit(
+                m(
+                    "تم حفظ إعدادات تخصيص الإيصالات والتقارير بنجاح",
+                    "Receipt and report customization saved successfully"
+                )
+            )
+        }
+    }
+
+    fun restoreDefaultReceiptSettings() {
+        viewModelScope.launch {
+            repository.restoreDefaultReceiptSettings()
+            _toastMessage.emit(
+                m(
+                    "تمت استعادة الإعدادات الافتراضية للإيصالات والتقارير",
+                    "Default receipt and report settings restored"
+                )
+            )
+        }
+    }
+
     // --- Local Notifications Management ---
     fun updateNotificationPreferences(
         notificationsEnabled: Boolean,
@@ -1887,71 +1984,193 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Backup & Restore (Device / Google Drive) ---
-    fun exportBackupToUri(uri: Uri) {
+    // --- Storage Optimization & Memory Dashboard ---
+    fun refreshStorageOptimizationStats(includeOrphanScan: Boolean = true) {
+        viewModelScope.launch {
+            if (includeOrphanScan) {
+                _storageOptimizationStats.value = _storageOptimizationStats.value.copy(isScanningOrphans = true)
+            }
+            val computed = runCatching {
+                repository.getStorageOptimizationStats(includeOrphanScan = includeOrphanScan)
+            }.getOrNull()
+            if (computed != null) {
+                _storageOptimizationStats.value = computed.copy(
+                    isOptimizing = _storageOptimizationStats.value.isOptimizing,
+                    isScanningOrphans = false,
+                    lastRunTimestampMillis = _storageOptimizationStats.value.lastRunTimestampMillis
+                )
+            } else {
+                _storageOptimizationStats.value = _storageOptimizationStats.value.copy(isScanningOrphans = false)
+            }
+        }
+    }
+
+    fun optimizeExistingFilesNow() {
+        if (_storageOptimizationStats.value.isOptimizing) return
+        viewModelScope.launch {
+            _storageOptimizationStats.value = _storageOptimizationStats.value.copy(isOptimizing = true, lastErrorMessage = null)
+            try {
+                val report = repository.optimizeExistingFiles()
+                val refreshed = repository.getStorageOptimizationStats(includeOrphanScan = true)
+                _storageOptimizationStats.value = refreshed.copy(
+                    isOptimizing = false,
+                    lastRunTimestampMillis = System.currentTimeMillis(),
+                    lastErrorMessage = if (report.failedCount > 0) {
+                        m("تعذر ضغط ${report.failedCount} ملف وتم التراجع بأمان", "${report.failedCount} files failed safely with rollback")
+                    } else null
+                )
+                val savedLabel = Formatters.formatFileSize(report.bytesSaved)
+                _toastMessage.emit(
+                    if (report.optimizedCount > 0) {
+                        m(
+                            "تم تحسين ${report.optimizedCount} ملف وتوفير $savedLabel",
+                            "Optimized ${report.optimizedCount} files and saved $savedLabel"
+                        )
+                    } else {
+                        m("جميع الملفات محسّنة بالفعل", "All managed files are already optimized")
+                    }
+                )
+            } catch (t: Throwable) {
+                _storageOptimizationStats.value = _storageOptimizationStats.value.copy(
+                    isOptimizing = false,
+                    lastErrorMessage = t.localizedMessage ?: m("فشل تحسين الملفات", "Optimization failed")
+                )
+                _toastMessage.emit(m("حدث خطأ أثناء تحسين الملفات وتم الحفاظ على الأصل", "Optimization failed safely; originals preserved"))
+            }
+        }
+    }
+
+    fun cleanOrphanFiles(paths: List<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val deletedCount = repository.cleanOrphanFiles(paths)
+            refreshStorageOptimizationStats(includeOrphanScan = true)
+            _toastMessage.emit(
+                m(
+                    "تم حذف $deletedCount ملف غير مرتبط بأمان",
+                    "Safely removed $deletedCount unreferenced files"
+                )
+            )
+        }
+    }
+
+    fun clearNonCriticalCachesNow() {
+        viewModelScope.launch {
+            val freed = repository.clearNonCriticalCaches()
+            refreshStorageOptimizationStats(includeOrphanScan = true)
+            _toastMessage.emit(
+                m(
+                    "تم تفريغ الكاش والصور المصغرة وتوفير ${Formatters.formatFileSize(freed)}",
+                    "Cleared cache and thumbnails (${Formatters.formatFileSize(freed)})"
+                )
+            )
+        }
+    }
+
+    fun updateStorageOptimizationPrefs(
+        autoOptimizeMediaOnImport: Boolean,
+        compressBeforeEncryptLocal: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.updateStorageOptimizationPrefs(autoOptimizeMediaOnImport, compressBeforeEncryptLocal)
+        }
+    }
+
+    // --- Backup & Restore (Device / Google Drive / Encrypted / Size Estimation) ---
+    private suspend fun buildCurrentBackupSnapshot(now: Long): BackupSnapshot {
         val state = uiState.value
+        val extra = withContext(Dispatchers.IO) {
+            BackupExtraTables(
+                itemLogs = database.importBatchDao().getAllItemLogsOnce(),
+                formDrafts = database.formDraftDao().getAllDraftsOnce(),
+                paymentSchedules = repository.getPaymentSchedulesOnce(),
+                scheduledInstallments = repository.getScheduledInstallmentsOnce(),
+                paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
+                contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce(),
+                legalActions = repository.getLegalActionsOnce(),
+                legalActionEvents = repository.getLegalActionEventsOnce()
+            )
+        }
+        return BackupSnapshot(
+            exportedAtMillis = now,
+            settings = state.settings,
+            properties = state.properties,
+            units = state.units,
+            tenants = state.tenants,
+            customSchedules = state.customSchedules,
+            payments = state.payments,
+            expenses = state.expenses,
+            marketingOffers = state.marketingOffers,
+            marketingLeads = state.marketingLeads,
+            tasks = state.tasks,
+            communicationTemplates = state.communicationTemplates,
+            userAccounts = state.userAccounts,
+            leaseGroups = state.leaseGroups,
+            leaseGroupUnits = state.leaseGroupUnits,
+            personUnitRoles = state.personUnitRoles,
+            importedAttachments = state.importedAttachments,
+            importBatches = state.importBatches,
+            importItemLogs = extra.itemLogs,
+            formDrafts = extra.formDrafts,
+            paymentSchedules = extra.paymentSchedules,
+            scheduledInstallments = extra.scheduledInstallments,
+            paymentCollectionTransactions = extra.paymentCollectionTransactions,
+            contractScheduleAuditLogs = extra.contractScheduleAuditLogs,
+            legalActions = extra.legalActions,
+            legalActionEvents = extra.legalActionEvents,
+            sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
+            hasV8SchedulePayload = true
+        )
+    }
+
+    fun refreshBackupSizeEstimate() {
+        viewModelScope.launch {
+            val est = runCatching {
+                val snapshot = buildCurrentBackupSnapshot(System.currentTimeMillis())
+                withContext(Dispatchers.IO) {
+                    BackupManager.estimateBackupArchive(snapshot)
+                }
+            }.getOrNull()
+            if (est != null) {
+                _backupSizeEstimate.value = est
+            }
+        }
+    }
+
+    fun exportBackupToUri(uri: Uri, passphrase: String? = null) {
         val context = getApplication<Application>()
         viewModelScope.launch {
             _isExporting.value = true
             try {
                 val now = System.currentTimeMillis()
-                val extra = withContext(Dispatchers.IO) {
-                    BackupExtraTables(
-                        itemLogs = database.importBatchDao().getAllItemLogsOnce(),
-                        formDrafts = database.formDraftDao().getAllDraftsOnce(),
-                        paymentSchedules = repository.getPaymentSchedulesOnce(),
-                        scheduledInstallments = repository.getScheduledInstallmentsOnce(),
-                        paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
-                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce(),
-                        legalActions = repository.getLegalActionsOnce(),
-                        legalActionEvents = repository.getLegalActionEventsOnce()
-                    )
-                }
-                val snapshot = BackupSnapshot(
-                    exportedAtMillis = now,
-                    settings = state.settings,
-                    properties = state.properties,
-                    units = state.units,
-                    tenants = state.tenants,
-                    customSchedules = state.customSchedules,
-                    payments = state.payments,
-                    expenses = state.expenses,
-                    marketingOffers = state.marketingOffers,
-                    marketingLeads = state.marketingLeads,
-                    tasks = state.tasks,
-                    communicationTemplates = state.communicationTemplates,
-                    userAccounts = state.userAccounts,
-                    leaseGroups = state.leaseGroups,
-                    leaseGroupUnits = state.leaseGroupUnits,
-                    personUnitRoles = state.personUnitRoles,
-                    importedAttachments = state.importedAttachments,
-                    importBatches = state.importBatches,
-                    importItemLogs = extra.itemLogs,
-                    formDrafts = extra.formDrafts,
-                    paymentSchedules = extra.paymentSchedules,
-                    scheduledInstallments = extra.scheduledInstallments,
-                    paymentCollectionTransactions = extra.paymentCollectionTransactions,
-                    contractScheduleAuditLogs = extra.contractScheduleAuditLogs,
-                    legalActions = extra.legalActions,
-                    legalActionEvents = extra.legalActionEvents,
-                    sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
-                    hasV8SchedulePayload = true
-                )
+                val snapshot = buildCurrentBackupSnapshot(now)
                 val exportResult = withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        BackupManager.writeBackupArchive(outputStream, snapshot)
+                        if (!passphrase.isNullOrBlank()) {
+                            BackupManager.writeEncryptedBackupArchive(outputStream, snapshot, passphrase)
+                        } else {
+                            BackupManager.writeBackupArchive(outputStream, snapshot)
+                        }
                     } ?: error("Cannot open output stream")
                 }
+                _lastBackupExportResult.value = exportResult
                 repository.updateLastBackupMillis(now)
-                val msg = if (exportResult.includedFilesCount > 0) {
+                val savedBytes = (exportResult.originalPayloadBytes - exportResult.compressedArchiveBytes).coerceAtLeast(0L)
+                val msg = if (exportResult.isEncrypted) {
                     m(
-                        "تم حفظ النسخة الاحتياطية مع ${exportResult.includedFilesCount} مرفق بنجاح",
-                        "Backup saved with ${exportResult.includedFilesCount} attached files"
+                        "تم حفظ النسخة المشفرة (${Formatters.formatFileSize(exportResult.compressedArchiveBytes)}) بنجاح",
+                        "Encrypted backup saved (${Formatters.formatFileSize(exportResult.compressedArchiveBytes)})"
+                    )
+                } else if (exportResult.includedFilesCount > 0) {
+                    m(
+                        "تم حفظ النسخة مع ${exportResult.includedFilesCount} مرفق وتوفير ${Formatters.formatFileSize(savedBytes)}",
+                        "Backup saved with ${exportResult.includedFilesCount} files (saved ${Formatters.formatFileSize(savedBytes)})"
                     )
                 } else {
                     m("تم حفظ النسخة الاحتياطية بنجاح", "Backup saved successfully")
                 }
                 _toastMessage.emit(msg)
+                refreshBackupSizeEstimate()
             } catch (_: Throwable) {
                 _toastMessage.emit(m("تعذر حفظ النسخة الاحتياطية", "Failed to save backup"))
             } finally {
@@ -1960,63 +2179,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun shareBackupToGoogleDrive() {
+    fun shareBackupToGoogleDrive(passphrase: String? = null) {
         val state = uiState.value
         val context = getApplication<Application>()
         viewModelScope.launch {
             _isExporting.value = true
             try {
                 val now = System.currentTimeMillis()
-                val extra = withContext(Dispatchers.IO) {
-                    BackupExtraTables(
-                        itemLogs = database.importBatchDao().getAllItemLogsOnce(),
-                        formDrafts = database.formDraftDao().getAllDraftsOnce(),
-                        paymentSchedules = repository.getPaymentSchedulesOnce(),
-                        scheduledInstallments = repository.getScheduledInstallmentsOnce(),
-                        paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
-                        contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce(),
-                        legalActions = repository.getLegalActionsOnce(),
-                        legalActionEvents = repository.getLegalActionEventsOnce()
-                    )
-                }
-                val snapshot = BackupSnapshot(
-                    exportedAtMillis = now,
-                    settings = state.settings,
-                    properties = state.properties,
-                    units = state.units,
-                    tenants = state.tenants,
-                    customSchedules = state.customSchedules,
-                    payments = state.payments,
-                    expenses = state.expenses,
-                    marketingOffers = state.marketingOffers,
-                    marketingLeads = state.marketingLeads,
-                    tasks = state.tasks,
-                    communicationTemplates = state.communicationTemplates,
-                    userAccounts = state.userAccounts,
-                    leaseGroups = state.leaseGroups,
-                    leaseGroupUnits = state.leaseGroupUnits,
-                    personUnitRoles = state.personUnitRoles,
-                    importedAttachments = state.importedAttachments,
-                    importBatches = state.importBatches,
-                    importItemLogs = extra.itemLogs,
-                    formDrafts = extra.formDrafts,
-                    paymentSchedules = extra.paymentSchedules,
-                    scheduledInstallments = extra.scheduledInstallments,
-                    paymentCollectionTransactions = extra.paymentCollectionTransactions,
-                    contractScheduleAuditLogs = extra.contractScheduleAuditLogs,
-                    legalActions = extra.legalActions,
-                    legalActionEvents = extra.legalActionEvents,
-                    sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
-                    hasV8SchedulePayload = true
-                )
-                val file = withContext(Dispatchers.IO) {
+                val snapshot = buildCurrentBackupSnapshot(now)
+                val ext = if (!passphrase.isNullOrBlank()) "aqarenc" else "zip"
+                val (file, exportResult) = withContext(Dispatchers.IO) {
                     val dir = File(context.cacheDir, "backups").apply { if (!exists()) mkdirs() }
-                    val outFile = File(dir, "AqarPlus_Backup_${Formatters.formatFileTimestamp(now)}.zip")
-                    outFile.outputStream().use { out ->
-                        BackupManager.writeBackupArchive(out, snapshot)
+                    val outFile = File(dir, "AqarPlus_Backup_${Formatters.formatFileTimestamp(now)}.$ext")
+                    val res = outFile.outputStream().use { out ->
+                        if (!passphrase.isNullOrBlank()) {
+                            BackupManager.writeEncryptedBackupArchive(out, snapshot, passphrase)
+                        } else {
+                            BackupManager.writeBackupArchive(out, snapshot)
+                        }
                     }
-                    outFile
+                    outFile to res
                 }
+                _lastBackupExportResult.value = exportResult
                 repository.updateLastBackupMillis(now)
                 val shared = ReportExporter.shareToGoogleDriveOrChooser(
                     context = context,
@@ -2034,7 +2218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun restoreBackupFromUri(uri: Uri) {
+    fun restoreBackupFromUri(uri: Uri, passphrase: String? = null) {
         val context = getApplication<Application>()
         viewModelScope.launch {
             _isExporting.value = true
@@ -2050,7 +2234,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     target
                 }
                 val archiveInspection = withContext(Dispatchers.IO) {
-                    BackupManager.inspectBackupFile(stagingFile!!)
+                    BackupManager.inspectBackupFile(stagingFile!!, passphrase = passphrase)
                 }
                 if (archiveInspection.inspection.isLegacySchema) {
                     _pendingLegacyBackupFile?.delete()
@@ -2060,11 +2244,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val snapshot = withContext(Dispatchers.IO) {
-                    BackupManager.readBackupArchiveFromFile(stagingFile!!, context.filesDir)
+                    BackupManager.readBackupArchiveFromFile(stagingFile!!, context.filesDir, passphrase = passphrase)
                 }
                 repository.restoreBackupSnapshot(snapshot)
                 triggerNotificationResync(triggerSource = "restore_backup")
+                refreshStorageOptimizationStats(includeOrphanScan = true)
                 _toastMessage.emit(m("تمت استعادة النسخة الاحتياطية بنجاح", "Backup restored successfully"))
+            } catch (_: BackupPassphraseRequiredException) {
+                _pendingEncryptedBackupFile?.delete()
+                _pendingEncryptedBackupFile = stagingFile
+                _pendingEncryptedRestorePrompt.value = true
+                keepStagingForConfirmation = true
+            } catch (_: BackupInvalidPassphraseOrCorruptException) {
+                _toastMessage.emit(m("كلمة مرور فك التشفير غير صحيحة أو الملف تالف", "Incorrect decryption passphrase or corrupted archive"))
             } catch (_: Exception) {
                 _toastMessage.emit(m("ملف النسخة الاحتياطية غير صالح أو تالف", "Backup file is invalid or corrupted"))
             } finally {
@@ -2074,6 +2266,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isExporting.value = false
             }
         }
+    }
+
+    fun submitPendingEncryptedRestorePassphrase(passphrase: String) {
+        val stagingFile = _pendingEncryptedBackupFile ?: run {
+            _pendingEncryptedRestorePrompt.value = false
+            return
+        }
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _isExporting.value = true
+            var keepStagingForLegacy = false
+            try {
+                val archiveInspection = withContext(Dispatchers.IO) {
+                    BackupManager.inspectBackupFile(stagingFile, passphrase = passphrase)
+                }
+                _pendingEncryptedBackupFile = null
+                _pendingEncryptedRestorePrompt.value = false
+                if (archiveInspection.inspection.isLegacySchema) {
+                    _pendingLegacyBackupFile?.delete()
+                    _pendingLegacyBackupFile = stagingFile
+                    _pendingLegacyBackupRestore.value = archiveInspection.inspection
+                    keepStagingForLegacy = true
+                    return@launch
+                }
+                val snapshot = withContext(Dispatchers.IO) {
+                    BackupManager.readBackupArchiveFromFile(stagingFile, context.filesDir, passphrase = passphrase)
+                }
+                repository.restoreBackupSnapshot(snapshot)
+                triggerNotificationResync(triggerSource = "restore_encrypted_backup")
+                refreshStorageOptimizationStats(includeOrphanScan = true)
+                _toastMessage.emit(m("تم فك التشفير واستعادة النسخة الاحتياطية بنجاح", "Encrypted backup decrypted and restored"))
+            } catch (_: BackupInvalidPassphraseOrCorruptException) {
+                _toastMessage.emit(m("كلمة المرور غير صحيحة أو الملف تالف", "Incorrect passphrase or corrupted archive"))
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر استعادة النسخة المشفرة؛ بقيت بياناتك دون تغيير", "Failed to restore encrypted backup; data unchanged"))
+            } finally {
+                if (!keepStagingForLegacy && _pendingEncryptedBackupFile == null) {
+                    stagingFile.delete()
+                }
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun cancelPendingEncryptedRestore() {
+        _pendingEncryptedBackupFile?.delete()
+        _pendingEncryptedBackupFile = null
+        _pendingEncryptedRestorePrompt.value = false
     }
 
     fun confirmPendingLegacyRestore() {
@@ -2093,6 +2333,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 repository.restoreBackupSnapshot(snapshot)
                 triggerNotificationResync(triggerSource = "restore_legacy_backup_v$legacyVersion")
+                refreshStorageOptimizationStats(includeOrphanScan = true)
                 _toastMessage.emit(
                     m(
                         "تمت استعادة النسخة القديمة (v$legacyVersion) ومصالحة جدول الأقساط بنجاح",
@@ -2521,10 +2762,219 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportSingleReceiptPdf(payment: PaymentEntity, viaWhatsApp: Boolean = false) {
+    private data class ResolvedSingleReceiptContext(
+        val tenant: TenantEntity?,
+        val tenantPhone: String,
+        val property: PropertyEntity?,
+        val unit: UnitEntity?,
+        val sequenceInfo: PaymentSequenceInfo?,
+        val linkedInstallment: ScheduledInstallmentEntity?,
+        val remainingBalanceAmount: Double,
+        val activeEmployeeName: String
+    )
+
+    private fun resolveSingleReceiptContext(
+        state: MainUiState,
+        payment: PaymentEntity
+    ): ResolvedSingleReceiptContext {
+        val tenant = payment.tenantId?.let { tid -> state.tenants.find { it.id == tid } }
+        val property = payment.propertyId?.let { pid -> state.properties.find { it.id == pid } }
+        val unit = payment.unitId?.let { uid -> state.units.find { it.id == uid } }
+        val sequenceInfo = state.paymentSequenceResolution.sequenceForPayment(payment.id)
+        val linkedInstallment = payment.installmentId?.let { iid ->
+            state.scheduledInstallments.find { it.id == iid }
+        }
+        val remainingDebt = if (payment.installmentId != null) {
+            state.payments
+                .filter { it.installmentId == payment.installmentId && it.statusEnum != PaymentStatus.PAID }
+                .sumOf { it.amount }
+        } else 0.0
+        val employee = state.userAccounts
+            .firstOrNull { it.isCurrent }
+            ?.fullName
+            ?.trim()
+            .orEmpty()
+            .ifBlank { state.settings.ownerName.trim() }
+        return ResolvedSingleReceiptContext(
+            tenant = tenant,
+            tenantPhone = tenant?.primaryPhone.orEmpty(),
+            property = property,
+            unit = unit,
+            sequenceInfo = sequenceInfo,
+            linkedInstallment = linkedInstallment,
+            remainingBalanceAmount = remainingDebt,
+            activeEmployeeName = employee
+        )
+    }
+
+    fun exportComprehensivePdf(
+        filter: ReportPeriodFilter = ReportPeriodFilter(),
+        documentLanguage: DocumentLanguage? = null,
+        viaWhatsApp: Boolean = false,
+        viaEmail: Boolean = false
+    ) {
         val state = uiState.value
         val context = getApplication<Application>()
-        val tenantPhone = payment.tenantId?.let { tid -> state.tenants.find { it.id == tid }?.primaryPhone } ?: ""
+        val effectiveDocLang = documentLanguage ?: DocumentLanguage.fromSetting(
+            state.settings.reportDefaultLanguage,
+            state.settings.languageCode
+        )
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val snapshot = withContext(Dispatchers.Default) {
+                    ReportsAnalyticsEngine.build(
+                        properties = state.properties,
+                        units = state.units,
+                        tenants = state.tenants,
+                        payments = state.payments,
+                        expenses = state.expenses,
+                        paymentSchedules = state.paymentSchedules,
+                        scheduledInstallments = state.scheduledInstallments,
+                        paymentCollections = state.paymentCollectionTransactions,
+                        legalActions = state.legalActions,
+                        sequenceResolution = state.paymentSequenceResolution,
+                        filter = filter
+                    )
+                }
+                val file = ComprehensivePdfReportGenerator.generate(
+                    context = context,
+                    settings = state.settings,
+                    snapshot = snapshot,
+                    sequenceResolution = state.paymentSequenceResolution,
+                    documentLanguage = effectiveDocLang
+                )
+                val title = m(
+                    "التقرير العقاري والمالي الشامل - ${state.settings.officeName}",
+                    "Comprehensive Real Estate & Financial Report - ${state.settings.officeName}"
+                )
+                val emailBody = m(
+                    "مرفق لكم التقرير العقاري والمالي والتحليلي الشامل الصادر بتاريخ ${Formatters.formatDate(System.currentTimeMillis())}.",
+                    "Attached is the comprehensive real estate, financial & analytics report issued on ${Formatters.formatDate(System.currentTimeMillis())}."
+                )
+                when {
+                    viaWhatsApp -> {
+                        val ok = ReportExporter.shareToWhatsAppOrChooser(
+                            context = context,
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            message = title
+                        )
+                        if (!ok) _toastMessage.emit(m("تعذر مشاركة التقرير الشامل عبر واتساب", "Unable to share comprehensive report via WhatsApp"))
+                    }
+                    viaEmail -> {
+                        val ok = ReportExporter.shareViaEmail(
+                            context = context,
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            subject = title,
+                            body = emailBody,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                        if (!ok) _toastMessage.emit(m("تعذر إرسال التقرير الشامل عبر البريد الإلكتروني", "Unable to send comprehensive report via email"))
+                    }
+                    else -> {
+                        _exportedFileSheet.value = ExportedFileInfo(
+                            file = file,
+                            mimeType = ReportExporter.MIME_PDF,
+                            title = m("التقرير التحليلي والمالي الشامل PDF", "Comprehensive Financial & Analytics Report PDF"),
+                            formatLabel = "PDF",
+                            shareMessage = title,
+                            emailSubject = title,
+                            emailBody = emailBody,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر إنشاء التقرير الشامل PDF", "Error generating comprehensive PDF report"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun exportComprehensiveExcel(
+        filter: ReportPeriodFilter = ReportPeriodFilter(),
+        documentLanguage: DocumentLanguage? = null,
+        viaWhatsApp: Boolean = false
+    ) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        val effectiveDocLang = documentLanguage ?: DocumentLanguage.fromSetting(
+            state.settings.reportDefaultLanguage,
+            state.settings.languageCode
+        )
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val snapshot = withContext(Dispatchers.Default) {
+                    ReportsAnalyticsEngine.build(
+                        properties = state.properties,
+                        units = state.units,
+                        tenants = state.tenants,
+                        payments = state.payments,
+                        expenses = state.expenses,
+                        paymentSchedules = state.paymentSchedules,
+                        scheduledInstallments = state.scheduledInstallments,
+                        paymentCollections = state.paymentCollectionTransactions,
+                        legalActions = state.legalActions,
+                        sequenceResolution = state.paymentSequenceResolution,
+                        filter = filter
+                    )
+                }
+                val file = ComprehensiveExcelReportGenerator.generate(
+                    context = context,
+                    settings = state.settings,
+                    snapshot = snapshot,
+                    sequenceResolution = state.paymentSequenceResolution,
+                    tenants = state.tenants,
+                    documentLanguage = effectiveDocLang
+                )
+                val title = m(
+                    "مصنف التحليلات والحسابات الشامل Excel - ${state.settings.officeName}",
+                    "Comprehensive Analytics & Accounts Excel Workbook - ${state.settings.officeName}"
+                )
+                if (viaWhatsApp) {
+                    val ok = ReportExporter.shareToWhatsAppOrChooser(
+                        context = context,
+                        file = file,
+                        mimeType = ReportExporter.MIME_XLSX,
+                        message = title
+                    )
+                    if (!ok) _toastMessage.emit(m("تعذر مشاركة ملف Excel الشامل عبر واتساب", "Unable to share comprehensive Excel file via WhatsApp"))
+                } else {
+                    _exportedFileSheet.value = ExportedFileInfo(
+                        file = file,
+                        mimeType = ReportExporter.MIME_XLSX,
+                        title = m("مصنف التحليلات والحسابات Excel", "Comprehensive Analytics Excel Workbook"),
+                        formatLabel = "XLSX",
+                        shareMessage = title,
+                        emailSubject = title,
+                        emailBody = m(
+                            "مرفق لكم مصنف التحليلات والحسابات الشامل بصيغة Excel (XLSX).",
+                            "Attached is the comprehensive analytics and accounts workbook in Excel (XLSX) format."
+                        ),
+                        recipientEmail = state.settings.companyEmail
+                    )
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر إنشاء مصنف Excel الشامل", "Error generating comprehensive Excel workbook"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun exportSingleReceiptPdf(
+        payment: PaymentEntity,
+        viaWhatsApp: Boolean = false,
+        templateOverride: ReceiptTemplateType? = null,
+        languageOverride: DocumentLanguage? = null
+    ) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        val ctx = resolveSingleReceiptContext(state, payment)
         viewModelScope.launch {
             _isExporting.value = true
             try {
@@ -2532,7 +2982,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = context,
                     settings = state.settings,
                     payment = payment,
-                    tenantPhone = tenantPhone
+                    tenantPhone = ctx.tenantPhone,
+                    sequenceInfo = ctx.sequenceInfo,
+                    tenant = ctx.tenant,
+                    property = ctx.property,
+                    unit = ctx.unit,
+                    linkedInstallment = ctx.linkedInstallment,
+                    remainingBalanceAmount = ctx.remainingBalanceAmount,
+                    activeEmployeeName = ctx.activeEmployeeName,
+                    templateOverride = templateOverride,
+                    languageOverride = languageOverride
                 )
                 val msg = m(
                     "سند قبض رقم ${payment.receiptNumber} - ${payment.tenantNameSnapshot}",
@@ -2563,6 +3022,244 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (_: Exception) {
                 _toastMessage.emit(m("تعذر إنشاء سند PDF", "Unable to generate receipt PDF"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun exportSingleReceiptImage(
+        payment: PaymentEntity,
+        viaWhatsApp: Boolean = false,
+        templateOverride: ReceiptTemplateType? = null,
+        languageOverride: DocumentLanguage? = null,
+        asJpeg: Boolean = false
+    ) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        val ctx = resolveSingleReceiptContext(state, payment)
+        val mime = if (asJpeg) ReportExporter.MIME_JPEG else ReportExporter.MIME_PNG
+        val fmtLabel = if (asJpeg) "JPG" else "PNG"
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val file = ReportExporter.generateSingleReceiptImage(
+                    context = context,
+                    settings = state.settings,
+                    payment = payment,
+                    tenantPhone = ctx.tenantPhone,
+                    sequenceInfo = ctx.sequenceInfo,
+                    tenant = ctx.tenant,
+                    property = ctx.property,
+                    unit = ctx.unit,
+                    linkedInstallment = ctx.linkedInstallment,
+                    remainingBalanceAmount = ctx.remainingBalanceAmount,
+                    activeEmployeeName = ctx.activeEmployeeName,
+                    templateOverride = templateOverride,
+                    languageOverride = languageOverride,
+                    asJpeg = asJpeg
+                )
+                val msg = m(
+                    "صورة سند قبض رقم ${payment.receiptNumber} - ${payment.tenantNameSnapshot}",
+                    "Payment Receipt Image #${payment.receiptNumber} - ${payment.tenantNameSnapshot}"
+                )
+                if (viaWhatsApp) {
+                    val ok = ReportExporter.shareToWhatsAppOrChooser(
+                        context = context,
+                        file = file,
+                        mimeType = mime,
+                        message = msg
+                    )
+                    if (!ok) _toastMessage.emit(m("تعذر مشاركة صورة السند عبر واتساب", "Unable to share receipt image via WhatsApp"))
+                } else {
+                    _exportedFileSheet.value = ExportedFileInfo(
+                        file = file,
+                        mimeType = mime,
+                        title = m("صورة سند قبض رقم ${payment.receiptNumber}", "Receipt Image #${payment.receiptNumber}"),
+                        formatLabel = fmtLabel,
+                        shareMessage = msg,
+                        emailSubject = msg,
+                        emailBody = m(
+                            "مرفق لكم صورة إيصال الدفع المالي رقم ${payment.receiptNumber}.",
+                            "Attached is payment receipt image #${payment.receiptNumber}."
+                        ),
+                        recipientEmail = state.settings.companyEmail
+                    )
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر إنشاء صورة الإيصال", "Unable to generate receipt image"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun shareSingleReceiptWithTenant(
+        payment: PaymentEntity,
+        templateOverride: ReceiptTemplateType? = null,
+        languageOverride: DocumentLanguage? = null,
+        asImage: Boolean = false
+    ) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        val ctx = resolveSingleReceiptContext(state, payment)
+        val mime = if (asImage) ReportExporter.MIME_PNG else ReportExporter.MIME_PDF
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val file = if (asImage) {
+                    ReportExporter.generateSingleReceiptImage(
+                        context = context,
+                        settings = state.settings,
+                        payment = payment,
+                        tenantPhone = ctx.tenantPhone,
+                        sequenceInfo = ctx.sequenceInfo,
+                        tenant = ctx.tenant,
+                        property = ctx.property,
+                        unit = ctx.unit,
+                        linkedInstallment = ctx.linkedInstallment,
+                        remainingBalanceAmount = ctx.remainingBalanceAmount,
+                        activeEmployeeName = ctx.activeEmployeeName,
+                        templateOverride = templateOverride,
+                        languageOverride = languageOverride,
+                        asJpeg = false
+                    )
+                } else {
+                    ReportExporter.generateSingleReceiptPdf(
+                        context = context,
+                        settings = state.settings,
+                        payment = payment,
+                        tenantPhone = ctx.tenantPhone,
+                        sequenceInfo = ctx.sequenceInfo,
+                        tenant = ctx.tenant,
+                        property = ctx.property,
+                        unit = ctx.unit,
+                        linkedInstallment = ctx.linkedInstallment,
+                        remainingBalanceAmount = ctx.remainingBalanceAmount,
+                        activeEmployeeName = ctx.activeEmployeeName,
+                        templateOverride = templateOverride,
+                        languageOverride = languageOverride
+                    )
+                }
+                val msg = m(
+                    "سند قبض رقم ${payment.receiptNumber} - ${payment.tenantNameSnapshot} (${Formatters.formatAmount(payment.amount, state.settings.currencySymbol)})",
+                    "Payment Receipt #${payment.receiptNumber} - ${payment.tenantNameSnapshot} (${Formatters.formatAmount(payment.amount, state.settings.currencySymbol)})"
+                )
+                val ok = ReportExporter.shareToWhatsAppOrChooser(
+                    context = context,
+                    file = file,
+                    mimeType = mime,
+                    message = msg
+                )
+                if (!ok) {
+                    val fallback = ReportExporter.shareFile(
+                        context = context,
+                        file = file,
+                        mimeType = mime,
+                        title = m("مشاركة الإيصال مع المستأجر", "Share Receipt with Tenant")
+                    )
+                    if (!fallback) {
+                        _toastMessage.emit(m("تعذر مشاركة الإيصال", "Unable to share receipt"))
+                    }
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر إنشاء الإيصال للمشاركة", "Unable to prepare receipt for sharing"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun downloadSingleReceiptPdf(
+        payment: PaymentEntity,
+        onNeedSafPicker: (ExportedFileInfo) -> Unit
+    ) = downloadSingleReceipt(
+        payment = payment,
+        templateOverride = null,
+        languageOverride = null,
+        asImage = false,
+        onNeedSafPicker = onNeedSafPicker
+    )
+
+    fun downloadSingleReceipt(
+        payment: PaymentEntity,
+        templateOverride: ReceiptTemplateType? = null,
+        languageOverride: DocumentLanguage? = null,
+        asImage: Boolean = false,
+        onNeedSafPicker: (ExportedFileInfo) -> Unit
+    ) {
+        val state = uiState.value
+        val context = getApplication<Application>()
+        val ctx = resolveSingleReceiptContext(state, payment)
+        val mime = if (asImage) ReportExporter.MIME_PNG else ReportExporter.MIME_PDF
+        val fmtLabel = if (asImage) "PNG" else "PDF"
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                val file = if (asImage) {
+                    ReportExporter.generateSingleReceiptImage(
+                        context = context,
+                        settings = state.settings,
+                        payment = payment,
+                        tenantPhone = ctx.tenantPhone,
+                        sequenceInfo = ctx.sequenceInfo,
+                        tenant = ctx.tenant,
+                        property = ctx.property,
+                        unit = ctx.unit,
+                        linkedInstallment = ctx.linkedInstallment,
+                        remainingBalanceAmount = ctx.remainingBalanceAmount,
+                        activeEmployeeName = ctx.activeEmployeeName,
+                        templateOverride = templateOverride,
+                        languageOverride = languageOverride,
+                        asJpeg = false
+                    )
+                } else {
+                    ReportExporter.generateSingleReceiptPdf(
+                        context = context,
+                        settings = state.settings,
+                        payment = payment,
+                        tenantPhone = ctx.tenantPhone,
+                        sequenceInfo = ctx.sequenceInfo,
+                        tenant = ctx.tenant,
+                        property = ctx.property,
+                        unit = ctx.unit,
+                        linkedInstallment = ctx.linkedInstallment,
+                        remainingBalanceAmount = ctx.remainingBalanceAmount,
+                        activeEmployeeName = ctx.activeEmployeeName,
+                        templateOverride = templateOverride,
+                        languageOverride = languageOverride
+                    )
+                }
+                val savedUri = ReportExporter.saveFileToDownloads(context, file, mime)
+                if (savedUri != null) {
+                    _toastMessage.emit(
+                        m(
+                            if (asImage) "تم حفظ صورة الإيصال في التنزيلات (Downloads/AqarPlus)"
+                            else "تم تحميل الإيصال في مجلد التنزيلات (Downloads/AqarPlus)",
+                            if (asImage) "Receipt image saved to Downloads/AqarPlus"
+                            else "Receipt downloaded to Downloads/AqarPlus"
+                        )
+                    )
+                } else {
+                    val msg = m(
+                        "سند قبض رقم ${payment.receiptNumber} - ${payment.tenantNameSnapshot}",
+                        "Payment Receipt #${payment.receiptNumber} - ${payment.tenantNameSnapshot}"
+                    )
+                    onNeedSafPicker(
+                        ExportedFileInfo(
+                            file = file,
+                            mimeType = mime,
+                            title = m("سند قبض رقم ${payment.receiptNumber}", "Payment Receipt #${payment.receiptNumber}"),
+                            formatLabel = fmtLabel,
+                            shareMessage = msg,
+                            emailSubject = msg,
+                            emailBody = msg,
+                            recipientEmail = state.settings.companyEmail
+                        )
+                    )
+                }
+            } catch (_: Exception) {
+                _toastMessage.emit(m("تعذر تحميل الإيصال", "Unable to download receipt"))
             } finally {
                 _isExporting.value = false
             }

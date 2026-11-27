@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckBox
@@ -45,7 +46,6 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.RequestQuote
 import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -107,18 +107,25 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.components.emeraldFilterChipBorder
 import com.example.ui.components.emeraldFilterChipColors
+import com.example.ui.components.receipts.ReceiptTemplatePreviewCard
 import com.example.localization.formatUnitDisplayNumber
 import com.example.localization.lLang
 import com.example.localization.localizeDefaultSystemText
 import com.example.localization.localizedLabel
 import com.example.localization.tr
+import com.example.domain.payments.PaymentSequenceInfo
 import com.example.domain.payments.RiyadhDate
+import com.example.domain.receipts.DocumentLanguage
+import com.example.domain.receipts.ReceiptDocumentBuilder
+import com.example.domain.receipts.ReceiptTemplateType
 import com.example.notifications.NotificationPlanner
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.AppColors
 import com.example.utils.Formatters
+import androidx.compose.material.icons.rounded.Image
 import java.io.File
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun FinancialsScreen(
     uiState: MainUiState,
@@ -128,12 +135,15 @@ fun FinancialsScreen(
     onDeletePayment: (PaymentEntity) -> Unit,
     onMarkExpensePaid: (ExpenseEntity) -> Unit,
     onDeleteExpense: (ExpenseEntity) -> Unit,
-    onExportPdf: (viaWhatsApp: Boolean) -> Unit,
-    onExportExcel: (viaWhatsApp: Boolean) -> Unit,
+    onExportPdf: (viaWhatsApp: Boolean) -> Unit = {},
+    onExportExcel: (viaWhatsApp: Boolean) -> Unit = {},
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit,
     onBatchPay: (List<PaymentEntity>) -> Unit = {},
     isRouteActive: Boolean = true,
-    resetTick: Int = 0
+    resetTick: Int = 0,
+    onExportSingleReceiptImage: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
+    onExportSingleReceiptPdfWithOptions: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
+    onRevertPayment: ((PaymentEntity, String, () -> Unit) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -141,6 +151,7 @@ fun FinancialsScreen(
     var statusFilter by rememberSaveable { mutableStateOf<PaymentStatus?>(null) }
     var categoryFilter by rememberSaveable { mutableStateOf<PaymentCategory?>(null) }
     var receiptPreview by remember { mutableStateOf<PaymentEntity?>(null) }
+    var pendingReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     var selectedPaymentIds by rememberSaveable { mutableStateOf(emptyList<Long>()) }
 
     val listState = rememberLazyListState()
@@ -352,76 +363,6 @@ fun FinancialsScreen(
             }
         }
 
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(tr("تصدير ومشاركة التقارير", "Export & Share Reports"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                        if (uiState.isExporting) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = colors.primaryAccent, strokeWidth = 2.dp)
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { onExportPdf(false) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier.weight(1f).testTag("export_pdf_button")
-                        ) {
-                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("تصدير PDF", "Export PDF"), style = MaterialTheme.typography.labelLarge, color = colors.onPrimary)
-                        }
-                        OutlinedButton(
-                            onClick = { onExportExcel(false) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.primaryAccent),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier.weight(1f).testTag("export_excel_button")
-                        ) {
-                            Icon(Icons.Rounded.TableChart, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("ملف Excel", "Excel File"), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { onExportPdf(true) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f).testTag("share_whatsapp_pdf_button")
-                        ) {
-                            WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("واتساب PDF", "WhatsApp PDF"), style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
-                        }
-                        OutlinedButton(
-                            onClick = { onExportExcel(true) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.weight(1f).testTag("share_whatsapp_excel_button")
-                        ) {
-                            WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(tr("واتساب Excel", "WhatsApp Excel"), style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
-                        }
-                    }
-                }
-            }
-        }
-
         if (selectedSection == 0) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -505,15 +446,27 @@ fun FinancialsScreen(
                     }
                 }
                 items(filteredPayments, key = { it.id }) { payment ->
+                    val classification = uiState.paymentSequenceResolution.classificationForPayment(payment)
+                    val seqInfo = if (classification.isContractInstallment) {
+                        uiState.paymentSequenceResolution.sequenceForPayment(payment.id)
+                    } else null
+                    val instCode = seqInfo?.displayBadgeLabel(lang)
+                        ?: if (classification.isContractInstallment) {
+                            val idx = payment.installmentCode.trim().split("/").getOrNull(1)?.toIntOrNull()
+                            if (idx != null && idx > 0) {
+                                if (lang == "en") "Payment #$idx" else "دفعة رقم $idx"
+                            } else ""
+                        } else ""
                     PaymentItemCard(
                         payment = payment,
                         currency = currency,
+                        installmentCode = instCode,
                         isSelectionMode = isSelectionMode,
                         isSelected = payment.id in selectedIdSet,
                         onToggleSelect = { togglePaymentSelection(payment) },
                         onMarkPaid = { onMarkPaid(payment) },
                         onPreviewReceipt = { receiptPreview = payment },
-                        onDelete = { onDeletePayment(payment) }
+                        onDelete = { pendingReversalPayment = payment }
                     )
                 }
             }
@@ -629,15 +582,27 @@ fun FinancialsScreen(
                         )
                     }
                     items(unpaidDebts, key = { "debt_${it.id}" }) { debt ->
+                        val classification = uiState.paymentSequenceResolution.classificationForPayment(debt)
+                        val seqInfo = if (classification.isContractInstallment) {
+                            uiState.paymentSequenceResolution.sequenceForPayment(debt.id)
+                        } else null
+                        val instCode = seqInfo?.displayBadgeLabel(lang)
+                            ?: if (classification.isContractInstallment) {
+                                val idx = debt.installmentCode.trim().split("/").getOrNull(1)?.toIntOrNull()
+                                if (idx != null && idx > 0) {
+                                    if (lang == "en") "Payment #$idx" else "دفعة رقم $idx"
+                                } else ""
+                            } else ""
                         PaymentItemCard(
                             payment = debt,
                             currency = currency,
+                            installmentCode = instCode,
                             isSelectionMode = isSelectionMode,
                             isSelected = debt.id in selectedIdSet,
                             onToggleSelect = { togglePaymentSelection(debt) },
                             onMarkPaid = { onMarkPaid(debt) },
                             onPreviewReceipt = { receiptPreview = debt },
-                            onDelete = { onDeletePayment(debt) },
+                            onDelete = { pendingReversalPayment = debt },
                             cardTestTag = "debt_card_${debt.id}"
                         )
                     }
@@ -651,15 +616,27 @@ fun FinancialsScreen(
                         )
                     }
                     items(paidDebts, key = { "debt_paid_${it.id}" }) { debt ->
+                        val classification = uiState.paymentSequenceResolution.classificationForPayment(debt)
+                        val seqInfo = if (classification.isContractInstallment) {
+                            uiState.paymentSequenceResolution.sequenceForPayment(debt.id)
+                        } else null
+                        val instCode = seqInfo?.displayBadgeLabel(lang)
+                            ?: if (classification.isContractInstallment) {
+                                val idx = debt.installmentCode.trim().split("/").getOrNull(1)?.toIntOrNull()
+                                if (idx != null && idx > 0) {
+                                    if (lang == "en") "Payment #$idx" else "دفعة رقم $idx"
+                                } else ""
+                            } else ""
                         PaymentItemCard(
                             payment = debt,
                             currency = currency,
+                            installmentCode = instCode,
                             isSelectionMode = isSelectionMode,
                             isSelected = false,
                             onToggleSelect = {},
                             onMarkPaid = { onMarkPaid(debt) },
                             onPreviewReceipt = { receiptPreview = debt },
-                            onDelete = { onDeletePayment(debt) },
+                            onDelete = { pendingReversalPayment = debt },
                             cardTestTag = "debt_card_${debt.id}"
                         )
                     }
@@ -756,15 +733,51 @@ fun FinancialsScreen(
     }
 
     receiptPreview?.let { payment ->
-        val phone = payment.tenantId?.let { tid -> uiState.tenants.find { it.id == tid }?.primaryPhone } ?: ""
+        val tenant = payment.tenantId?.let { tid -> uiState.tenants.find { it.id == tid } }
+        val prop = payment.propertyId?.let { pid -> uiState.properties.find { it.id == pid } }
+        val unit = payment.unitId?.let { uid -> uiState.units.find { it.id == uid } }
+        val seqInfo = uiState.paymentSequenceResolution.sequenceForPayment(payment.id)
+        val linkedInst = payment.installmentId?.let { iid -> uiState.scheduledInstallments.find { it.id == iid } }
         ReceiptPreviewSheet(
             payment = payment,
-            tenantPhone = phone,
+            tenantPhone = tenant?.primaryPhone ?: "",
             settings = uiState.settings,
+            tenant = tenant,
+            property = prop,
+            unit = unit,
+            sequenceInfo = seqInfo,
+            linkedInstallment = linkedInst,
+            activeEmployeeName = uiState.userAccounts.firstOrNull { it.isCurrent }?.fullName.orEmpty(),
             onDismiss = { receiptPreview = null },
-            onSharePdf = { viaWa ->
+            onSharePdf = { viaWa, tpl, docLang ->
                 receiptPreview = null
-                onExportSingleReceiptPdf(payment, viaWa)
+                if (onExportSingleReceiptPdfWithOptions != null) {
+                    onExportSingleReceiptPdfWithOptions(payment, viaWa, tpl, docLang)
+                } else {
+                    onExportSingleReceiptPdf(payment, viaWa)
+                }
+            },
+            onShareImage = if (onExportSingleReceiptImage != null) {
+                { viaWa, tpl, docLang ->
+                    receiptPreview = null
+                    onExportSingleReceiptImage(payment, viaWa, tpl, docLang)
+                }
+            } else null
+        )
+    }
+
+    pendingReversalPayment?.let { targetPayment ->
+        PaymentReversalSheet(
+            payment = targetPayment,
+            currency = currency,
+            onDismiss = { pendingReversalPayment = null },
+            onConfirmReversal = { pay, reason, onComplete ->
+                if (onRevertPayment != null) {
+                    onRevertPayment(pay, reason, onComplete)
+                } else {
+                    onDeletePayment(pay)
+                    onComplete()
+                }
             }
         )
     }
@@ -884,6 +897,7 @@ private fun ExpenseItemCard(
 private fun PaymentItemCard(
     payment: PaymentEntity,
     currency: String,
+    installmentCode: String = "",
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     onToggleSelect: () -> Unit = {},
@@ -932,7 +946,7 @@ private fun PaymentItemCard(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = payment.receiptNumber,
                             style = MaterialTheme.typography.labelMedium,
@@ -944,6 +958,14 @@ private fun PaymentItemCard(
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textMuted
                         )
+                        if (installmentCode.isNotBlank()) {
+                            StatusPill(
+                                text = installmentCode,
+                                containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                                contentColor = colors.primaryAccent,
+                                modifier = Modifier.testTag("payment_installment_code_${payment.id}")
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -1031,8 +1053,18 @@ private fun PaymentItemCard(
                             Text(tr("السند", "Receipt"), color = colors.primaryAccent)
                         }
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف السند", "Delete Receipt"), tint = colors.error, modifier = Modifier.size(18.dp))
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("payment_revert_button_${payment.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = tr("تراجع / استرداد السند", "Reverse / Refund Receipt"),
+                            tint = colors.error,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
@@ -1042,171 +1074,124 @@ private fun PaymentItemCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReceiptPreviewSheet(
+internal fun ReceiptPreviewSheet(
     payment: PaymentEntity,
     tenantPhone: String,
     settings: CompanySettings,
+    tenant: TenantEntity? = null,
+    property: PropertyEntity? = null,
+    unit: UnitEntity? = null,
+    sequenceInfo: PaymentSequenceInfo? = null,
+    linkedInstallment: com.example.data.local.ScheduledInstallmentEntity? = null,
+    activeEmployeeName: String = "",
     onDismiss: () -> Unit,
-    onSharePdf: (viaWhatsApp: Boolean) -> Unit
+    onSharePdf: (viaWhatsApp: Boolean, template: ReceiptTemplateType, docLang: DocumentLanguage) -> Unit,
+    onShareImage: ((viaWhatsApp: Boolean, template: ReceiptTemplateType, docLang: DocumentLanguage) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
-    val headerBg = when (settings.receiptTemplateStyle) {
-        "MODERN_MINIMAL" -> colors.surface
-        "EXECUTIVE_BORDERED" -> colors.heroGradientEnd
-        else -> colors.primary
+    val selectedTemplate = remember(settings.receiptTemplateStyle) {
+        ReceiptTemplateType.resolve(settings.receiptTemplateStyle)
     }
-    val headerTextColor = when (settings.receiptTemplateStyle) {
-        "MODERN_MINIMAL" -> colors.textPrimary
-        "EXECUTIVE_BORDERED" -> colors.onHero
-        else -> colors.onPrimary
+    val selectedDocLang = remember(settings.receiptDocumentLanguage, settings.languageCode) {
+        DocumentLanguage.fromSetting(settings.receiptDocumentLanguage, settings.languageCode)
     }
-    val headerSubColor = when (settings.receiptTemplateStyle) {
-        "MODERN_MINIMAL" -> colors.textMuted
-        "EXECUTIVE_BORDERED" -> colors.onHero.copy(alpha = 0.85f)
-        else -> colors.onPrimary.copy(alpha = 0.85f)
+
+    val effectiveTenant = remember(tenant, tenantPhone, payment) {
+        tenant ?: if (tenantPhone.isNotBlank()) {
+            TenantEntity(
+                id = payment.tenantId ?: 0L,
+                fullName = payment.tenantNameSnapshot,
+                primaryPhone = tenantPhone,
+                leaseStartMillis = 0L,
+                leaseEndMillis = 0L,
+                rentAmount = 0.0
+            )
+        } else null
+    }
+    val previewData = remember(
+        payment,
+        settings,
+        sequenceInfo,
+        effectiveTenant,
+        property,
+        unit,
+        linkedInstallment,
+        activeEmployeeName,
+        selectedTemplate,
+        selectedDocLang
+    ) {
+        ReceiptDocumentBuilder.build(
+            payment = payment,
+            settings = settings,
+            sequenceInfo = sequenceInfo,
+            tenant = effectiveTenant,
+            property = property,
+            unit = unit,
+            linkedInstallment = linkedInstallment,
+            activeEmployeeName = activeEmployeeName,
+            templateOverride = selectedTemplate,
+            languageOverride = selectedDocLang
+        )
     }
 
     EmeraldFormBottomSheet(
         onDismiss = onDismiss,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = headerBg,
-                border = when (settings.receiptTemplateStyle) {
-                    "MODERN_MINIMAL" -> BorderStroke(1.5.dp, colors.primaryAccent)
-                    "EXECUTIVE_BORDERED" -> BorderStroke(2.dp, colors.secondaryAccent)
-                    else -> null
-                },
-                modifier = Modifier.fillMaxWidth()
+        ReceiptTemplatePreviewCard(data = previewData, modifier = Modifier.fillMaxWidth())
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = { onSharePdf(false, selectedTemplate, selectedDocLang) },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp)
+                    .testTag("receipt_preview_share_pdf_button")
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = settings.officeName.ifBlank { lLang(lang, "سند قبض مالي", "Payment Receipt") },
-                            style = MaterialTheme.typography.titleLarge,
-                            color = headerTextColor
-                        )
-                        if (settings.receiptShowTaxInfo) {
-                            if (settings.crNumber.isNotBlank()) {
-                                Text(
-                                    if (lang == "en") "CR: ${settings.crNumber}" else "س.ت: ${settings.crNumber}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = headerSubColor
-                                )
-                            }
-                            if (settings.vatNumber.isNotBlank()) {
-                                Text(
-                                    if (lang == "en") "VAT No.: ${settings.vatNumber}" else "الرقم الضريبي: ${settings.vatNumber}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = headerSubColor
-                                )
-                            }
-                        }
-                    }
-                    val logoFile = remember(settings.receiptShowLogo, settings.logoPath) {
-                        if (settings.receiptShowLogo && settings.logoPath.isNotBlank()) {
-                            File(settings.logoPath).takeIf { it.exists() }
-                        } else null
-                    }
-                    if (logoFile != null) {
-                        AsyncImage(
-                            model = logoFile,
-                            contentDescription = tr("شعار الشركة", "Company Logo"),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(58.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White)
-                        )
-                    }
-                }
+                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(tr("مشاركة السند PDF", "Share Receipt PDF"), color = colors.onPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.canvasBg,
-                border = BorderStroke(
-                    width = if (settings.receiptTemplateStyle == "EXECUTIVE_BORDERED") 2.dp else 1.dp,
-                    color = if (settings.receiptTemplateStyle == "EXECUTIVE_BORDERED") colors.primaryAccent else colors.border
-                ),
-                modifier = Modifier.fillMaxWidth()
+            OutlinedButton(
+                onClick = { onSharePdf(true, selectedTemplate, selectedDocLang) },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, colors.primaryAccent),
+                modifier = Modifier.weight(1f).height(50.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ReceiptRow(tr("رقم السند", "Receipt No."), payment.receiptNumber)
-                    ReceiptRow(tr("اسم المستأجر", "Tenant Name"), payment.tenantNameSnapshot)
-                    if (settings.receiptShowTenantPhone && tenantPhone.isNotBlank()) {
-                        ReceiptRow(tr("جوال المستأجر", "Tenant Phone"), tenantPhone)
-                    }
-                    if (settings.receiptShowUnitDetails && (payment.propertyNameSnapshot.isNotBlank() || payment.unitNumberSnapshot.isNotBlank())) {
-                        val unitText = payment.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {
-                            val formatted = formatUnitDisplayNumber(it, lang)
-                            if (lang == "en") "Unit $formatted" else "وحدة $formatted"
-                        } ?: ""
-                        ReceiptRow(
-                            tr("العقار والوحدة", "Property & Unit"),
-                            listOf(payment.propertyNameSnapshot, unitText).filter { it.isNotBlank() }.joinToString(" - ")
-                        )
-                    }
-                    ReceiptRow(tr("البيان / الفئة", "Category"), payment.categoryEnum.localizedLabel(lang))
-                    ReceiptRow(tr("المبلغ", "Amount"), Formatters.formatAmount(payment.amount, settings.currencySymbol))
-                    ReceiptRow(tr("الحالة", "Status"), payment.statusEnum.localizedLabel(lang))
-                    ReceiptRow(tr("طريقة الدفع", "Payment Method"), payment.methodEnum.localizedLabel(lang))
-                    ReceiptRow(tr("تاريخ الاستحقاق", "Due Date"), Formatters.formatDate(payment.dueDateMillis))
-                    if (payment.paidDateMillis != null) {
-                        ReceiptRow(tr("تاريخ السداد", "Paid Date"), Formatters.formatDate(payment.paidDateMillis))
-                    }
-                    if (settings.receiptShowNotes && payment.notes.isNotBlank()) {
-                        ReceiptRow(tr("ملاحظات", "Notes"), localizeDefaultSystemText(payment.notes, lang))
-                    }
-                }
+                WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(tr("إرسال واتساب", "Send WhatsApp"), color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
 
-            if (settings.receiptFooterNote.isNotBlank()) {
-                Text(
-                    text = localizeDefaultSystemText(settings.receiptFooterNote, lang),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.textMuted
-                )
-            }
-
+        if (onShareImage != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = { onSharePdf(false) },
+                OutlinedButton(
+                    onClick = { onShareImage(false, selectedTemplate, selectedDocLang) },
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                    modifier = Modifier.weight(1f).height(50.dp)
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(tr("مشاركة السند PDF", "Share Receipt PDF"), color = colors.onPrimary)
+                    Text(tr("تصدير كصورة PNG", "Export PNG Image"), color = colors.textPrimary, maxLines = 1)
                 }
                 OutlinedButton(
-                    onClick = { onSharePdf(true) },
+                    onClick = { onShareImage(true, selectedTemplate, selectedDocLang) },
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colors.primaryAccent),
-                    modifier = Modifier.weight(1f).height(50.dp)
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                    WhatsAppIcon(contentDescription = null, tint = colors.secondaryAccent, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(tr("إرسال واتساب", "Send WhatsApp"), color = colors.primaryAccent)
+                    Text(tr("صورة واتساب", "WhatsApp Image"), color = colors.textPrimary, maxLines = 1)
                 }
             }
-    }
-}
-
-@Composable
-private fun ReceiptRow(label: String, value: String) {
-    val colors = AppColors.current
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
-        Text(value, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+        }
     }
 }
 
@@ -1263,6 +1248,8 @@ fun PaymentFormSheet(
                                 amountText = chosen.rentAmount.toInt().toString()
                             } else if (category == PaymentCategory.BROKERAGE_FEE) {
                                 amountText = chosen.brokerageFee.toInt().toString()
+                            } else if (category == PaymentCategory.SECURITY_DEPOSIT) {
+                                if (chosen.securityDeposit > 0) amountText = chosen.securityDeposit.toInt().toString()
                             } else if (category == PaymentCategory.CANCELLATION_FEE) {
                                 amountText = chosen.earlyCancellationFee.toInt().toString()
                             }
@@ -1300,6 +1287,7 @@ fun PaymentFormSheet(
                         when (newCat) {
                             PaymentCategory.RENT -> amountText = t.rentAmount.toInt().toString()
                             PaymentCategory.BROKERAGE_FEE -> if (t.brokerageFee > 0) amountText = t.brokerageFee.toInt().toString()
+                            PaymentCategory.SECURITY_DEPOSIT -> if (t.securityDeposit > 0) amountText = t.securityDeposit.toInt().toString()
                             PaymentCategory.CANCELLATION_FEE -> if (t.earlyCancellationFee > 0) amountText = t.earlyCancellationFee.toInt().toString()
                             else -> {}
                         }

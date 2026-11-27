@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,22 +20,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -71,10 +77,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.data.local.PaymentCategory
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentMethod
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyCardColor
 import com.example.data.local.TenantEntity
+import com.example.domain.receipts.DocumentLanguage
+import com.example.domain.receipts.ReceiptTemplateType
 import com.example.ui.MainUiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
@@ -633,12 +644,23 @@ fun ContractsArchiveScreen(
     }
 }
 
+private enum class PaidReceiptSortOrder {
+    NEWEST_PAID,
+    OLDEST_PAID,
+    HIGHEST_AMOUNT,
+    LOWEST_AMOUNT
+}
+
 @Composable
 fun ExpectedCollectionsScreen(
     uiState: MainUiState,
     onMarkPaid: (PaymentEntity) -> Unit,
     onAddPaymentClick: () -> Unit,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onRevertPayment: ((PaymentEntity, String, () -> Unit) -> Unit)? = null,
+    onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit = { _, _ -> },
+    onExportSingleReceiptPdfWithOptions: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
+    onExportSingleReceiptImage: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -646,10 +668,46 @@ fun ExpectedCollectionsScreen(
     val metrics = uiState.metrics
     val listState = rememberLazyListState()
 
+    var showPaidReceipts by rememberSaveable { mutableStateOf(false) }
+    var paidSortOrder by rememberSaveable { mutableStateOf(PaidReceiptSortOrder.NEWEST_PAID) }
+    var paidCategoryFilter by rememberSaveable { mutableStateOf<PaymentCategory?>(null) }
+    var paidMethodFilter by rememberSaveable { mutableStateOf<PaymentMethod?>(null) }
+    var paidPropertyFilterId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    var receiptPreview by remember { mutableStateOf<PaymentEntity?>(null) }
+    var pendingReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
+
     val pendingAndOverdue = remember(uiState.payments) {
         uiState.payments
             .filter { it.statusEnum != PaymentStatus.PAID }
             .sortedBy { it.dueDateMillis }
+    }
+
+    val allPaidReceipts = remember(uiState.payments) {
+        uiState.payments.filter { it.statusEnum == PaymentStatus.PAID }
+    }
+
+    val filteredPaidReceipts = remember(
+        allPaidReceipts,
+        paidSortOrder,
+        paidCategoryFilter,
+        paidMethodFilter,
+        paidPropertyFilterId
+    ) {
+        val filtered = allPaidReceipts.filter { p ->
+            (paidCategoryFilter == null || p.categoryEnum == paidCategoryFilter) &&
+                (paidMethodFilter == null || p.methodEnum == paidMethodFilter) &&
+                (paidPropertyFilterId == null || p.propertyId == paidPropertyFilterId)
+        }
+        when (paidSortOrder) {
+            PaidReceiptSortOrder.NEWEST_PAID -> filtered.sortedByDescending { it.paidDateMillis ?: it.dueDateMillis }
+            PaidReceiptSortOrder.OLDEST_PAID -> filtered.sortedBy { it.paidDateMillis ?: it.dueDateMillis }
+            PaidReceiptSortOrder.HIGHEST_AMOUNT -> filtered.sortedByDescending { it.amount }
+            PaidReceiptSortOrder.LOWEST_AMOUNT -> filtered.sortedBy { it.amount }
+        }
+    }
+    val filteredPaidTotal = remember(filteredPaidReceipts) {
+        filteredPaidReceipts.sumOf { it.amount }
     }
 
     val activeMonthlyProjection = remember(uiState.tenants) {
@@ -672,103 +730,527 @@ fun ExpectedCollectionsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Top Header Switcher: Expected Collections vs Paid Receipts Icon Toggle
         item {
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = colors.primary,
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr("إجمالي المتوقع تحصيله حالياً", "Total Expected Collections"), style = MaterialTheme.typography.titleMedium, color = colors.onPrimary.copy(alpha = 0.9f))
-                    Text(
-                        Formatters.formatAmount(metrics.expectedTotalCollections, currency),
-                        style = MaterialTheme.typography.displayMedium,
-                        color = colors.onPrimary
-                    )
-                    HorizontalDivider(color = colors.onPrimary.copy(alpha = 0.2f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (!showPaidReceipts) colors.primary else Color.Transparent,
+                        onClick = { showPaidReceipts = false },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("expected_collections_tab_pending")
                     ) {
-                        Column {
-                            Text(tr("المتأخرات المستحقة", "Overdue Balance"), style = MaterialTheme.typography.labelMedium, color = colors.onPrimary.copy(alpha = 0.8f))
-                            Text(Formatters.formatAmount(metrics.totalOverdue, currency), style = MaterialTheme.typography.titleMedium, color = colors.onPrimary)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = tr("المتوقع تحصيله", "Expected Collections"),
+                                tint = if (!showPaidReceipts) colors.onPrimary else colors.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr("المتوقع تحصيله", "Expected"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (!showPaidReceipts) colors.onPrimary else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(tr("التقدير الشهري للعقود النشطة", "Monthly Active Lease Est."), style = MaterialTheme.typography.labelMedium, color = colors.onPrimary.copy(alpha = 0.8f))
-                            Text(Formatters.formatAmount(activeMonthlyProjection, currency), style = MaterialTheme.typography.titleMedium, color = colors.onPrimary)
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (showPaidReceipts) colors.primary else colors.primaryAccent.copy(alpha = 0.08f),
+                        border = if (showPaidReceipts) null else BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.28f)),
+                        onClick = { showPaidReceipts = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("expected_collections_paid_receipts_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ReceiptLong,
+                                contentDescription = tr("الإيصالات المدفوعة", "Paid Receipts"),
+                                tint = if (showPaidReceipts) colors.onPrimary else colors.primaryAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (lang == "en") {
+                                    "Paid Receipts (${allPaidReceipts.size})"
+                                } else {
+                                    "الإيصالات المدفوعة (${allPaidReceipts.size})"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (showPaidReceipts) colors.onPrimary else colors.primaryAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (lang == "en") "Scheduled & Due Payments (${pendingAndOverdue.size})" else "الدفعات المجدولة والمستحقة (${pendingAndOverdue.size})",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.textPrimary
-                )
-            }
-        }
-
-        if (pendingAndOverdue.isEmpty()) {
+        if (!showPaidReceipts) {
             item {
-                EmptyStateCard(
-                    icon = Icons.Rounded.Schedule,
-                    title = tr("لا توجد مطالبات معلقة أو متأخرة", "No Pending or Overdue Claims"),
-                    subtitle = tr("جميع السندات المجدولة تم تحصيلها بالكامل.", "All scheduled receipts have been collected in full."),
-                    actionLabel = tr("إصدار سند مطالبة", "Issue Claim Receipt"),
-                    onActionClick = onAddPaymentClick
-                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.primary,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            tr("إجمالي المتوقع تحصيله حالياً", "Total Expected Collections"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onPrimary.copy(alpha = 0.9f)
+                        )
+                        Text(
+                            Formatters.formatAmount(metrics.expectedTotalCollections, currency),
+                            style = MaterialTheme.typography.displayMedium,
+                            color = colors.onPrimary
+                        )
+                        HorizontalDivider(color = colors.onPrimary.copy(alpha = 0.2f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    tr("المتأخرات المستحقة", "Overdue Balance"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onPrimary.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    Formatters.formatAmount(metrics.totalOverdue, currency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onPrimary
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    tr("التقدير الشهري للعقود النشطة", "Monthly Active Lease Est."),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onPrimary.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    Formatters.formatAmount(activeMonthlyProjection, currency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (lang == "en") "Scheduled & Due Payments (${pendingAndOverdue.size})" else "الدفعات المجدولة والمستحقة (${pendingAndOverdue.size})",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+
+            if (pendingAndOverdue.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.Schedule,
+                        title = tr("لا توجد مطالبات معلقة أو متأخرة", "No Pending or Overdue Claims"),
+                        subtitle = tr("جميع السندات المجدولة تم تحصيلها بالكامل.", "All scheduled receipts have been collected in full."),
+                        actionLabel = tr("إصدار سند مطالبة", "Issue Claim Receipt"),
+                        onActionClick = onAddPaymentClick
+                    )
+                }
+            } else {
+                items(pendingAndOverdue, key = { it.id }) { payment ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(payment.tenantNameSnapshot, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                    Text(
+                                        if (lang == "en") {
+                                            "${payment.categoryEnum.localizedLabel(lang)} • Due ${Formatters.formatDate(payment.dueDateMillis)}"
+                                        } else {
+                                            "${payment.categoryEnum.arabicLabel} • استحقاق ${Formatters.formatDate(payment.dueDateMillis)}"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textMuted
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(Formatters.formatAmount(payment.amount, currency), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
+                                }
+                            }
+
+                            Button(
+                                onClick = { onMarkPaid(payment) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(tr("تأكيد التحصيل وإصدار السند", "Confirm Payment & Issue Receipt"), color = colors.onPrimary)
+                            }
+                        }
+                    }
+                }
             }
         } else {
-            items(pendingAndOverdue, key = { it.id }) { payment ->
+            // Paid Receipts View with Sort/Filter + Receipt + Revert
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.primary,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            tr("إجمالي الإيصالات المدفوعة المطابقة", "Total Matching Paid Receipts"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onPrimary.copy(alpha = 0.9f)
+                        )
+                        Text(
+                            Formatters.formatAmount(filteredPaidTotal, currency),
+                            style = MaterialTheme.typography.displayMedium,
+                            color = colors.onPrimary
+                        )
+                        HorizontalDivider(color = colors.onPrimary.copy(alpha = 0.2f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                if (lang == "en") "Matching Receipts: ${filteredPaidReceipts.size}" else "عدد الإيصالات المطابقة: ${filteredPaidReceipts.size}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.onPrimary.copy(alpha = 0.92f)
+                            )
+                            Text(
+                                if (lang == "en") "All Paid: ${allPaidReceipts.size}" else "إجمالي المدفوعة: ${allPaidReceipts.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onPrimary.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Sorting & Filtering Controls
+            item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.surface,
                     border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("paid_receipts_controls")
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Sort, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                            Text(
+                                tr("الفرز والترتيب", "Sort Order"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(payment.tenantNameSnapshot, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                Text(
-                                    if (lang == "en") {
-                                        "${payment.categoryEnum.localizedLabel(lang)} • Due ${Formatters.formatDate(payment.dueDateMillis)}"
-                                    } else {
-                                        "${payment.categoryEnum.arabicLabel} • استحقاق ${Formatters.formatDate(payment.dueDateMillis)}"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textMuted
+                            listOf(
+                                PaidReceiptSortOrder.NEWEST_PAID to tr("الأحدث دفعاً", "Newest"),
+                                PaidReceiptSortOrder.OLDEST_PAID to tr("الأقدم دفعاً", "Oldest"),
+                                PaidReceiptSortOrder.HIGHEST_AMOUNT to tr("الأعلى مبلغاً", "Highest Amount"),
+                                PaidReceiptSortOrder.LOWEST_AMOUNT to tr("الأقل مبلغاً", "Lowest Amount")
+                            ).forEach { (order, label) ->
+                                val selected = paidSortOrder == order
+                                val sortTag = when (order) {
+                                    PaidReceiptSortOrder.NEWEST_PAID -> "paid_sort_newest"
+                                    PaidReceiptSortOrder.OLDEST_PAID -> "paid_sort_oldest"
+                                    PaidReceiptSortOrder.HIGHEST_AMOUNT -> "paid_sort_highest"
+                                    PaidReceiptSortOrder.LOWEST_AMOUNT -> "paid_sort_lowest"
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { paidSortOrder = order },
+                                    label = { Text(label) },
+                                    colors = emeraldFilterChipColors(),
+                                    border = emeraldFilterChipBorder(selected),
+                                    modifier = Modifier.testTag(sortTag)
                                 )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(Formatters.formatAmount(payment.amount, currency), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
                             }
                         }
 
-                        Button(
-                            onClick = { onMarkPaid(payment) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.FilterList, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                            Text(
+                                tr("تصفية الإيصالات", "Filter Receipts"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(tr("تأكيد التحصيل وإصدار السند", "Confirm Payment & Issue Receipt"), color = colors.onPrimary)
+                            val noFilter = paidCategoryFilter == null && paidMethodFilter == null && paidPropertyFilterId == null
+                            FilterChip(
+                                selected = noFilter,
+                                onClick = {
+                                    paidCategoryFilter = null
+                                    paidMethodFilter = null
+                                    paidPropertyFilterId = null
+                                },
+                                label = { Text(tr("الكل", "All")) },
+                                colors = emeraldFilterChipColors(),
+                                border = emeraldFilterChipBorder(noFilter),
+                                modifier = Modifier.testTag("paid_filter_all")
+                            )
+                            PaymentCategory.entries.forEach { cat ->
+                                val active = paidCategoryFilter == cat
+                                FilterChip(
+                                    selected = active,
+                                    onClick = { paidCategoryFilter = if (active) null else cat },
+                                    label = { Text(cat.localizedLabel(lang)) },
+                                    colors = emeraldFilterChipColors(),
+                                    border = emeraldFilterChipBorder(active),
+                                    modifier = Modifier.testTag("paid_filter_cat_${cat.name}")
+                                )
+                            }
+                            PaymentMethod.entries.forEach { method ->
+                                val active = paidMethodFilter == method
+                                FilterChip(
+                                    selected = active,
+                                    onClick = { paidMethodFilter = if (active) null else method },
+                                    label = { Text(method.localizedLabel(lang)) },
+                                    colors = emeraldFilterChipColors(),
+                                    border = emeraldFilterChipBorder(active),
+                                    modifier = Modifier.testTag("paid_filter_method_${method.name}")
+                                )
+                            }
+                            if (uiState.properties.size > 1) {
+                                uiState.properties.forEach { prop ->
+                                    val active = paidPropertyFilterId == prop.id
+                                    FilterChip(
+                                        selected = active,
+                                        onClick = { paidPropertyFilterId = if (active) null else prop.id },
+                                        label = { Text(prop.name) },
+                                        colors = emeraldFilterChipColors(),
+                                        border = emeraldFilterChipBorder(active),
+                                        modifier = Modifier.testTag("paid_filter_prop_${prop.id}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredPaidReceipts.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.ReceiptLong,
+                        title = tr("لا توجد إيصالات مدفوعة مطابقة", "No Matching Paid Receipts"),
+                        subtitle = tr("جرّب تغيير خيارات الفرز أو التصفية لعرض الإيصالات المدفوعة.", "Adjust your sort or filter options to view paid receipts."),
+                        actionLabel = tr("إظهار الكل", "Show All"),
+                        onActionClick = {
+                            paidCategoryFilter = null
+                            paidMethodFilter = null
+                            paidPropertyFilterId = null
+                        }
+                    )
+                }
+            } else {
+                items(filteredPaidReceipts, key = { "paid_${it.id}" }) { payment ->
+                    val classification = uiState.paymentSequenceResolution.classificationForPayment(payment)
+                    val seqInfo = if (classification.isContractInstallment) {
+                        uiState.paymentSequenceResolution.sequenceForPayment(payment.id)
+                    } else null
+                    val instCode = seqInfo?.displayBadgeLabel(lang)
+                        ?: if (classification.isContractInstallment) {
+                            val idx = payment.installmentCode.trim().split("/").getOrNull(1)?.toIntOrNull()
+                            if (idx != null && idx > 0) {
+                                if (lang == "en") "Payment #$idx" else "دفعة رقم $idx"
+                            } else ""
+                        } else ""
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("paid_receipt_card_${payment.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = payment.receiptNumber.ifBlank { "#${payment.id}" },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.primaryAccent
+                                        )
+                                        Text("•", color = colors.textMuted)
+                                        Text(
+                                            text = payment.categoryEnum.localizedLabel(lang),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.textMuted
+                                        )
+                                        if (instCode.isNotBlank()) {
+                                            StatusPill(
+                                                text = instCode,
+                                                containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                                                contentColor = colors.primaryAccent
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = payment.tenantNameSnapshot,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    if (payment.propertyNameSnapshot.isNotBlank() || payment.unitNumberSnapshot.isNotBlank()) {
+                                        val unitText = payment.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {
+                                            val formatted = formatUnitDisplayNumber(it, lang)
+                                            if (lang == "en") "Unit $formatted" else "وحدة $formatted"
+                                        } ?: ""
+                                        Text(
+                                            text = listOf(payment.propertyNameSnapshot, unitText).filter { it.isNotBlank() }.joinToString(" • "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                    Text(
+                                        text = if (lang == "en") {
+                                            "Paid: ${Formatters.formatDate(payment.paidDateMillis ?: payment.dueDateMillis)} • ${payment.methodEnum.localizedLabel(lang)}"
+                                        } else {
+                                            "تاريخ الدفع: ${Formatters.formatDate(payment.paidDateMillis ?: payment.dueDateMillis)} • ${payment.methodEnum.arabicLabel}"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textMuted
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = Formatters.formatAmount(payment.amount, currency),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = colors.primaryAccent
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
+                                }
+                            }
+
+                            HorizontalDivider(color = colors.border)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { receiptPreview = payment },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("paid_receipt_btn_${payment.id}")
+                                ) {
+                                    Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(tr("السند", "Receipt"), color = colors.onPrimary, fontWeight = FontWeight.Bold)
+                                }
+
+                                OutlinedButton(
+                                    onClick = { pendingReversalPayment = payment },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("paid_revert_btn_${payment.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                        contentDescription = null,
+                                        tint = colors.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(tr("التراجع", "Revert"), color = colors.error, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
@@ -776,5 +1258,54 @@ fun ExpectedCollectionsScreen(
         }
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    receiptPreview?.let { payment ->
+        val tenant = payment.tenantId?.let { tid -> uiState.tenants.find { it.id == tid } }
+        val prop = payment.propertyId?.let { pid -> uiState.properties.find { it.id == pid } }
+        val unit = payment.unitId?.let { uid -> uiState.units.find { it.id == uid } }
+        val seqInfo = uiState.paymentSequenceResolution.sequenceForPayment(payment.id)
+        val linkedInst = payment.installmentId?.let { iid -> uiState.scheduledInstallments.find { it.id == iid } }
+        ReceiptPreviewSheet(
+            payment = payment,
+            tenantPhone = tenant?.primaryPhone ?: "",
+            settings = uiState.settings,
+            tenant = tenant,
+            property = prop,
+            unit = unit,
+            sequenceInfo = seqInfo,
+            linkedInstallment = linkedInst,
+            activeEmployeeName = uiState.userAccounts.firstOrNull { it.isCurrent }?.fullName.orEmpty(),
+            onDismiss = { receiptPreview = null },
+            onSharePdf = { viaWa, tpl, docLang ->
+                receiptPreview = null
+                if (onExportSingleReceiptPdfWithOptions != null) {
+                    onExportSingleReceiptPdfWithOptions(payment, viaWa, tpl, docLang)
+                } else {
+                    onExportSingleReceiptPdf(payment, viaWa)
+                }
+            },
+            onShareImage = if (onExportSingleReceiptImage != null) {
+                { viaWa, tpl, docLang ->
+                    receiptPreview = null
+                    onExportSingleReceiptImage(payment, viaWa, tpl, docLang)
+                }
+            } else null
+        )
+    }
+
+    pendingReversalPayment?.let { targetPayment ->
+        PaymentReversalSheet(
+            payment = targetPayment,
+            currency = currency,
+            onDismiss = { pendingReversalPayment = null },
+            onConfirmReversal = { pay, reason, onComplete ->
+                if (onRevertPayment != null) {
+                    onRevertPayment(pay, reason, onComplete)
+                } else {
+                    onComplete()
+                }
+            }
+        )
     }
 }

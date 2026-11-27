@@ -52,17 +52,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -125,7 +121,6 @@ import com.example.ui.screens.PropertyFormSheet
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TaskFormSheet
-import kotlin.math.abs
 import com.example.ui.screens.TenantDetailScreen
 import com.example.ui.screens.TenantFormScreen
 import com.example.ui.screens.TenantsScreen
@@ -204,6 +199,9 @@ private fun EmeraldEstateApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val exportedFileSheet by viewModel.exportedFileSheet.collectAsStateWithLifecycle()
     val pendingLegacyRestore by viewModel.pendingLegacyBackupRestore.collectAsStateWithLifecycle()
+    val storageStats by viewModel.storageOptimizationStats.collectAsStateWithLifecycle()
+    val backupSizeEstimate by viewModel.backupSizeEstimate.collectAsStateWithLifecycle()
+    val pendingEncryptedRestorePrompt by viewModel.pendingEncryptedRestorePrompt.collectAsStateWithLifecycle()
     val colors = AppColors.current
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -246,13 +244,32 @@ private fun EmeraldEstateApp(
             viewModel.saveExportedFileToUri(info, destUri)
         }
     }
+    val savePngLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ReportExporter.MIME_PNG)
+    ) { destUri ->
+        val info = pendingSaveFile
+        pendingSaveFile = null
+        if (destUri != null && info != null) {
+            viewModel.saveExportedFileToUri(info, destUri)
+        }
+    }
+    val saveJpegLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(ReportExporter.MIME_JPEG)
+    ) { destUri ->
+        val info = pendingSaveFile
+        pendingSaveFile = null
+        if (destUri != null && info != null) {
+            viewModel.saveExportedFileToUri(info, destUri)
+        }
+    }
 
     fun launchSaveAsPicker(info: ExportedFileInfo) {
         pendingSaveFile = info
-        if (info.mimeType == ReportExporter.MIME_XLSX) {
-            saveXlsxLauncher.launch(info.file.name)
-        } else {
-            savePdfLauncher.launch(info.file.name)
+        when (info.mimeType) {
+            ReportExporter.MIME_XLSX -> saveXlsxLauncher.launch(info.file.name)
+            ReportExporter.MIME_PNG -> savePngLauncher.launch(info.file.name)
+            ReportExporter.MIME_JPEG -> saveJpegLauncher.launch(info.file.name)
+            else -> savePdfLauncher.launch(info.file.name)
         }
     }
 
@@ -318,10 +335,6 @@ private fun EmeraldEstateApp(
     var showExpenseForm by remember { mutableStateOf(false) }
     var showTaskForm by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
-    }
-
     var dashboardResetTick by remember { mutableIntStateOf(0) }
     var propertiesResetTick by remember { mutableIntStateOf(0) }
     var financialsResetTick by remember { mutableIntStateOf(0) }
@@ -336,9 +349,19 @@ private fun EmeraldEstateApp(
     val isPrimaryTab = currentRoute in primaryTabs
     val hasScreenOwnTopBar = currentRoute.startsWith("property_detail") ||
         currentRoute.startsWith("unit_detail") ||
-        currentRoute.startsWith("tenant_detail")
+        currentRoute.startsWith("tenant_detail") ||
+        currentRoute == NavRoutes.REPORTS
+
+    fun closeDrawerIfOpen() {
+        if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
+            scope.launch { drawerState.close() }
+        }
+    }
 
     fun navigateTab(route: String) {
+        closeDrawerIfOpen()
+        showQuickAddSheet = false
+        showNotificationsSheet = false
         val activeRoute = navController.currentBackStackEntry?.destination?.route ?: currentRoute
         if (activeRoute != route) {
             navController.navigate(route) {
@@ -350,11 +373,6 @@ private fun EmeraldEstateApp(
                 restoreState = true
             }
         } else {
-            showQuickAddSheet = false
-            showNotificationsSheet = false
-            if (drawerState.isOpen) {
-                scope.launch { drawerState.close() }
-            }
             when (route) {
                 NavRoutes.DASHBOARD -> dashboardResetTick++
                 NavRoutes.PROPERTIES -> propertiesResetTick++
@@ -365,6 +383,7 @@ private fun EmeraldEstateApp(
     }
 
     fun navigateSubScreen(route: String) {
+        closeDrawerIfOpen()
         navController.navigate(route) {
             launchSingleTop = true
         }
@@ -453,50 +472,38 @@ private fun EmeraldEstateApp(
     }
     val drawerBadgeCount = uiState.metrics.overduePaymentsCount + uiState.metrics.vacantUnits
 
-    var drawerWidthPx by remember { mutableFloatStateOf(0f) }
-    var hasDrawerAnchoredClosed by remember { mutableStateOf(false) }
-    LaunchedEffect(drawerState, drawerWidthPx) {
-        if (drawerWidthPx > 0f) {
-            snapshotFlow { drawerState.currentOffset }
-                .collect { offset ->
-                    if (!offset.isNaN() && abs(offset) >= drawerWidthPx - 2f) {
-                        hasDrawerAnchoredClosed = true
-                    }
-                }
-        }
-    }
+    val anyModalOverlayOpen = showQuickAddSheet ||
+        showNotificationsSheet ||
+        showPropertyForm ||
+        showUnitForm ||
+        showTenantForm ||
+        showPaymentForm ||
+        pendingPaymentsForConfirmation.isNotEmpty() ||
+        showExpenseForm ||
+        showTaskForm ||
+        exportedFileSheet != null
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = currentRoute == NavRoutes.DASHBOARD,
+        gesturesEnabled = !anyModalOverlayOpen &&
+            (currentRoute == NavRoutes.DASHBOARD || !drawerState.isClosed || drawerState.targetValue == DrawerValue.Open),
         drawerContent = {
-            Box(
-                modifier = Modifier
-                    .onSizeChanged { drawerWidthPx = it.width.toFloat() }
-                    .graphicsLayer {
-                        val offset = drawerState.currentOffset
-                        val suppressFlash = offset.isNaN() ||
-                            (!hasDrawerAnchoredClosed && drawerState.targetValue == DrawerValue.Closed)
-                        alpha = if (suppressFlash) 0f else 1f
-                    }
-            ) {
-                DashboardAlertsDrawerSheet(
-                    uiState = uiState,
-                    onCloseDrawer = { scope.launch { drawerState.close() } },
-                    onMarkPaymentPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
-                    onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
-                    onAssignTenantToUnit = { unit ->
-                        editingTenant = null
-                        preselectedUnitIdForTenant = unit.id
-                        showTenantForm = true
-                    },
-                    onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
-                    onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
-                    isOpen = drawerState.isOpen
-                )
-            }
+            DashboardAlertsDrawerSheet(
+                uiState = uiState,
+                onCloseDrawer = { scope.launch { drawerState.close() } },
+                onMarkPaymentPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
+                onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
+                onAssignTenantToUnit = { unit ->
+                    editingTenant = null
+                    preselectedUnitIdForTenant = unit.id
+                    showTenantForm = true
+                },
+                onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
+                onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
+                isOpen = drawerState.isOpen
+            )
         }
-        ) {
+    ) {
             Scaffold(
                 containerColor = colors.canvasBg,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -832,8 +839,8 @@ private fun EmeraldEstateApp(
                                 onDeletePayment = viewModel::deletePayment,
                                 onMarkExpensePaid = viewModel::markExpensePaid,
                                 onDeleteExpense = viewModel::deleteExpense,
-                                onExportPdf = { viaWa -> viewModel.exportAndSharePdf(viaWa) },
-                                onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
+                                onExportPdf = { viaWa -> viewModel.exportComprehensivePdf(viaWhatsApp = viaWa) },
+                                onExportExcel = { viaWa -> viewModel.exportComprehensiveExcel(viaWhatsApp = viaWa) },
                                 onExportSingleReceiptPdf = { payment, viaWa ->
                                     viewModel.exportSingleReceiptPdf(payment, viaWa)
                                 },
@@ -843,7 +850,16 @@ private fun EmeraldEstateApp(
                                     }
                                 },
                                 isRouteActive = true,
-                                resetTick = financialsResetTick
+                                resetTick = financialsResetTick,
+                                onExportSingleReceiptPdfWithOptions = { payment, viaWa, tpl, docLang ->
+                                    viewModel.exportSingleReceiptPdf(payment, viaWa, tpl, docLang)
+                                },
+                                onExportSingleReceiptImage = { payment, viaWa, tpl, docLang ->
+                                    viewModel.exportSingleReceiptImage(payment, viaWa, tpl, docLang)
+                                },
+                                onRevertPayment = { payment, reason, onComplete ->
+                                    viewModel.revertPayment(payment, reason, onComplete)
+                                }
                             )
                         }
                     }
@@ -941,6 +957,11 @@ private fun EmeraldEstateApp(
                                 onVacateUnitWithReason = viewModel::vacateTenantUnit,
                                 onDeleteTenant = viewModel::deleteTenant,
                                 onMarkPaymentPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
+                                onBatchPayPayments = { selectedList ->
+                                    if (selectedList.isNotEmpty()) {
+                                        pendingPaymentsForConfirmation = selectedList
+                                    }
+                                },
                                 onExportSingleReceiptPdf = { payment, viaWa ->
                                     viewModel.exportSingleReceiptPdf(payment, viaWa)
                                 },
@@ -1036,7 +1057,15 @@ private fun EmeraldEstateApp(
                                     }
                                 },
                                 onSyncNotificationsNow = { viewModel.syncNotificationsNow(showFeedback = true) },
-                                isRouteActive = true
+                                isRouteActive = true,
+                                onSaveFullReceiptCustomization = viewModel::saveFullReceiptCustomization,
+                                onRestoreDefaultReceiptSettings = viewModel::restoreDefaultReceiptSettings,
+                                storageStats = storageStats,
+                                onRefreshStorageStats = { viewModel.refreshStorageOptimizationStats(includeOrphanScan = true) },
+                                onOptimizeExistingFiles = viewModel::optimizeExistingFilesNow,
+                                onCleanOrphanFiles = viewModel::cleanOrphanFiles,
+                                onClearCaches = viewModel::clearNonCriticalCachesNow,
+                                onUpdateStorageOptimizationPrefs = viewModel::updateStorageOptimizationPrefs
                             )
                         }
                     }
@@ -1050,7 +1079,9 @@ private fun EmeraldEstateApp(
                                 onSaveReceiptAndReportPrefs = viewModel::updateReceiptAndReportPreferences,
                                 onUploadLogo = viewModel::uploadCompanyLogo,
                                 onRemoveLogo = viewModel::removeCompanyLogo,
-                                isRouteActive = true
+                                isRouteActive = true,
+                                onSaveFullReceiptCustomization = viewModel::saveFullReceiptCustomization,
+                                onRestoreDefaultReceiptSettings = viewModel::restoreDefaultReceiptSettings
                             )
                         }
                     }
@@ -1064,7 +1095,19 @@ private fun EmeraldEstateApp(
                                     preselectedTenantIdForPayment = null
                                     showPaymentForm = true
                                 },
-                                isRouteActive = true
+                                isRouteActive = true,
+                                onRevertPayment = { payment, reason, onComplete ->
+                                    viewModel.revertPayment(payment, reason, onComplete)
+                                },
+                                onExportSingleReceiptPdf = { payment, viaWa ->
+                                    viewModel.exportSingleReceiptPdf(payment, viaWa)
+                                },
+                                onExportSingleReceiptPdfWithOptions = { payment, viaWa, tpl, docLang ->
+                                    viewModel.exportSingleReceiptPdf(payment, viaWa, tpl, docLang)
+                                },
+                                onExportSingleReceiptImage = { payment, viaWa, tpl, docLang ->
+                                    viewModel.exportSingleReceiptImage(payment, viaWa, tpl, docLang)
+                                }
                             )
                         }
                     }
@@ -1087,13 +1130,23 @@ private fun EmeraldEstateApp(
                         CompositionLocalProvider(LocalRouteActive provides true) {
                             ReportsScreen(
                                 uiState = uiState,
-                                onExportPdf = { viaWa, viaEmail -> viewModel.exportAndSharePdf(viaWa, viaEmail) },
+                                onExportPdf = { viaWa, viaEmail -> viewModel.exportComprehensivePdf(viaWhatsApp = viaWa, viaEmail = viaEmail) },
                                 onExportContractsPdf = { viaWa, viaEmail -> viewModel.exportContractsSummaryPdf(viaWa, viaEmail) },
-                                onExportExcel = { viaWa -> viewModel.exportAndShareExcel(viaWa) },
+                                onExportExcel = { viaWa -> viewModel.exportComprehensiveExcel(viaWhatsApp = viaWa) },
                                 isRouteActive = true,
                                 onExportLegalPdf = { viaWa, viaEmail ->
                                     viewModel.exportLegalActionsPdf(tenantId = null, viaWhatsApp = viaWa, viaEmail = viaEmail)
-                                }
+                                },
+                                onExportComprehensivePdf = { filter, docLang, viaWa, viaEmail ->
+                                    viewModel.exportComprehensivePdf(filter, docLang, viaWa, viaEmail)
+                                },
+                                onExportComprehensiveExcel = { filter, docLang, viaWa ->
+                                    viewModel.exportComprehensiveExcel(filter, docLang, viaWa)
+                                },
+                                onOpenPropertyDetail = { propId ->
+                                    navigateSubScreen(NavRoutes.propertyDetail(propId))
+                                },
+                                onBack = { navController.popBackStack() }
                             )
                         }
                     }
@@ -1109,7 +1162,14 @@ private fun EmeraldEstateApp(
                                 isRouteActive = true,
                                 pendingLegacyRestore = pendingLegacyRestore,
                                 onConfirmLegacyRestore = viewModel::confirmPendingLegacyRestore,
-                                onCancelLegacyRestore = viewModel::cancelPendingLegacyRestore
+                                onCancelLegacyRestore = viewModel::cancelPendingLegacyRestore,
+                                backupSizeEstimate = backupSizeEstimate,
+                                onRefreshBackupEstimate = viewModel::refreshBackupSizeEstimate,
+                                onExportBackupWithPassphrase = { uri, pass -> viewModel.exportBackupToUri(uri, pass) },
+                                onShareBackupWithPassphrase = { pass -> viewModel.shareBackupToGoogleDrive(pass) },
+                                pendingEncryptedRestorePrompt = pendingEncryptedRestorePrompt,
+                                onSubmitEncryptedRestorePassphrase = viewModel::submitPendingEncryptedRestorePassphrase,
+                                onCancelEncryptedRestore = viewModel::cancelPendingEncryptedRestore
                             )
                         }
                     }
@@ -1227,6 +1287,10 @@ private fun EmeraldEstateApp(
             }
             }
         }
+    }
+
+    BackHandler(enabled = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
+        scope.launch { drawerState.close() }
     }
 
     if (showNotificationsSheet) {
@@ -1440,20 +1504,68 @@ private fun EmeraldEstateApp(
     }
 
     if (pendingPaymentsForConfirmation.isNotEmpty()) {
+        val firstPending = pendingPaymentsForConfirmation.firstOrNull()
+        val targetTenant = firstPending?.tenantId?.let { tid -> uiState.tenants.find { it.id == tid } }
+        val targetTenantPhone = targetTenant?.primaryPhone.orEmpty()
+        val targetProperty = firstPending?.propertyId?.let { pid -> uiState.properties.find { it.id == pid } }
+        val targetUnit = firstPending?.unitId?.let { uid -> uiState.units.find { it.id == uid } }
+        val targetSeqInfo = firstPending?.let { uiState.paymentSequenceResolution.sequenceForPayment(it.id) }
+        val targetLinkedInstallment = firstPending?.installmentId?.let { iid ->
+            uiState.scheduledInstallments.find { it.id == iid }
+        }
+        val targetRemainingBalance = firstPending?.installmentId?.let { iid ->
+            uiState.payments
+                .filter { it.installmentId == iid && it.statusEnum != PaymentStatus.PAID }
+                .sumOf { it.amount }
+        } ?: 0.0
+        val activeEmployee = uiState.userAccounts
+            .firstOrNull { it.isCurrent }
+            ?.fullName
+            ?.trim()
+            .orEmpty()
+            .ifBlank { uiState.settings.ownerName.trim() }
+
         PaymentConfirmationSheet(
             payments = pendingPaymentsForConfirmation,
             currency = uiState.settings.currencySymbol,
+            settings = uiState.settings,
+            tenantPhone = targetTenantPhone,
             onDismiss = { pendingPaymentsForConfirmation = emptyList() },
-            onConfirm = { sourcePayments, extraItems, isPartial, paidAmount, paymentMethod, notes ->
+            onConfirm = { sourcePayments, extraItems, isPartial, paidAmount, paymentMethod, notes, onResult ->
                 viewModel.confirmUnifiedPayment(
                     sourcePayments = sourcePayments,
                     extraItems = extraItems,
                     isPartial = isPartial,
                     paidAmount = paidAmount,
                     paymentMethod = paymentMethod,
-                    notes = notes
+                    notes = notes,
+                    onCompleted = { result ->
+                        onResult(result.paidReceipt)
+                    }
                 )
-                pendingPaymentsForConfirmation = emptyList()
+            },
+            onShareReceipt = { receipt ->
+                viewModel.shareSingleReceiptWithTenant(receipt)
+            },
+            onDownloadReceipt = { receipt ->
+                viewModel.downloadSingleReceiptPdf(receipt) { needSaf ->
+                    launchSaveAsPicker(needSaf)
+                }
+            },
+            sequenceInfo = targetSeqInfo,
+            tenantEntity = targetTenant,
+            propertyEntity = targetProperty,
+            unitEntity = targetUnit,
+            linkedInstallment = targetLinkedInstallment,
+            remainingBalanceAmount = targetRemainingBalance,
+            activeEmployeeName = activeEmployee,
+            onShareReceiptWithOptions = { receipt, tpl, docLang, asImage ->
+                viewModel.shareSingleReceiptWithTenant(receipt, tpl, docLang, asImage)
+            },
+            onDownloadReceiptWithOptions = { receipt, tpl, docLang, asImage ->
+                viewModel.downloadSingleReceipt(receipt, tpl, docLang, asImage) { needSaf ->
+                    launchSaveAsPicker(needSaf)
+                }
             }
         )
     }

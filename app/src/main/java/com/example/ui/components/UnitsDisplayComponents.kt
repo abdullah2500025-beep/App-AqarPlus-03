@@ -73,7 +73,7 @@ enum class UnitsVisualizerMode(
     val enLabel: String,
     val icon: ImageVector
 ) {
-    ELEVATION("الواجهة الرأسية", "Main Facade", Icons.Rounded.Domain),
+    ELEVATION("الواجهة الرئيسية", "Main Facade", Icons.Rounded.Domain),
     FLOOR_PLAN("مسقط الأدوار", "Floor Plan", Icons.Rounded.Layers),
     SMART_GRID("الشبكة الذكية", "Smart Grid", Icons.Rounded.GridView)
 }
@@ -144,7 +144,7 @@ fun <T> UnitsSegmentedTabRow(
                         .testTag(item.testTag)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
@@ -152,19 +152,20 @@ fun <T> UnitsSegmentedTabRow(
                             imageVector = item.icon,
                             contentDescription = null,
                             tint = fgColor,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
                             text = item.label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 11.5.sp,
+                                fontSize = 10.5.sp,
                                 lineHeight = 14.sp,
                                 fontWeight = if (selected) FontWeight.Black else FontWeight.Bold
                             ),
                             color = fgColor,
                             textAlign = TextAlign.Center,
-                            maxLines = 2,
+                            maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

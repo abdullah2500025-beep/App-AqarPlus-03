@@ -214,8 +214,36 @@ data class CompanySettings(
     val contractReminderDaysBefore: Int = 30,
     val reminderHourOfDay: Int = 9,
     val dashboardQuickShortcuts: List<String> = DashboardQuickShortcut.DEFAULT_KEYS,
-    val fontScale: Float = DEFAULT_APP_FONT_SCALE
-)
+    val fontScale: Float = DEFAULT_APP_FONT_SCALE,
+    val receiptDocumentLanguage: String = "FOLLOW_APP",
+    val receiptDateFormat: String = "FOLLOW_APP",
+    val receiptNumberFormat: String = "FOLLOW_APP",
+    val receiptCurrencyFormat: String = "SYMBOL",
+    val receiptShowQrCode: Boolean = true,
+    val receiptShowAmountInWords: Boolean = true,
+    val receiptShowInstallmentNumber: Boolean = true,
+    val receiptShowSignature: Boolean = true,
+    val receiptShowPaymentMethod: Boolean = true,
+    val receiptShowIssuedBy: Boolean = true,
+    val receiptShowRemainingBalance: Boolean = true,
+    val receiptShowVatBreakdown: Boolean = true,
+    val receiptElementOrderJoined: String =
+        "HEADER_BRANDING,AMOUNT_HIGHLIGHT,PARTIES_AND_PROPERTY,PAYMENT_BREAKDOWN,INSTALLMENT_AND_BALANCE,NOTES_AND_FOOTER,QR_AND_SIGNATURES",
+    val receiptNumberPrefix: String = "REC",
+    val receiptNumberPadding: Int = 4,
+    val receiptNumberIncludeYear: Boolean = true,
+    val receiptExportQuality: String = "HIGH",
+    val receiptDefaultShareFormat: String = "PDF",
+    val receiptDefaultShareTemplate: String = "FOLLOW_DEFAULT",
+    val reportDefaultLanguage: String = "FOLLOW_APP",
+    val autoOptimizeMediaOnImport: Boolean = true,
+    val compressBeforeEncryptLocal: Boolean = false
+) {
+    companion object {
+        const val DEFAULT_RECEIPT_ELEMENT_ORDER =
+            "HEADER_BRANDING,AMOUNT_HIGHLIGHT,PARTIES_AND_PROPERTY,PAYMENT_BREAKDOWN,INSTALLMENT_AND_BALANCE,NOTES_AND_FOOTER,QR_AND_SIGNATURES"
+    }
+}
 
 class SettingsDataStore(private val context: Context) {
 
@@ -267,6 +295,28 @@ class SettingsDataStore(private val context: Context) {
         val CONTRACT_REMINDER_DAYS_BEFORE = intPreferencesKey("contract_reminder_days_before")
         val REMINDER_HOUR_OF_DAY = intPreferencesKey("reminder_hour_of_day")
         val DASHBOARD_QUICK_SHORTCUTS = stringPreferencesKey("dashboard_quick_shortcuts")
+        val RECEIPT_DOC_LANGUAGE = stringPreferencesKey("receipt_document_language")
+        val RECEIPT_DATE_FORMAT = stringPreferencesKey("receipt_date_format")
+        val RECEIPT_NUMBER_FORMAT = stringPreferencesKey("receipt_number_format")
+        val RECEIPT_CURRENCY_FORMAT = stringPreferencesKey("receipt_currency_format")
+        val RECEIPT_SHOW_QR = booleanPreferencesKey("receipt_show_qr_code")
+        val RECEIPT_SHOW_AMOUNT_WORDS = booleanPreferencesKey("receipt_show_amount_in_words")
+        val RECEIPT_SHOW_INSTALLMENT_NO = booleanPreferencesKey("receipt_show_installment_number")
+        val RECEIPT_SHOW_SIGNATURE = booleanPreferencesKey("receipt_show_signature")
+        val RECEIPT_SHOW_PAYMENT_METHOD = booleanPreferencesKey("receipt_show_payment_method")
+        val RECEIPT_SHOW_ISSUED_BY = booleanPreferencesKey("receipt_show_issued_by")
+        val RECEIPT_SHOW_REMAINING_BAL = booleanPreferencesKey("receipt_show_remaining_balance")
+        val RECEIPT_SHOW_VAT_BREAKDOWN = booleanPreferencesKey("receipt_show_vat_breakdown")
+        val RECEIPT_ELEMENT_ORDER = stringPreferencesKey("receipt_element_order_joined")
+        val RECEIPT_NUMBER_PREFIX = stringPreferencesKey("receipt_number_prefix")
+        val RECEIPT_NUMBER_PADDING = intPreferencesKey("receipt_number_padding")
+        val RECEIPT_NUMBER_INCLUDE_YEAR = booleanPreferencesKey("receipt_number_include_year")
+        val RECEIPT_EXPORT_QUALITY = stringPreferencesKey("receipt_export_quality")
+        val RECEIPT_DEFAULT_SHARE_FORMAT = stringPreferencesKey("receipt_default_share_format")
+        val RECEIPT_DEFAULT_SHARE_TEMPLATE = stringPreferencesKey("receipt_default_share_template")
+        val REPORT_DEFAULT_LANGUAGE = stringPreferencesKey("report_default_language")
+        val AUTO_OPTIMIZE_MEDIA = booleanPreferencesKey("auto_optimize_media_on_import")
+        val COMPRESS_BEFORE_ENCRYPT_LOCAL = booleanPreferencesKey("compress_before_encrypt_local")
     }
 
     val settingsFlow: Flow<CompanySettings> = context.settingsDataStore.data.map { prefs ->
@@ -299,7 +349,7 @@ class SettingsDataStore(private val context: Context) {
             lastBackupMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L,
             leadRecipientPhone = prefs[Keys.LEAD_RECIPIENT_PHONE] ?: "",
             leadGroupLink = prefs[Keys.LEAD_GROUP_LINK] ?: "",
-            receiptTemplateStyle = prefs[Keys.RECEIPT_TEMPLATE_STYLE] ?: "CLASSIC_EMERALD",
+            receiptTemplateStyle = prefs[Keys.RECEIPT_TEMPLATE_STYLE] ?: "MODERN_FINANCIAL",
             receiptShowLogo = prefs[Keys.RECEIPT_SHOW_LOGO] ?: true,
             receiptShowTaxInfo = prefs[Keys.RECEIPT_SHOW_TAX_INFO] ?: true,
             receiptShowTenantPhone = prefs[Keys.RECEIPT_SHOW_TENANT_PHONE] ?: true,
@@ -320,7 +370,29 @@ class SettingsDataStore(private val context: Context) {
             contractReminderDaysBefore = (prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] ?: 30).coerceIn(1, 90),
             reminderHourOfDay = (prefs[Keys.REMINDER_HOUR_OF_DAY] ?: 9).coerceIn(0, 23),
             dashboardQuickShortcuts = DashboardQuickShortcut.parseStored(prefs[Keys.DASHBOARD_QUICK_SHORTCUTS]),
-            fontScale = normalizeAppFontScale(prefs[Keys.APP_FONT_SCALE] ?: DEFAULT_APP_FONT_SCALE)
+            fontScale = normalizeAppFontScale(prefs[Keys.APP_FONT_SCALE] ?: DEFAULT_APP_FONT_SCALE),
+            receiptDocumentLanguage = prefs[Keys.RECEIPT_DOC_LANGUAGE] ?: "FOLLOW_APP",
+            receiptDateFormat = prefs[Keys.RECEIPT_DATE_FORMAT] ?: "FOLLOW_APP",
+            receiptNumberFormat = prefs[Keys.RECEIPT_NUMBER_FORMAT] ?: "FOLLOW_APP",
+            receiptCurrencyFormat = prefs[Keys.RECEIPT_CURRENCY_FORMAT] ?: "SYMBOL",
+            receiptShowQrCode = prefs[Keys.RECEIPT_SHOW_QR] ?: true,
+            receiptShowAmountInWords = prefs[Keys.RECEIPT_SHOW_AMOUNT_WORDS] ?: true,
+            receiptShowInstallmentNumber = prefs[Keys.RECEIPT_SHOW_INSTALLMENT_NO] ?: true,
+            receiptShowSignature = prefs[Keys.RECEIPT_SHOW_SIGNATURE] ?: true,
+            receiptShowPaymentMethod = prefs[Keys.RECEIPT_SHOW_PAYMENT_METHOD] ?: true,
+            receiptShowIssuedBy = prefs[Keys.RECEIPT_SHOW_ISSUED_BY] ?: true,
+            receiptShowRemainingBalance = prefs[Keys.RECEIPT_SHOW_REMAINING_BAL] ?: true,
+            receiptShowVatBreakdown = prefs[Keys.RECEIPT_SHOW_VAT_BREAKDOWN] ?: true,
+            receiptElementOrderJoined = prefs[Keys.RECEIPT_ELEMENT_ORDER] ?: CompanySettings.DEFAULT_RECEIPT_ELEMENT_ORDER,
+            receiptNumberPrefix = prefs[Keys.RECEIPT_NUMBER_PREFIX] ?: "REC",
+            receiptNumberPadding = (prefs[Keys.RECEIPT_NUMBER_PADDING] ?: 4).coerceIn(2, 8),
+            receiptNumberIncludeYear = prefs[Keys.RECEIPT_NUMBER_INCLUDE_YEAR] ?: true,
+            receiptExportQuality = prefs[Keys.RECEIPT_EXPORT_QUALITY] ?: "HIGH",
+            receiptDefaultShareFormat = prefs[Keys.RECEIPT_DEFAULT_SHARE_FORMAT] ?: "PDF",
+            receiptDefaultShareTemplate = prefs[Keys.RECEIPT_DEFAULT_SHARE_TEMPLATE] ?: "FOLLOW_DEFAULT",
+            reportDefaultLanguage = prefs[Keys.REPORT_DEFAULT_LANGUAGE] ?: "FOLLOW_APP",
+            autoOptimizeMediaOnImport = prefs[Keys.AUTO_OPTIMIZE_MEDIA] ?: true,
+            compressBeforeEncryptLocal = prefs[Keys.COMPRESS_BEFORE_ENCRYPT_LOCAL] ?: false
         )
     }
 
@@ -465,6 +537,26 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.REMINDER_HOUR_OF_DAY] = settings.reminderHourOfDay
             prefs[Keys.DASHBOARD_QUICK_SHORTCUTS] = DashboardQuickShortcut.normalize(settings.dashboardQuickShortcuts)
                 .joinToString(",") { it.name }
+            prefs[Keys.RECEIPT_DOC_LANGUAGE] = settings.receiptDocumentLanguage
+            prefs[Keys.RECEIPT_DATE_FORMAT] = settings.receiptDateFormat
+            prefs[Keys.RECEIPT_NUMBER_FORMAT] = settings.receiptNumberFormat
+            prefs[Keys.RECEIPT_CURRENCY_FORMAT] = settings.receiptCurrencyFormat
+            prefs[Keys.RECEIPT_SHOW_QR] = settings.receiptShowQrCode
+            prefs[Keys.RECEIPT_SHOW_AMOUNT_WORDS] = settings.receiptShowAmountInWords
+            prefs[Keys.RECEIPT_SHOW_INSTALLMENT_NO] = settings.receiptShowInstallmentNumber
+            prefs[Keys.RECEIPT_SHOW_SIGNATURE] = settings.receiptShowSignature
+            prefs[Keys.RECEIPT_SHOW_PAYMENT_METHOD] = settings.receiptShowPaymentMethod
+            prefs[Keys.RECEIPT_SHOW_ISSUED_BY] = settings.receiptShowIssuedBy
+            prefs[Keys.RECEIPT_SHOW_REMAINING_BAL] = settings.receiptShowRemainingBalance
+            prefs[Keys.RECEIPT_SHOW_VAT_BREAKDOWN] = settings.receiptShowVatBreakdown
+            prefs[Keys.RECEIPT_ELEMENT_ORDER] = settings.receiptElementOrderJoined
+            prefs[Keys.RECEIPT_NUMBER_PREFIX] = settings.receiptNumberPrefix
+            prefs[Keys.RECEIPT_NUMBER_PADDING] = settings.receiptNumberPadding.coerceIn(2, 8)
+            prefs[Keys.RECEIPT_NUMBER_INCLUDE_YEAR] = settings.receiptNumberIncludeYear
+            prefs[Keys.RECEIPT_EXPORT_QUALITY] = settings.receiptExportQuality
+            prefs[Keys.RECEIPT_DEFAULT_SHARE_FORMAT] = settings.receiptDefaultShareFormat
+            prefs[Keys.RECEIPT_DEFAULT_SHARE_TEMPLATE] = settings.receiptDefaultShareTemplate
+            prefs[Keys.REPORT_DEFAULT_LANGUAGE] = settings.reportDefaultLanguage
         }
     }
 
@@ -537,6 +629,89 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.REPORT_SHOW_SUMMARY_CARDS] = reportShowSummaryCards
             prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] = reportShowExpensesSection
             prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = reportShowContractsSection
+        }
+    }
+
+    suspend fun saveFullReceiptCustomization(settings: CompanySettings) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RECEIPT_TEMPLATE_STYLE] = settings.receiptTemplateStyle
+            prefs[Keys.RECEIPT_SHOW_LOGO] = settings.receiptShowLogo
+            prefs[Keys.RECEIPT_SHOW_TAX_INFO] = settings.receiptShowTaxInfo
+            prefs[Keys.RECEIPT_SHOW_TENANT_PHONE] = settings.receiptShowTenantPhone
+            prefs[Keys.RECEIPT_SHOW_UNIT_DETAILS] = settings.receiptShowUnitDetails
+            prefs[Keys.RECEIPT_SHOW_NOTES] = settings.receiptShowNotes
+            prefs[Keys.RECEIPT_FOOTER_NOTE] = settings.receiptFooterNote.trim()
+            prefs[Keys.REPORT_SHOW_SUMMARY_CARDS] = settings.reportShowSummaryCards
+            prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] = settings.reportShowExpensesSection
+            prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = settings.reportShowContractsSection
+            prefs[Keys.RECEIPT_DOC_LANGUAGE] = settings.receiptDocumentLanguage
+            prefs[Keys.RECEIPT_DATE_FORMAT] = settings.receiptDateFormat
+            prefs[Keys.RECEIPT_NUMBER_FORMAT] = settings.receiptNumberFormat
+            prefs[Keys.RECEIPT_CURRENCY_FORMAT] = settings.receiptCurrencyFormat
+            prefs[Keys.RECEIPT_SHOW_QR] = settings.receiptShowQrCode
+            prefs[Keys.RECEIPT_SHOW_AMOUNT_WORDS] = settings.receiptShowAmountInWords
+            prefs[Keys.RECEIPT_SHOW_INSTALLMENT_NO] = settings.receiptShowInstallmentNumber
+            prefs[Keys.RECEIPT_SHOW_SIGNATURE] = settings.receiptShowSignature
+            prefs[Keys.RECEIPT_SHOW_PAYMENT_METHOD] = settings.receiptShowPaymentMethod
+            prefs[Keys.RECEIPT_SHOW_ISSUED_BY] = settings.receiptShowIssuedBy
+            prefs[Keys.RECEIPT_SHOW_REMAINING_BAL] = settings.receiptShowRemainingBalance
+            prefs[Keys.RECEIPT_SHOW_VAT_BREAKDOWN] = settings.receiptShowVatBreakdown
+            prefs[Keys.RECEIPT_ELEMENT_ORDER] = settings.receiptElementOrderJoined
+            prefs[Keys.RECEIPT_NUMBER_PREFIX] = settings.receiptNumberPrefix.trim().ifBlank { "REC" }
+            prefs[Keys.RECEIPT_NUMBER_PADDING] = settings.receiptNumberPadding.coerceIn(2, 8)
+            prefs[Keys.RECEIPT_NUMBER_INCLUDE_YEAR] = settings.receiptNumberIncludeYear
+            prefs[Keys.RECEIPT_EXPORT_QUALITY] = settings.receiptExportQuality
+            prefs[Keys.RECEIPT_DEFAULT_SHARE_FORMAT] = settings.receiptDefaultShareFormat
+            prefs[Keys.RECEIPT_DEFAULT_SHARE_TEMPLATE] = settings.receiptDefaultShareTemplate
+            prefs[Keys.REPORT_DEFAULT_LANGUAGE] = settings.reportDefaultLanguage
+            prefs[Keys.AUTO_OPTIMIZE_MEDIA] = settings.autoOptimizeMediaOnImport
+            prefs[Keys.COMPRESS_BEFORE_ENCRYPT_LOCAL] = settings.compressBeforeEncryptLocal
+        }
+    }
+
+    suspend fun updateStorageOptimizationPrefs(
+        autoOptimizeMediaOnImport: Boolean,
+        compressBeforeEncryptLocal: Boolean
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_OPTIMIZE_MEDIA] = autoOptimizeMediaOnImport
+            prefs[Keys.COMPRESS_BEFORE_ENCRYPT_LOCAL] = compressBeforeEncryptLocal
+        }
+    }
+
+    suspend fun restoreDefaultReceiptSettings() {
+        val defaults = CompanySettings()
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.RECEIPT_TEMPLATE_STYLE] = "MODERN_FINANCIAL"
+            prefs[Keys.RECEIPT_SHOW_LOGO] = defaults.receiptShowLogo
+            prefs[Keys.RECEIPT_SHOW_TAX_INFO] = defaults.receiptShowTaxInfo
+            prefs[Keys.RECEIPT_SHOW_TENANT_PHONE] = defaults.receiptShowTenantPhone
+            prefs[Keys.RECEIPT_SHOW_UNIT_DETAILS] = defaults.receiptShowUnitDetails
+            prefs[Keys.RECEIPT_SHOW_NOTES] = defaults.receiptShowNotes
+            prefs[Keys.RECEIPT_FOOTER_NOTE] = defaults.receiptFooterNote
+            prefs[Keys.REPORT_SHOW_SUMMARY_CARDS] = defaults.reportShowSummaryCards
+            prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] = defaults.reportShowExpensesSection
+            prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = defaults.reportShowContractsSection
+            prefs[Keys.RECEIPT_DOC_LANGUAGE] = defaults.receiptDocumentLanguage
+            prefs[Keys.RECEIPT_DATE_FORMAT] = defaults.receiptDateFormat
+            prefs[Keys.RECEIPT_NUMBER_FORMAT] = defaults.receiptNumberFormat
+            prefs[Keys.RECEIPT_CURRENCY_FORMAT] = defaults.receiptCurrencyFormat
+            prefs[Keys.RECEIPT_SHOW_QR] = defaults.receiptShowQrCode
+            prefs[Keys.RECEIPT_SHOW_AMOUNT_WORDS] = defaults.receiptShowAmountInWords
+            prefs[Keys.RECEIPT_SHOW_INSTALLMENT_NO] = defaults.receiptShowInstallmentNumber
+            prefs[Keys.RECEIPT_SHOW_SIGNATURE] = defaults.receiptShowSignature
+            prefs[Keys.RECEIPT_SHOW_PAYMENT_METHOD] = defaults.receiptShowPaymentMethod
+            prefs[Keys.RECEIPT_SHOW_ISSUED_BY] = defaults.receiptShowIssuedBy
+            prefs[Keys.RECEIPT_SHOW_REMAINING_BAL] = defaults.receiptShowRemainingBalance
+            prefs[Keys.RECEIPT_SHOW_VAT_BREAKDOWN] = defaults.receiptShowVatBreakdown
+            prefs[Keys.RECEIPT_ELEMENT_ORDER] = CompanySettings.DEFAULT_RECEIPT_ELEMENT_ORDER
+            prefs[Keys.RECEIPT_NUMBER_PREFIX] = defaults.receiptNumberPrefix
+            prefs[Keys.RECEIPT_NUMBER_PADDING] = defaults.receiptNumberPadding
+            prefs[Keys.RECEIPT_NUMBER_INCLUDE_YEAR] = defaults.receiptNumberIncludeYear
+            prefs[Keys.RECEIPT_EXPORT_QUALITY] = defaults.receiptExportQuality
+            prefs[Keys.RECEIPT_DEFAULT_SHARE_FORMAT] = defaults.receiptDefaultShareFormat
+            prefs[Keys.RECEIPT_DEFAULT_SHARE_TEMPLATE] = defaults.receiptDefaultShareTemplate
+            prefs[Keys.REPORT_DEFAULT_LANGUAGE] = defaults.reportDefaultLanguage
         }
     }
 

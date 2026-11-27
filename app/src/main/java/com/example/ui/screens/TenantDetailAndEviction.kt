@@ -3,12 +3,20 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,13 +44,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -50,6 +63,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExitToApp
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Home
@@ -82,7 +97,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -117,6 +134,8 @@ import com.example.data.local.PropertyCardColor
 import com.example.data.local.ResponsiblePersonDraft
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitPersonRole
+import com.example.domain.payments.BondClassification
+import com.example.domain.payments.PaymentBondClassifier
 import com.example.ui.MainUiState
 import com.example.ui.components.DetailTopBar
 import com.example.ui.components.EmeraldDatePickerDialog
@@ -148,13 +167,13 @@ private enum class TenantDetailSection(val arabicLabel: String, val englishLabel
     PAYMENTS("السندات", "Receipts", Icons.Rounded.Payments),
     DOCUMENTS("المستندات", "Documents", Icons.Rounded.Description),
     ATTACHMENTS("المرفقات", "Attachments", Icons.Rounded.AttachFile),
-    LEGAL_ACTIONS("الإجراءات القانونية", "Legal Actions", Icons.Rounded.Gavel),
+    LEGAL_ACTIONS("الإجراءات القانونية", "Legal Actions", Icons.Rounded.Balance),
     ACTIONS("الإجراءات", "Actions", Icons.Rounded.Tune);
 
     fun localizedLabel(lang: String): String = if (lang == "en") englishLabel else arabicLabel
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun TenantDetailScreen(
     tenantId: Long,
@@ -170,6 +189,7 @@ fun TenantDetailScreen(
     onAddPaymentForTenant: (TenantEntity) -> Unit,
     onBack: () -> Unit,
     isRouteActive: Boolean = true,
+    onBatchPayPayments: (List<PaymentEntity>) -> Unit = { list -> if (list.isNotEmpty()) onMarkPaymentPaid(list.first()) },
     onAddResponsiblePerson: ((TenantEntity, ResponsiblePersonDraft) -> Unit)? = null,
     onDeletePersonRole: ((PersonUnitRoleEntity) -> Unit)? = null,
     onSaveLegalAction: (LegalActionEntity, String?, String) -> Unit = { _, _, _ -> },
@@ -233,15 +253,33 @@ fun TenantDetailScreen(
     }
     val unit = linkedUnits.firstOrNull()
     val property = uiState.properties.find { it.id == (unit?.propertyId ?: tenant.propertyId) }
-    val customSchedules = remember(uiState.customSchedules, tenant.id) {
-        uiState.customSchedules
-            .filter { it.tenantId == tenant.id }
-            .sortedWith(compareBy({ it.dueDateMillis }, { it.id }))
+    var isPaymentsSortAscending by rememberSaveable(tenant.id) { mutableStateOf(true) }
+    var showContractInstallments by rememberSaveable(tenant.id) { mutableStateOf(false) }
+    var showAdditionalAmounts by rememberSaveable(tenant.id) { mutableStateOf(false) }
+    var selectedPaymentIds by rememberSaveable(tenant.id) { mutableStateOf(setOf<Long>()) }
+
+    val tenantPayments = remember(uiState.payments, tenant.id, isPaymentsSortAscending) {
+        val raw = uiState.payments.filter { it.tenantId == tenant.id }
+        if (isPaymentsSortAscending) {
+            raw.sortedWith(compareBy({ it.dueDateMillis }, { it.createdAt }, { it.id }))
+        } else {
+            raw.sortedWith(compareByDescending<PaymentEntity> { it.dueDateMillis }.thenByDescending { it.createdAt }.thenByDescending { it.id })
+        }
     }
-    val tenantPayments = remember(uiState.payments, tenant.id) {
-        uiState.payments
-            .filter { it.tenantId == tenant.id }
-            .sortedWith(compareBy({ it.dueDateMillis }, { it.createdAt }, { it.id }))
+
+    LaunchedEffect(tenantPayments) {
+        val unpaidIds = tenantPayments.filter { it.statusEnum != PaymentStatus.PAID }.map { it.id }.toSet()
+        selectedPaymentIds = selectedPaymentIds.intersect(unpaidIds)
+    }
+
+    LaunchedEffect(selectedSection) {
+        if (selectedSection != TenantDetailSection.PAYMENTS && selectedPaymentIds.isNotEmpty()) {
+            selectedPaymentIds = emptySet()
+        }
+    }
+
+    BackHandler(enabled = selectedSection == TenantDetailSection.PAYMENTS && selectedPaymentIds.isNotEmpty()) {
+        selectedPaymentIds = emptySet()
     }
     val tenantRoles = remember(uiState.personUnitRoles, tenant.id) {
         uiState.personUnitRoles.filter { it.tenantId == tenant.id }
@@ -251,6 +289,22 @@ fun TenantDetailScreen(
     }
     val tenantInstallments = remember(uiState.scheduledInstallments, tenant.id) {
         uiState.scheduledInstallments.filter { it.tenantId == tenant.id }
+    }
+    val sortedContractInstallments = remember(tenantInstallments) {
+        tenantInstallments
+            .filter { PaymentBondClassifier.isContractScheduleInstallment(it) }
+            .sortedWith(compareBy({ it.periodIndex.takeIf { p -> p > 0 } ?: Int.MAX_VALUE }, { it.dueDateMillis }))
+    }
+    val classifiedTenantPayments = remember(tenantPayments, uiState.paymentSequenceResolution) {
+        tenantPayments.map { pay ->
+            pay to uiState.paymentSequenceResolution.classificationForPayment(pay)
+        }
+    }
+    val contractPaymentReceipts = remember(classifiedTenantPayments) {
+        classifiedTenantPayments.filter { (_, cls) -> cls.isContractInstallment }
+    }
+    val additionalAmountReceipts = remember(classifiedTenantPayments) {
+        classifiedTenantPayments.filter { (_, cls) -> !cls.isContractInstallment }
     }
     val tenantLegalActions = remember(uiState.legalActions, tenant.id) {
         uiState.legalActions.filter { it.tenantId == tenant.id }
@@ -381,11 +435,14 @@ fun TenantDetailScreen(
             titleTag = "tenant_detail_title"
         )
 
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+    ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -591,8 +648,13 @@ fun TenantDetailScreen(
             ) {
                 TenantDetailSection.entries.forEach { sec ->
                     val isSelected = selectedSection == sec
+                    val contractTabCount = if (sortedContractInstallments.isNotEmpty()) {
+                        sortedContractInstallments.size
+                    } else {
+                        contractPaymentReceipts.size
+                    }
                     val badgeSuffix = when (sec) {
-                        TenantDetailSection.PAYMENTS -> if (tenantPayments.isNotEmpty()) " (${tenantPayments.size})" else ""
+                        TenantDetailSection.PAYMENTS -> if (contractTabCount > 0) " ($contractTabCount)" else ""
                         TenantDetailSection.DOCUMENTS -> if (coreDocsCount > 0) " ($coreDocsCount)" else ""
                         TenantDetailSection.ATTACHMENTS -> if (attachmentsCount > 0) " ($attachmentsCount)" else ""
                         TenantDetailSection.LEGAL_ACTIONS -> if (tenantLegalActions.isNotEmpty()) " (${tenantLegalActions.size})" else ""
@@ -670,7 +732,7 @@ fun TenantDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Rounded.Gavel, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.Balance, contentDescription = null, tint = colors.amberText, modifier = Modifier.size(22.dp))
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
@@ -1230,36 +1292,6 @@ fun TenantDetailScreen(
         }
         }
 
-        if (selectedSection == TenantDetailSection.PAYMENTS) {
-        // Custom Schedule if applicable
-        if (tenant.cycleEnum == PaymentCycle.CUSTOM && customSchedules.isNotEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            if (lang == "en") "Custom Payment Schedule (${customSchedules.size})" else "الجدول المالي المخصص (${customSchedules.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                        HorizontalDivider(color = colors.border)
-                        customSchedules.forEach { item ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${item.label} • ${Formatters.formatDate(item.dueDateMillis)}", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
-                                Text(Formatters.formatAmount(item.amount, currency), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        }
-
         if (selectedSection == TenantDetailSection.DOCUMENTS) {
         // 3. National ID Photos, Lease Contract Copies, & Commercial Registration
         item {
@@ -1326,8 +1358,18 @@ fun TenantDetailScreen(
                                         )
                                         Text(tr("اضغط للتكبير", "Tap to zoom"), style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent)
                                     }
+                                    val cardThumbReq = remember(imgPath, context) {
+                                        val model = com.example.storage.FileOptimizationEngine
+                                            .resolveDisplayImageModel(context, imgPath, preferThumbnail = true)
+                                            ?: File(imgPath)
+                                        coil.request.ImageRequest.Builder(context)
+                                            .data(model)
+                                            .size(480, 320)
+                                            .crossfade(false)
+                                            .build()
+                                    }
                                     AsyncImage(
-                                        model = File(imgPath),
+                                        model = cardThumbReq,
                                         contentDescription = tr("صورة هوية المستأجر", "Tenant ID photo"),
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -1682,19 +1724,57 @@ fun TenantDetailScreen(
         }
 
         if (selectedSection == TenantDetailSection.PAYMENTS) {
-        // 4. Tenant Payment Receipts Section
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+        // 4A. Main Section: Contract Payment Receipts (دفعات العقد)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    if (lang == "en") "Payment Receipts (${tenantPayments.size})" else "إيصالات وسندات الدفع (${tenantPayments.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary
-                )
-                TextButton(onClick = { onAddPaymentForTenant(tenant) }) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { isPaymentsSortAscending = !isPaymentsSortAscending }
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .testTag("tenant_payments_sort_toggle")
+                ) {
+                    Text(
+                        text = if (lang == "en") {
+                            "Contract Payments (${contractPaymentReceipts.size})"
+                        } else {
+                            "دفعات العقد (${contractPaymentReceipts.size})"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = if (isPaymentsSortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                        contentDescription = if (isPaymentsSortAscending) {
+                            tr("ترتيب تصاعدي", "Ascending order")
+                        } else {
+                            tr("ترتيب تنازلي", "Descending order")
+                        },
+                        tint = colors.primaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                TextButton(
+                    onClick = { onAddPaymentForTenant(tenant) },
+                    modifier = Modifier.testTag("tenant_add_payment_button")
+                ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(tr("إصدار سند", "Issue Receipt"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
@@ -1702,102 +1782,444 @@ fun TenantDetailScreen(
             }
         }
 
-        if (tenantPayments.isEmpty()) {
+        val isSelectionMode = selectedPaymentIds.isNotEmpty()
+        val toggleSelectionForPayment: (PaymentEntity) -> Unit = { target ->
+            if (target.statusEnum != PaymentStatus.PAID) {
+                selectedPaymentIds = if (target.id in selectedPaymentIds) {
+                    selectedPaymentIds - target.id
+                } else {
+                    selectedPaymentIds + target.id
+                }
+            }
+        }
+
+        if (contractPaymentReceipts.isEmpty()) {
             item {
-                EmptyStateCard(
-                    icon = Icons.Rounded.Payments,
-                    title = tr("لا توجد إيصالات مسجلة لهذا المستأجر", "No Receipts Recorded for This Tenant"),
-                    subtitle = tr("يمكنك تسجيل سند قبض أو دفعة مالية مباشرة من هنا.", "You can record a receipt or payment directly from here."),
-                    actionLabel = tr("إصدار سند قبض", "Issue Receipt"),
-                    onActionClick = { onAddPaymentForTenant(tenant) }
-                )
+                if (additionalAmountReceipts.isEmpty() && sortedContractInstallments.isEmpty()) {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.Payments,
+                        title = tr("لا توجد دفعات عقد مسجلة لهذا المستأجر", "No Contract Payments Recorded for This Tenant"),
+                        subtitle = tr("يمكنك تسجيل سند قبض أو دفعة مالية مباشرة من هنا.", "You can record a receipt or payment directly from here."),
+                        actionLabel = tr("إصدار سند قبض", "Issue Receipt"),
+                        onActionClick = { onAddPaymentForTenant(tenant) }
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = tr(
+                                "لا توجد إيصالات دفعات عقد مسجلة حالياً؛ يمكنك مراجعة جدول دفعات العقد والمبالغ الإضافية أدناه.",
+                                "No contract rent receipts recorded yet; see contract payment schedule and additional amounts below."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
             }
         } else {
-            items(tenantPayments, key = { it.id }) { pay ->
+            items(contractPaymentReceipts, key = { (pay, _) -> pay.id }) { (pay, classification) ->
+                val seqInfo = uiState.paymentSequenceResolution.sequenceForPayment(pay.id)
+                val instBadge = seqInfo?.displayBadgeLabel(lang)
+                    ?: run {
+                        val idx = pay.installmentCode.trim().split("/").getOrNull(1)?.toIntOrNull()
+                        if (idx != null && idx > 0) {
+                            if (lang == "en") "Payment #$idx" else "دفعة رقم $idx"
+                        } else ""
+                    }
+                TenantPaymentBondCard(
+                    pay = pay,
+                    classification = classification,
+                    instBadge = instBadge,
+                    currency = currency,
+                    lang = lang,
+                    isSelectionMode = isSelectionMode,
+                    isSelected = pay.statusEnum != PaymentStatus.PAID && pay.id in selectedPaymentIds,
+                    isLinkedToLegal = pay.id in linkedPaymentIdsToLegal,
+                    onToggleSelection = { toggleSelectionForPayment(pay) },
+                    onMarkPaymentPaid = { onMarkPaymentPaid(pay) },
+                    onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) }
+                )
+            }
+        }
+
+        // 4B. Collapsible Contract Payment Installments Schedule (تقسيم دفعات العقد - قابلة للطي فوق المبالغ الإضافية)
+        if (sortedContractInstallments.isNotEmpty()) {
+            item(key = "tenant_contract_installments_card") {
+                val totalExpected = sortedContractInstallments.sumOf { it.expectedHalalas } / 100.0
+                val totalCollected = sortedContractInstallments.sumOf { it.collectedHalalas } / 100.0
+                val paidCount = sortedContractInstallments.count { it.status == "PAID" }
+                val progressRatio = if (totalExpected > 0.0) (totalCollected / totalExpected).toFloat().coerceIn(0f, 1f) else 0f
+
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = colors.surface,
                     border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .testTag("tenant_contract_installments_card")
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showContractInstallments = !showContractInstallments }
+                                .testTag("tenant_contract_installments_toggle"),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${pay.receiptNumber} • ${pay.categoryEnum.localizedLabel(lang)}", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                                Text(
-                                    if (lang == "en") {
-                                        "Due: ${Formatters.formatDate(pay.dueDateMillis)} • ${pay.methodEnum.localizedLabel(lang)}"
-                                    } else {
-                                        "استحقاق: ${Formatters.formatDate(pay.dueDateMillis)} • ${pay.methodEnum.arabicLabel}"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.textMuted
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(Formatters.formatAmount(pay.amount, currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.primaryAccent)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                PaymentStatusPill(pay.status, pay.statusEnum.localizedLabel(lang))
-                                if (pay.id in linkedPaymentIdsToLegal) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    StatusPill(
-                                        text = tr("مرتبط بإجراء قانوني", "Linked to Legal"),
-                                        containerColor = colors.amberBackground,
-                                        contentColor = colors.amberText,
-                                        borderColor = colors.amberBorder,
-                                        modifier = Modifier.testTag("payment_legal_link_badge_${pay.id}")
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Payments, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        tr(
+                                            "دفعات العقد (${Formatters.formatCount(sortedContractInstallments.size)})",
+                                            "Contract Payments (${Formatters.formatCount(sortedContractInstallments.size)})"
+                                        ),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        tr(
+                                            "تقسيم دفعات الإيجار (${tenant.cycleEnum.localizedLabel(lang)})",
+                                            "Contract rent installment breakdown (${tenant.cycleEnum.localizedLabel(lang)})"
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
                                     )
                                 }
                             }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                StatusPill(
+                                    text = "${Formatters.formatCount(paidCount)}/${Formatters.formatCount(sortedContractInstallments.size)}",
+                                    containerColor = if (paidCount == sortedContractInstallments.size) colors.successBg else colors.primaryAccent.copy(alpha = 0.12f),
+                                    contentColor = if (paidCount == sortedContractInstallments.size) colors.successText else colors.primaryAccent
+                                )
+                                Icon(
+                                    imageVector = if (showContractInstallments) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (showContractInstallments) {
+                                        tr("طي دفعات العقد", "Collapse contract installments")
+                                    } else {
+                                        tr("عرض دفعات العقد", "Expand contract installments")
+                                    },
+                                    tint = colors.primaryAccent,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
 
-                        HorizontalDivider(color = colors.border)
+                        // Collection progress on total contract installments
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    tr(
+                                        "المسدد: ${Formatters.formatAmount(totalCollected, currency)}",
+                                        "Collected: ${Formatters.formatAmount(totalCollected, currency)}"
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    tr(
+                                        "إجمالي العقد: ${Formatters.formatAmount(totalExpected, currency)}",
+                                        "Total Rent: ${Formatters.formatAmount(totalExpected, currency)}"
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { progressRatio },
+                                color = if (progressRatio >= 1f) colors.successText else colors.primaryAccent,
+                                trackColor = colors.progressTrack,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (pay.statusEnum != PaymentStatus.PAID) {
-                                Button(
-                                    onClick = { onMarkPaymentPaid(pay) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                    modifier = Modifier.weight(1f)
+                        if (showContractInstallments) {
+                            HorizontalDivider(color = colors.border)
+
+                            sortedContractInstallments.forEachIndexed { idx, inst ->
+                                val instExpected = inst.expectedHalalas / 100.0
+                                val instCollected = inst.collectedHalalas / 100.0
+                                val remaining = ((inst.expectedHalalas - inst.collectedHalalas).coerceAtLeast(0L)) / 100.0
+                                val displayPeriod = if (inst.periodIndex > 0) inst.periodIndex else idx + 1
+                                val defaultTitle = if (lang == "en") "Payment #$displayPeriod" else "الدفعة #$displayPeriod"
+                                val displayTitle = inst.title.ifBlank { defaultTitle }
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.canvasBg,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("contract_installment_item_${inst.id}")
                                 ) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(tr("تأكيد السداد", "Mark Paid"), color = colors.onPrimary)
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = displayTitle,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.textPrimary
+                                            )
+                                            val (pillBg, pillFg, pillLabel) = when (inst.status) {
+                                                "PAID" -> Triple(colors.successBg, colors.successText, tr("مسدد", "Paid"))
+                                                "PARTIALLY_PAID" -> Triple(colors.amberBackground, colors.amberText, tr("مدفوع جزئياً", "Partially Paid"))
+                                                "OVERDUE" -> Triple(colors.errorContainer, colors.error, tr("متأخر", "Overdue"))
+                                                "PENDING_REVIEW" -> Triple(colors.primaryAccent.copy(alpha = 0.15f), colors.primaryAccent, tr("قيد المراجعة", "Under Review"))
+                                                else -> Triple(colors.canvasBg, colors.textMuted, tr("مجدول", "Scheduled"))
+                                            }
+                                            StatusPill(text = pillLabel, containerColor = pillBg, contentColor = pillFg)
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = Formatters.formatDate(inst.dueDateMillis),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted
+                                            )
+                                            Text(
+                                                text = Formatters.formatAmount(instExpected, currency),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.primaryAccent
+                                            )
+                                        }
+                                        if (instCollected > 0.0 && remaining > 0.0) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    tr("المسدد: ${Formatters.formatAmount(instCollected, currency)}", "Paid: ${Formatters.formatAmount(instCollected, currency)}"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.successText
+                                                )
+                                                Text(
+                                                    tr("المتبقي: ${Formatters.formatAmount(remaining, currency)}", "Remaining: ${Formatters.formatAmount(remaining, currency)}"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.amberText
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                            OutlinedButton(
-                                onClick = { onExportSingleReceiptPdf(pay, false) },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.primaryAccent),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(tr("الإيصال PDF", "Receipt PDF"), color = colors.primaryAccent)
-                            }
-                            OutlinedButton(
-                                onClick = { onExportSingleReceiptPdf(pay, true) },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(tr("واتساب", "WhatsApp"), color = colors.textPrimary)
                             }
                         }
                     }
                 }
             }
         }
+
+        // 4C. Collapsible Additional Amounts Section (المبالغ الإضافية: عمولة السعي، التأمين، رسوم أخرى)
+        if (additionalAmountReceipts.isNotEmpty()) {
+            item(key = "tenant_additional_amounts_header") {
+                val additionalTotal = remember(additionalAmountReceipts) {
+                    additionalAmountReceipts.sumOf { (pay, _) -> pay.amount }
+                }
+                val typesSummary = remember(additionalAmountReceipts, lang) {
+                    additionalAmountReceipts
+                        .map { (_, cls) -> cls.effectiveCategory.localizedLabel(lang) }
+                        .distinct()
+                        .joinToString(" • ")
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .testTag("tenant_additional_amounts_section")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAdditionalAmounts = !showAdditionalAmounts }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("tenant_additional_amounts_toggle"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = tr(
+                                        "المبالغ الإضافية (${additionalAmountReceipts.size})",
+                                        "Additional Amounts (${additionalAmountReceipts.size})"
+                                    ),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                                StatusPill(
+                                    text = Formatters.formatAmount(additionalTotal, currency),
+                                    containerColor = colors.amberBackground,
+                                    contentColor = colors.amberText,
+                                    borderColor = colors.amberBorder
+                                )
+                            }
+                            Text(
+                                text = typesSummary,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showAdditionalAmounts) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (showAdditionalAmounts) {
+                                tr("طي المبالغ الإضافية", "Collapse additional amounts")
+                            } else {
+                                tr("عرض المبالغ الإضافية", "Expand additional amounts")
+                            },
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+
+            if (showAdditionalAmounts) {
+                items(additionalAmountReceipts, key = { (pay, _) -> "additional_${pay.id}" }) { (pay, classification) ->
+                    TenantPaymentBondCard(
+                        pay = pay,
+                        classification = classification,
+                        instBadge = "",
+                        currency = currency,
+                        lang = lang,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = pay.statusEnum != PaymentStatus.PAID && pay.id in selectedPaymentIds,
+                        isLinkedToLegal = pay.id in linkedPaymentIdsToLegal,
+                        onToggleSelection = { toggleSelectionForPayment(pay) },
+                        onMarkPaymentPaid = { onMarkPaymentPaid(pay) },
+                        onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) }
+                    )
+                }
+            }
+        }
+                }
+
+                // Floating Batch Selection Action Bar for Tenant Payments
+                val selectedListForBatch = remember(tenantPayments, selectedPaymentIds) {
+                    tenantPayments.filter { it.id in selectedPaymentIds && it.statusEnum != PaymentStatus.PAID }
+                }
+                val isBatchBarVisible = selectedListForBatch.isNotEmpty()
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                ) {
+                    AnimatedVisibility(
+                        visible = isBatchBarVisible,
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut()
+                    ) {
+                        val selectedTotal = remember(selectedListForBatch) { selectedListForBatch.sumOf { it.amount } }
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = colors.surface,
+                            shadowElevation = 8.dp,
+                            border = BorderStroke(1.5.dp, colors.primaryAccent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tenant_payments_batch_bar")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { selectedPaymentIds = emptySet() },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("tenant_payments_clear_selection_button")
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = tr("إلغاء التحديد", "Clear selection"), tint = colors.textMuted)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (lang == "en") {
+                                            "Selected: ${selectedListForBatch.size} (${Formatters.formatAmount(selectedTotal, currency)})"
+                                        } else {
+                                            "المحدد: ${selectedListForBatch.size} (${Formatters.formatAmount(selectedTotal, currency)})"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textMuted
+                                    )
+                                    Text(
+                                        text = Formatters.formatAmount(selectedTotal, currency),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = colors.primaryAccent
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        if (selectedListForBatch.isNotEmpty()) {
+                                            onBatchPayPayments(selectedListForBatch)
+                                            selectedPaymentIds = emptySet()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("tenant_payments_batch_collect_button")
+                                ) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = tr("تحصيل المحدد", "Collect Selected"),
+                                        color = colors.onPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (selectedSection == TenantDetailSection.LEGAL_ACTIONS) {
@@ -1940,8 +2362,15 @@ fun TenantDetailScreen(
                             Icon(Icons.Rounded.Close, contentDescription = tr("إغلاق", "Close"), tint = colors.textPrimary)
                         }
                     }
+                    val zoomReq = remember(imgPath, context) {
+                        coil.request.ImageRequest.Builder(context)
+                            .data(File(imgPath))
+                            .size(1400, 1400)
+                            .crossfade(false)
+                            .build()
+                    }
                     AsyncImage(
-                        model = File(imgPath),
+                        model = zoomReq,
                         contentDescription = tr("صورة الهوية الكاملة", "Full ID Photo"),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -2336,6 +2765,7 @@ fun TenantDetailScreen(
         )
     }
 }
+}
 
 @Composable
 private fun TenantMetricTile(
@@ -2461,3 +2891,207 @@ private fun UtilityDetailRow(
         }
     }
 }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TenantPaymentBondCard(
+    pay: PaymentEntity,
+    classification: BondClassification,
+    instBadge: String,
+    currency: String,
+    lang: String,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    isLinkedToLegal: Boolean,
+    onToggleSelection: () -> Unit,
+    onMarkPaymentPaid: () -> Unit,
+    onExportReceipt: (viaWhatsApp: Boolean) -> Unit
+) {
+    val colors = AppColors.current
+    val canSelect = pay.statusEnum != PaymentStatus.PAID
+    val categoryLabel = classification.effectiveCategory.localizedLabel(lang)
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isSelected) colors.primaryAccent.copy(alpha = 0.08f) else colors.surface,
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) colors.primaryAccent else colors.border
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = {
+                    if (isSelectionMode && canSelect) onToggleSelection()
+                },
+                onLongClick = {
+                    if (canSelect) onToggleSelection()
+                }
+            )
+            .testTag("tenant_payment_card_${pay.id}")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isSelectionMode && canSelect) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                        contentDescription = tr("تحديد السند", "Select receipt"),
+                        tint = if (isSelected) colors.primaryAccent else colors.textMuted,
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (classification.isContractInstallment) {
+                                "${pay.receiptNumber} • $categoryLabel"
+                            } else {
+                                pay.receiptNumber.ifBlank { categoryLabel }
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (classification.isContractInstallment && instBadge.isNotBlank()) {
+                            StatusPill(
+                                text = instBadge,
+                                containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                                contentColor = colors.primaryAccent,
+                                modifier = Modifier.testTag("tenant_payment_installment_code_${pay.id}")
+                            )
+                        } else if (!classification.isContractInstallment) {
+                            StatusPill(
+                                text = categoryLabel,
+                                containerColor = colors.amberBackground,
+                                contentColor = colors.amberText,
+                                borderColor = colors.amberBorder,
+                                modifier = Modifier.testTag("tenant_additional_bond_type_${pay.id}")
+                            )
+                        }
+                    }
+                    if (!classification.isContractInstallment && pay.notes.isNotBlank()) {
+                        Text(
+                            text = pay.notes.trim(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        if (lang == "en") {
+                            "Due: ${Formatters.formatDate(pay.dueDateMillis)} • ${pay.methodEnum.localizedLabel(lang)}"
+                        } else {
+                            "استحقاق: ${Formatters.formatDate(pay.dueDateMillis)} • ${pay.methodEnum.arabicLabel}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        Formatters.formatAmount(pay.amount, currency),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.primaryAccent
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    PaymentStatusPill(pay.status, pay.statusEnum.localizedLabel(lang))
+                    if (isLinkedToLegal) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        StatusPill(
+                            text = tr("مرتبط بإجراء قانوني", "Linked to Legal"),
+                            containerColor = colors.amberBackground,
+                            contentColor = colors.amberText,
+                            borderColor = colors.amberBorder,
+                            modifier = Modifier.testTag("payment_legal_link_badge_${pay.id}")
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.border)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val compactPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                if (pay.statusEnum != PaymentStatus.PAID) {
+                    Button(
+                        onClick = onMarkPaymentPaid,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                        contentPadding = compactPadding,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("tenant_payment_confirm_${pay.id}")
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = tr("تأكيد", "Confirm"),
+                            color = colors.onPrimary,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onExportReceipt(false) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colors.primaryAccent),
+                    contentPadding = compactPadding,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("tenant_payment_receipt_${pay.id}")
+                ) {
+                    Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = tr("الإيصال", "Receipt"),
+                        color = colors.primaryAccent,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onExportReceipt(true) },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colors.border),
+                    contentPadding = compactPadding,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("tenant_payment_whatsapp_${pay.id}")
+                ) {
+                    WhatsAppIcon(contentDescription = null, tint = colors.secondaryAccent, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = tr("واتساب", "WhatsApp"),
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+

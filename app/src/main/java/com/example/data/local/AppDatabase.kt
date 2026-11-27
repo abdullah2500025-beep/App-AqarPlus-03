@@ -39,9 +39,10 @@ import java.io.File
         PaymentCollectionTransactionEntity::class,
         ContractScheduleAuditLogEntity::class,
         LegalActionEntity::class,
-        LegalActionEventEntity::class
+        LegalActionEventEntity::class,
+        ManagedFileEntity::class
     ],
-    version = 17,
+    version = 19,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -68,17 +69,20 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun contractScheduleAuditDao(): ContractScheduleAuditDao
     abstract fun legalActionDao(): LegalActionDao
     abstract fun legalActionEventDao(): LegalActionEventDao
+    abstract fun managedFileDao(): ManagedFileDao
 
     companion object {
         private const val TAG = "AppDatabase"
         internal const val DATABASE_NAME = "emerald_estate_db"
-        internal const val CURRENT_DB_VERSION = 17
+        internal const val CURRENT_DB_VERSION = 19
         internal const val EXPECTED_V12_IDENTITY_HASH = "e3f12a0894d14cdc12c3dc1a60346c2b"
         internal const val EXPECTED_V13_IDENTITY_HASH = "df3b51c7855f1a4b02dd6b68d28ffe1a"
         internal const val EXPECTED_V14_IDENTITY_HASH = "55482358f7b32533ed13e69ad2a56f5e"
         internal const val EXPECTED_V15_IDENTITY_HASH = "b4032648f5229da79546b411e3e3aee3"
         internal const val EXPECTED_V16_IDENTITY_HASH = "2979a1571b3de4db9872a729a7869a1f"
         internal const val EXPECTED_V17_IDENTITY_HASH = "e6e886fbfec3d1b0e04b5871d2d2d643"
+        internal const val EXPECTED_V18_IDENTITY_HASH = "bceb71f6a9d334b5492d8cfb2af17742"
+        internal const val EXPECTED_V19_IDENTITY_HASH = "d73e292684b916c8e298cc243e9823dd"
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -646,6 +650,116 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "payment_schedules", "planSequence", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "payments", "scheduleId", "INTEGER")
+                addColumnIfMissing(db, "payments", "installmentId", "INTEGER")
+                addColumnIfMissing(db, "payments", "installmentCode", "TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "payments", "issuedByName", "TEXT NOT NULL DEFAULT ''")
+
+                // Assign deterministic sequential planSequence numbers to existing schedules
+                val scheduleIdsOrdered = mutableListOf<Long>()
+                val existingPlanSeq = mutableMapOf<Long, Int>()
+                db.query("SELECT id, planSequence FROM payment_schedules ORDER BY createdAtMillis ASC, id ASC").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val sid = cursor.getLong(0)
+                        val seq = cursor.getInt(1)
+                        scheduleIdsOrdered.add(sid)
+                        existingPlanSeq[sid] = seq
+                    }
+                }
+                var maxAssigned = existingPlanSeq.values.maxOrNull()?.coerceAtLeast(0) ?: 0
+                for (sid in scheduleIdsOrdered) {
+                    val current = existingPlanSeq[sid] ?: 0
+                    val resolvedSeq = if (current > 0) current else {
+                        maxAssigned += 1
+                        maxAssigned
+                    }
+                    existingPlanSeq[sid] = resolvedSeq
+                    if (current <= 0) {
+                        db.execSQL("UPDATE payment_schedules SET planSequence = $resolvedSeq WHERE id = $sid")
+                    }
+                }
+
+                // Backfill payment linkage & planSequence/installmentIndex from scheduled_installments
+                db.query(
+                    """
+                    SELECT si.id, si.scheduleId, si.periodIndex, si.legacyPaymentId
+                    FROM scheduled_installments si
+                    WHERE si.legacyPaymentId IS NOT NULL
+                    """.trimIndent()
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val instId = cursor.getLong(0)
+                        val schId = if (cursor.isNull(1)) null else cursor.getLong(1)
+                        val periodIdx = cursor.getInt(2).coerceAtLeast(1)
+                        val payId = cursor.getLong(3)
+                        val planSeq = schId?.let { existingPlanSeq[it] } ?: 0
+                        val code = if (planSeq > 0) "$planSeq/$periodIdx" else ""
+                        val schSql = schId?.toString() ?: "NULL"
+                        db.execSQL(
+                            "UPDATE payments SET scheduleId = COALESCE(scheduleId, $schSql), installmentId = COALESCE(installmentId, $instId), installmentCode = CASE WHEN installmentCode = '' THEN '$code' ELSE installmentCode END WHERE id = $payId"
+                        )
+                    }
+                }
+
+                // Also backfill payments linked via payment_collection_transactions (e.g. split partial receipts)
+                db.query(
+                    """
+                    SELECT pct.legacyPaymentId, pct.installmentId, si.scheduleId, si.periodIndex
+                    FROM payment_collection_transactions pct
+                    INNER JOIN scheduled_installments si ON si.id = pct.installmentId
+                    WHERE pct.legacyPaymentId IS NOT NULL AND pct.installmentId IS NOT NULL
+                    """.trimIndent()
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val payId = cursor.getLong(0)
+                        val instId = cursor.getLong(1)
+                        val schId = if (cursor.isNull(2)) null else cursor.getLong(2)
+                        val periodIdx = cursor.getInt(3).coerceAtLeast(1)
+                        val planSeq = schId?.let { existingPlanSeq[it] } ?: 0
+                        val code = if (planSeq > 0) "$planSeq/$periodIdx" else ""
+                        val schSql = schId?.toString() ?: "NULL"
+                        db.execSQL(
+                            "UPDATE payments SET scheduleId = COALESCE(scheduleId, $schSql), installmentId = COALESCE(installmentId, $instId), installmentCode = CASE WHEN installmentCode = '' THEN '$code' ELSE installmentCode END WHERE id = $payId"
+                        )
+                    }
+                }
+            }
+        }
+
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `managed_files` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `filePath` TEXT NOT NULL,
+                        `thumbnailPath` TEXT NOT NULL,
+                        `originalSha256` TEXT NOT NULL,
+                        `currentSha256` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `fileCategory` TEXT NOT NULL,
+                        `originalSizeBytes` INTEGER NOT NULL,
+                        `optimizedSizeBytes` INTEGER NOT NULL,
+                        `isOptimized` INTEGER NOT NULL,
+                        `isCompressedBeforeEncrypt` INTEGER NOT NULL,
+                        `isEncryptedAtRest` INTEGER NOT NULL,
+                        `duplicateHitCount` INTEGER NOT NULL,
+                        `deduplicatedSavedBytes` INTEGER NOT NULL,
+                        `lastError` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_managed_files_filePath` ON `managed_files` (`filePath`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_managed_files_originalSha256` ON `managed_files` (`originalSha256`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_managed_files_currentSha256` ON `managed_files` (`currentSha256`)")
+            }
+        }
+
         internal val V14_INTEGRITY_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -687,7 +801,9 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_13_14,
                         MIGRATION_14_15,
                         MIGRATION_15_16,
-                        MIGRATION_16_17
+                        MIGRATION_16_17,
+                        MIGRATION_17_18,
+                        MIGRATION_18_19
                     )
                     .build()
                 if (legacyStagingFile != null) {
@@ -757,13 +873,23 @@ abstract class AppDatabase : RoomDatabase() {
                     return null
                 }
 
-                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V17_IDENTITY_HASH) {
+                if (userVersion == 17 && diskHash == EXPECTED_V17_IDENTITY_HASH) {
+                    // Canonical v17 schema: leave untouched for Room MIGRATION_17_18
+                    return null
+                }
+
+                if (userVersion == 18 && diskHash == EXPECTED_V18_IDENTITY_HASH) {
+                    // Canonical v18 schema: leave untouched for Room MIGRATION_18_19
+                    return null
+                }
+
+                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V19_IDENTITY_HASH) {
                     return null
                 }
 
                 Log.w(
                     TAG,
-                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V17_IDENTITY_HASH). Staging snapshot for reconciliation."
+                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V19_IDENTITY_HASH). Staging snapshot for reconciliation."
                 )
                 runCatching {
                     rawDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
@@ -847,7 +973,8 @@ abstract class AppDatabase : RoomDatabase() {
                     "payment_collection_transactions",
                     "contract_schedule_audit_logs",
                     "legal_actions",
-                    "legal_action_events"
+                    "legal_action_events",
+                    "managed_files"
                 )
 
                 targetDb.execSQL("PRAGMA foreign_keys = OFF")

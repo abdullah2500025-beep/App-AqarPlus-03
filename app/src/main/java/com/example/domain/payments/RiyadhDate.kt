@@ -5,10 +5,10 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Timezone-pinned Proleptic Gregorian local calendar date in `Asia/Riyadh` (`UTC+03:00`).
+ * Proleptic Gregorian local calendar date using the device's default [TimeZone].
  *
  * Compatible with Android minSdk 24 without requiring core-library desugaring and immune to
- * device timezone shifts or Hijri/non-Gregorian locale calendars.
+ * Hijri/non-Gregorian locale calendars while staying unified with device report & date filters.
  */
 data class RiyadhDate(
     val year: Int,
@@ -85,8 +85,10 @@ data class RiyadhDate(
     }
 
     companion object {
-        const val RIYADH_ZONE_ID: String = "Asia/Riyadh"
-        val RIYADH_TIME_ZONE: TimeZone = TimeZone.getTimeZone(RIYADH_ZONE_ID)
+        val RIYADH_ZONE_ID: String
+            get() = TimeZone.getDefault().id
+        val RIYADH_TIME_ZONE: TimeZone
+            get() = TimeZone.getDefault()
 
         fun isLeapYear(year: Int): Boolean {
             return (year % 4 == 0) && (year % 100 != 0 || year % 400 == 0)
@@ -104,7 +106,7 @@ data class RiyadhDate(
         }
 
         fun fromEpochMillis(epochMillis: Long): RiyadhDate {
-            val cal = GregorianCalendar(RIYADH_TIME_ZONE, Locale.US).apply {
+            val cal = GregorianCalendar(TimeZone.getDefault(), Locale.US).apply {
                 timeInMillis = epochMillis
             }
             return RiyadhDate(
@@ -137,7 +139,7 @@ data class RiyadhDate(
             second: Int,
             millis: Int
         ): GregorianCalendar {
-            return GregorianCalendar(RIYADH_TIME_ZONE, Locale.US).apply {
+            return GregorianCalendar(TimeZone.getDefault(), Locale.US).apply {
                 clear()
                 set(year, month - 1, day, hour, minute, second)
                 set(GregorianCalendar.MILLISECOND, millis)

@@ -115,8 +115,18 @@ class Phase3RepositoryAndBackupTest {
         return ViewModelProvider(viewModelStore, factory)["test_vm_${viewModelCounter++}", MainViewModel::class.java]
     }
 
+    private fun resetFileProviderCache() {
+        runCatching {
+            val field = FileProvider::class.java.getDeclaredField("sCache")
+            field.isAccessible = true
+            val cache = field.get(null) as? MutableMap<*, *>
+            cache?.clear()
+        }
+    }
+
     @Before
     fun setUp() {
+        resetFileProviderCache()
         context = ApplicationProvider.getApplicationContext()
         settingsStore = SettingsDataStore(context)
         runBlocking(Dispatchers.IO) { settingsStore.clearAllSettings() }
@@ -136,6 +146,7 @@ class Phase3RepositoryAndBackupTest {
         runCatching { AppDatabase.resetInstanceForTest() }
         context.deleteDatabase(AppDatabase.DATABASE_NAME)
         runBlocking(Dispatchers.IO) { settingsStore.clearAllSettings() }
+        resetFileProviderCache()
     }
 
     private fun createIsolatedRepository(prefix: String = "phase3b"): Pair<AppDatabase, PropertyRepository> {
@@ -538,14 +549,14 @@ class Phase3RepositoryAndBackupTest {
         )
         val json = BackupManager.encodeToJson(snapshot)
         val inspection = BackupManager.inspectJson(json)
-        assertEquals(8, inspection.schemaVersion)
+        assertEquals(BackupManager.CURRENT_SCHEMA_VERSION, inspection.schemaVersion)
         assertFalse(inspection.isLegacySchema)
         assertEquals(1, inspection.schedulesCount)
         assertEquals(1, inspection.installmentsCount)
         assertEquals(2, inspection.collectionsCount)
 
         val decoded = BackupManager.decodeFromJson(json)
-        assertEquals(8, decoded.sourceSchemaVersion)
+        assertEquals(BackupManager.CURRENT_SCHEMA_VERSION, decoded.sourceSchemaVersion)
         assertTrue(decoded.hasV8SchedulePayload)
         val histTx = decoded.paymentCollectionTransactions.first { it.transactionKey == "TX-V8-HIST" }
         assertNull(histTx.installmentId)

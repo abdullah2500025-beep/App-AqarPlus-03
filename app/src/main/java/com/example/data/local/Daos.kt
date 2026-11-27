@@ -136,6 +136,9 @@ interface PaymentDao {
     @Query("SELECT * FROM payments ORDER BY dueDateMillis DESC, createdAt DESC")
     suspend fun getAllPaymentsOnce(): List<PaymentEntity>
 
+    @Query("SELECT * FROM payments WHERE tenantId = :tenantId ORDER BY dueDateMillis ASC, createdAt ASC")
+    suspend fun getPaymentsForTenantOnce(tenantId: Long): List<PaymentEntity>
+
     @Query("SELECT * FROM payments WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
     suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): PaymentEntity?
 
@@ -204,6 +207,9 @@ interface ExpenseDao {
 interface MarketingOfferDao {
     @Query("SELECT * FROM marketing_offers ORDER BY createdAt DESC")
     fun getAllOffers(): Flow<List<MarketingOfferEntity>>
+
+    @Query("SELECT * FROM marketing_offers")
+    suspend fun getAllOffersOnce(): List<MarketingOfferEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOffer(offer: MarketingOfferEntity): Long
@@ -303,6 +309,9 @@ interface CommunicationTemplateDao {
 interface UserAccountDao {
     @Query("SELECT * FROM user_accounts ORDER BY isCurrent DESC, createdAt DESC")
     fun getAllUsers(): Flow<List<UserAccountEntity>>
+
+    @Query("SELECT * FROM user_accounts WHERE isCurrent = 1 ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getCurrentUserOnce(): UserAccountEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertUser(user: UserAccountEntity): Long
@@ -618,6 +627,9 @@ interface PaymentScheduleDao {
     @Query("SELECT * FROM payment_schedules WHERE scheduleKey = :scheduleKey LIMIT 1")
     suspend fun getByScheduleKey(scheduleKey: String): PaymentScheduleEntity?
 
+    @Query("SELECT COALESCE(MAX(planSequence), 0) FROM payment_schedules")
+    suspend fun getMaxPlanSequenceOnce(): Int
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSchedule(schedule: PaymentScheduleEntity): Long
 
@@ -686,6 +698,12 @@ interface PaymentCollectionDao {
 
     @Query("SELECT * FROM payment_collection_transactions WHERE transactionKey = :transactionKey LIMIT 1")
     suspend fun getByTransactionKey(transactionKey: String): PaymentCollectionTransactionEntity?
+
+    @Query("SELECT * FROM payment_collection_transactions WHERE legacyPaymentId = :legacyPaymentId")
+    suspend fun getByLegacyPaymentIdOnce(legacyPaymentId: Long): List<PaymentCollectionTransactionEntity>
+
+    @Query("DELETE FROM payment_collection_transactions WHERE id = :id")
+    suspend fun deleteById(id: Long)
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertCollection(tx: PaymentCollectionTransactionEntity): Long
@@ -784,6 +802,26 @@ interface LegalActionEventDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface ManagedFileDao {
+    @Query("SELECT * FROM managed_files ORDER BY updatedAtMillis DESC, id DESC")
+    fun getAllManagedFiles(): Flow<List<ManagedFileEntity>>
 
+    @Query("SELECT * FROM managed_files ORDER BY updatedAtMillis DESC, id DESC")
+    suspend fun getAllManagedFilesOnce(): List<ManagedFileEntity>
 
+    @Query("SELECT * FROM managed_files WHERE filePath = :filePath LIMIT 1")
+    suspend fun getByFilePath(filePath: String): ManagedFileEntity?
 
+    @Query("SELECT * FROM managed_files WHERE originalSha256 = :sha256 OR currentSha256 = :sha256 LIMIT 1")
+    suspend fun getBySha256(sha256: String): ManagedFileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertManagedFile(entity: ManagedFileEntity): Long
+
+    @Query("DELETE FROM managed_files WHERE filePath = :filePath")
+    suspend fun deleteByFilePath(filePath: String)
+
+    @Query("DELETE FROM managed_files")
+    suspend fun deleteAll()
+}

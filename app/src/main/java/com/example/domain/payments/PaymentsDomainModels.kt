@@ -10,7 +10,7 @@ import java.math.BigDecimal
  *
  * Strictly distinct from collected payment receipts:
  * - [SCHEDULED]: Future due date, 0 halalas collected.
- * - [DUE]: Due today (in Asia/Riyadh), 0 halalas collected.
+ * - [DUE]: Due today (in device default timezone), 0 halalas collected.
  * - [OVERDUE]: Past due date, 0 halalas collected.
  * - [PARTIALLY_PAID]: 0 < collected < expected. Remains PARTIALLY_PAID even if past due;
  *   remaining unpaid balance contributes to overdue arrears when dueDate < today.
@@ -121,6 +121,7 @@ data class PaymentScheduleRecord(
     val totalScheduledHalalas: Long,
     val isActive: Boolean = true,
     val version: Int = 1,
+    val planSequence: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = createdAtMillis,
     val sourceOrigin: InstallmentOriginType = InstallmentOriginType.NEW_SCHEDULE

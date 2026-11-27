@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.data.local.AppDatabase
+import com.example.storage.FileOptimizationEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -96,40 +100,43 @@ object AttachmentHelper {
         context: Context,
         uri: Uri,
         prefix: String = "attachment"
+    ): FormAttachment? = runBlocking(Dispatchers.IO) {
+        copyUriToInternalAttachmentsAsync(context, uri, prefix)
+    }
+
+    suspend fun copyUriToInternalAttachmentsAsync(
+        context: Context,
+        uri: Uri,
+        prefix: String = "attachment"
     ): FormAttachment? {
         takePersistableReadPermissionIfPossible(context, uri)
         return runCatching {
             val resolver = context.contentResolver
             val mime = resolver.getType(uri)
             var displayName = "${prefix}_${System.currentTimeMillis()}"
-            var sizeBytes = 0L
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                     if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
                         displayName = cursor.getString(nameIdx)
                     }
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        sizeBytes = cursor.getLong(sizeIdx)
-                    }
                 }
             }
-            val dir = File(context.filesDir, "smart_form_attachments").apply { if (!exists()) mkdirs() }
-            val safeName = Formatters.sanitizeFileName(displayName, fallback = "${prefix}_${System.currentTimeMillis()}")
-            val target = File(dir, "${System.currentTimeMillis()}_$safeName")
-            resolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            } ?: return null
-            if (sizeBytes <= 0L) sizeBytes = target.length()
+            val ingested = FileOptimizationEngine.ingestUri(
+                context = context,
+                db = AppDatabase.getInstance(context),
+                uri = uri,
+                prefix = prefix,
+                subDirName = "smart_form_attachments",
+                autoOptimize = true,
+                compressBeforeEncrypt = false
+            ) ?: return null
             FormAttachment(
                 id = UUID.randomUUID().toString(),
-                uriOrPath = target.absolutePath,
+                uriOrPath = ingested.filePath,
                 displayName = displayName,
-                kind = classifyMimeOrName(mime, displayName),
-                sizeBytes = sizeBytes
+                kind = classifyMimeOrName(ingested.mimeType.ifBlank { mime }, displayName),
+                sizeBytes = ingested.optimizedSizeBytes
             )
         }.getOrNull()
     }

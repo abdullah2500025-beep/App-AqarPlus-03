@@ -56,6 +56,7 @@ fun PaymentScheduleRecord.toEntity(): PaymentScheduleEntity = PaymentScheduleEnt
     totalScheduledHalalas = totalScheduledHalalas,
     isActive = isActive,
     version = version,
+    planSequence = planSequence,
     sourceOrigin = sourceOrigin.name,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis
@@ -77,6 +78,7 @@ fun PaymentScheduleEntity.toDomain(): PaymentScheduleRecord = PaymentScheduleRec
     totalScheduledHalalas = totalScheduledHalalas,
     isActive = isActive,
     version = version,
+    planSequence = planSequence,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis,
     sourceOrigin = InstallmentOriginType.entries.find { it.name == sourceOrigin } ?: InstallmentOriginType.NEW_SCHEDULE

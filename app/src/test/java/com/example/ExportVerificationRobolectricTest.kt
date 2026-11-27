@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.CompanySettings
@@ -685,12 +686,9 @@ class ExportVerificationRobolectricTest {
     }
 
     @Test
-    fun `financials reports and action sheet export buttons trigger callbacks cleanly`() {
+    fun `financials hides report export card while single receipt preview export still triggers callback`() {
         val state = sampleUiState()
-        var finPdfNormal = false
-        var finPdfWa = false
-        var finExcelNormal = false
-        var finExcelWa = false
+        var singlePdfTriggered = false
 
         composeTestRule.setContent {
             EmeraldEstateTheme {
@@ -702,19 +700,24 @@ class ExportVerificationRobolectricTest {
                     onDeletePayment = {},
                     onMarkExpensePaid = {},
                     onDeleteExpense = {},
-                    onExportPdf = { wa -> if (wa) finPdfWa = true else finPdfNormal = true },
-                    onExportExcel = { wa -> if (wa) finExcelWa = true else finExcelNormal = true },
-                    onExportSingleReceiptPdf = { _, _ -> }
+                    onExportSingleReceiptPdf = { _, _ -> singlePdfTriggered = true }
                 )
             }
         }
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodes(hasTestTag("export_pdf_button")).fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodes(hasTestTag("export_excel_button")).fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodes(hasTestTag("share_whatsapp_pdf_button")).fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodes(hasTestTag("share_whatsapp_excel_button")).fetchSemanticsNodes().size)
+
+        // Single receipt card preview & share PDF still works
         composeTestRule.onAllNodes(hasScrollToIndexAction()).onFirst()
-            .performScrollToNode(hasTestTag("export_pdf_button"))
-        composeTestRule.onNodeWithTag("export_pdf_button").performClick()
-        composeTestRule.onNodeWithTag("export_excel_button").performClick()
-        composeTestRule.onNodeWithTag("share_whatsapp_pdf_button").performClick()
-        composeTestRule.onNodeWithTag("share_whatsapp_excel_button").performClick()
-        assertTrue(finPdfNormal && finPdfWa && finExcelNormal && finExcelWa)
+            .performScrollToNode(hasTestTag("payment_card_100"))
+        composeTestRule.onNodeWithTag("payment_card_100").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("receipt_preview_share_pdf_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(singlePdfTriggered)
     }
 
     @Test
@@ -736,16 +739,13 @@ class ExportVerificationRobolectricTest {
                 )
             }
         }
-        val listNode = composeTestRule.onAllNodes(hasScrollToIndexAction()).onFirst()
-        listNode.performScrollToNode(hasTestTag("reports_export_pdf"))
-        composeTestRule.onNodeWithTag("reports_export_pdf").performClick()
-        composeTestRule.onNodeWithTag("reports_export_contracts_pdf").performClick()
-        listNode.performScrollToNode(hasTestTag("reports_email_pdf"))
-        composeTestRule.onNodeWithTag("reports_email_pdf").performClick()
-        listNode.performScrollToNode(hasTestTag("reports_email_contracts_pdf"))
-        composeTestRule.onNodeWithTag("reports_email_contracts_pdf").performClick()
-        listNode.performScrollToNode(hasTestTag("reports_export_excel"))
-        composeTestRule.onNodeWithTag("reports_export_excel").performClick()
+        composeTestRule.onNodeWithTag("reports_topbar_export_share_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reports_export_pdf").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("reports_export_contracts_pdf").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("reports_email_pdf").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("reports_email_contracts_pdf").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("reports_export_excel").performScrollTo().performClick()
         assertTrue(repPdf && repEmailPdf && repContractsPdf && repEmailContracts && repExcel)
     }
 
@@ -774,7 +774,12 @@ class ExportVerificationRobolectricTest {
         }
         composeTestRule.onNodeWithTag("tenant_section_PAYMENTS").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onAllNodes(hasText("الإيصال PDF")).onFirst().performClick()
+        val receiptTag = "tenant_payment_receipt_100"
+        runCatching {
+            composeTestRule.onAllNodes(hasScrollToIndexAction()).onFirst()
+                .performScrollToNode(hasTestTag(receiptTag))
+        }
+        composeTestRule.onNodeWithTag(receiptTag).performClick()
         assertTrue(tenantReceiptExported)
     }
 

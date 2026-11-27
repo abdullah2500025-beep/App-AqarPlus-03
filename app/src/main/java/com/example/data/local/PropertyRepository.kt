@@ -23,6 +23,7 @@ import com.example.domain.payments.LegacyScheduleReconciler
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.OverpaymentHandlingPolicy
 import com.example.domain.payments.PartialFinalInstallmentPolicy
+import com.example.domain.payments.PaymentBondClassifier
 import com.example.domain.payments.PortfolioCollectionMetrics
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.payments.ScheduleAmountMode
@@ -34,10 +35,16 @@ import com.example.forms.DraftManager
 import com.example.forms.DraftUpsertRequest
 import com.example.localization.localizedLabel
 import com.example.notifications.NotificationPlanner
+import com.example.storage.BatchOptimizationReport
+import com.example.storage.FileOptimizationEngine
+import com.example.storage.OrphanFileCandidate
+import com.example.storage.StorageOptimizationStats
 import com.example.utils.BackupManager
 import com.example.utils.BackupSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -105,6 +112,13 @@ data class FailedMediaPick(
 data class MediaBatchCopyResult(
     val copiedItems: List<CopiedMediaItem>,
     val failedItems: List<FailedMediaPick>
+)
+
+data class LegacyBondReclassificationReport(
+    val scannedCount: Int = 0,
+    val reclassifiedCount: Int = 0,
+    val clearedCodeCount: Int = 0,
+    val preservedAmbiguousCount: Int = 0
 )
 
 class PropertyRepository(
@@ -1037,13 +1051,24 @@ class PropertyRepository(
         applyCancellationFee: Boolean
     ) = vacateTenantUnit(tenant, "", applyCancellationFee)
 
+    private suspend fun resolveCurrentIssuerNameLocked(): String {
+        val currentUser = userAccountDao.getCurrentUserOnce()?.fullName?.trim().orEmpty()
+        if (currentUser.isNotBlank()) return currentUser
+        val settings = settingsDataStore.settingsFlow.first()
+        return settings.ownerName.trim()
+    }
+
     suspend fun savePayment(payment: PaymentEntity): Long {
         return database.withTransaction {
-            val normalized = if (payment.receiptNumber.isBlank()) {
-                payment.copy(receiptNumber = generateReceiptNumber("REC"))
+            val issuer = if (payment.statusEnum == PaymentStatus.PAID && payment.issuedByName.isBlank()) {
+                resolveCurrentIssuerNameLocked()
             } else {
-                payment
+                payment.issuedByName
             }
+            val normalized = payment.copy(
+                receiptNumber = if (payment.receiptNumber.isBlank()) generateReceiptNumber("REC") else payment.receiptNumber,
+                issuedByName = issuer
+            )
             val savedId = if (normalized.id == 0L) {
                 paymentDao.insertPayment(normalized)
             } else {
@@ -1062,9 +1087,11 @@ class PropertyRepository(
 
     suspend fun markPaymentPaid(payment: PaymentEntity) {
         database.withTransaction {
+            val issuer = if (payment.issuedByName.isBlank()) resolveCurrentIssuerNameLocked() else payment.issuedByName
             val updated = payment.copy(
                 status = PaymentStatus.PAID.name,
                 paidDateMillis = System.currentTimeMillis(),
+                issuedByName = issuer,
                 isManuallyEdited = payment.isManuallyEdited || payment.sourceSystem == "MICROSOFT_TODO"
             )
             paymentDao.updatePayment(updated)
@@ -1134,9 +1161,11 @@ class PropertyRepository(
                 resolvedSources.size == 1 && !isSettlingDebtOnly && primary.receiptNumber.isNotBlank() -> primary.receiptNumber
                 else -> generateReceiptNumber("REC")
             }
+            val singleSourceCategory = resolvedSources.map { it.category }.distinct().singleOrNull()
             val unifiedCategory = when {
                 resolvedSources.size == 1 && !isSettlingDebtOnly -> primary.category
                 isSettlingDebtOnly -> PaymentCategory.DEBT.name
+                singleSourceCategory != null -> singleSourceCategory
                 resolvedSources.all { it.category == PaymentCategory.RENT.name } -> PaymentCategory.RENT.name
                 else -> PaymentCategory.OTHER_FEE.name
             }
@@ -1183,6 +1212,60 @@ class PropertyRepository(
                 if (names.size <= 1) primary.tenantNameSnapshot else names.joinToString(" • ")
             }
 
+            // Resolve linked installment metadata cleanly ONLY for contract rent payments or
+            // remainder debts tied to a contract rent installment. Brokerage fees, security deposits,
+            // and other extra fees MUST NEVER receive schedule installment codes or indices.
+            val schedulesById = paymentScheduleDao.getAllSchedulesOnce().associateBy { it.id }
+            val tenantInstallments = singleTenantId?.let {
+                scheduledInstallmentDao.getInstallmentsForTenantOnce(it)
+                    .filter { inst -> inst.status != InstallmentStatus.CANCELLED.name }
+            }.orEmpty()
+            val primaryDueIso = RiyadhDate.fromEpochMillis(primary.dueDateMillis).toIsoDate()
+            val candidateLinkedInstallment = primary.installmentId?.let { iid ->
+                scheduledInstallmentDao.getByIdOnce(iid)
+            } ?: resolvedSources.firstNotNullOfOrNull { src ->
+                tenantInstallments.firstOrNull { inst ->
+                    (src.id > 0L && inst.legacyPaymentId == src.id) ||
+                        (src.category == PaymentCategory.RENT.name &&
+                            inst.category == PaymentCategory.RENT.name &&
+                            RiyadhDate.fromEpochMillis(src.dueDateMillis).toIsoDate() == inst.dueDateIso)
+                }
+            } ?: if (primary.category == PaymentCategory.RENT.name) {
+                tenantInstallments.firstOrNull {
+                    it.category == PaymentCategory.RENT.name && it.dueDateIso == primaryDueIso
+                }
+            } else null
+
+            val allowContractSequenceLink = PaymentBondClassifier.canCategoryCarryContractSequence(
+                category = PaymentCategory.entries.find { it.name == unifiedCategory } ?: primary.categoryEnum,
+                linkedInstallment = candidateLinkedInstallment
+            )
+            val linkedInstallment = if (allowContractSequenceLink) {
+                candidateLinkedInstallment?.takeIf { PaymentBondClassifier.isContractScheduleInstallment(it) }
+            } else null
+            val resolvedScheduleId = if (allowContractSequenceLink) {
+                primary.scheduleId ?: linkedInstallment?.scheduleId
+            } else null
+            val resolvedInstallmentId = if (allowContractSequenceLink) {
+                primary.installmentId ?: linkedInstallment?.id
+            } else null
+            val resolvedInstallmentCode = if (allowContractSequenceLink) {
+                when {
+                    linkedInstallment != null -> {
+                        val sch = (linkedInstallment.scheduleId ?: resolvedScheduleId)?.let { schedulesById[it] }
+                        val seq = sch?.planSequence ?: 0
+                        if (seq > 0 && linkedInstallment.periodIndex > 0) {
+                            "$seq/${linkedInstallment.periodIndex}"
+                        } else {
+                            primary.installmentCode
+                        }
+                    }
+                    primary.installmentCode.isNotBlank() -> primary.installmentCode
+                    else -> ""
+                }
+            } else ""
+            val issuerName = primary.issuedByName.ifBlank { resolveCurrentIssuerNameLocked() }
+
             val updatedPrimary = primary.copy(
                 receiptNumber = unifiedReceiptNumber,
                 tenantId = singleTenantId,
@@ -1193,7 +1276,11 @@ class PropertyRepository(
                 status = PaymentStatus.PAID.name,
                 paymentMethod = paymentMethod.name,
                 notes = combinedNotes,
-                isManuallyEdited = primary.isManuallyEdited || primary.sourceSystem == "MICROSOFT_TODO"
+                isManuallyEdited = primary.isManuallyEdited || primary.sourceSystem == "MICROSOFT_TODO",
+                scheduleId = resolvedScheduleId,
+                installmentId = resolvedInstallmentId,
+                installmentCode = resolvedInstallmentCode,
+                issuedByName = issuerName
             )
             val savedReceipt = if (updatedPrimary.id == 0L) {
                 val newId = paymentDao.insertPayment(updatedPrimary)
@@ -1250,7 +1337,11 @@ class PropertyRepository(
                     status = debtStatus,
                     paymentMethod = paymentMethod.name,
                     notes = debtNotes,
-                    createdAt = now
+                    createdAt = now,
+                    scheduleId = resolvedScheduleId,
+                    installmentId = resolvedInstallmentId,
+                    installmentCode = resolvedInstallmentCode,
+                    issuedByName = issuerName
                 )
                 val debtId = paymentDao.insertPayment(debtDraft)
                 debtDraft.copy(id = debtId)
@@ -1299,7 +1390,8 @@ class PropertyRepository(
             if (remainingOnInst <= 0L) continue
 
             val matchesSource = settledSources.any { src ->
-                (src.id > 0L && inst.legacyPaymentId == src.id) ||
+                (src.installmentId != null && src.installmentId == inst.id) ||
+                    (src.id > 0L && inst.legacyPaymentId == src.id) ||
                     (src.category == inst.category &&
                         RiyadhDate.fromEpochMillis(src.dueDateMillis).toIsoDate() == inst.dueDateIso)
             }
@@ -1379,6 +1471,152 @@ class PropertyRepository(
 
     suspend fun deletePayment(payment: PaymentEntity) {
         paymentDao.deletePayment(payment)
+    }
+
+    data class PaymentReversalResult(
+        val paymentId: Long,
+        val wasPaid: Boolean,
+        val updatedPayment: PaymentEntity?,
+        val deletedUnpaid: Boolean,
+        val reversedTransactionsCount: Int,
+        val updatedInstallmentsCount: Int
+    )
+
+    suspend fun revertPaymentTransaction(
+        payment: PaymentEntity,
+        reason: String,
+        languageCode: String = "ar"
+    ): PaymentReversalResult {
+        return database.withTransaction {
+            val isEn = languageCode == "en"
+            val now = System.currentTimeMillis()
+            val cleanReason = reason.trim()
+            val current = paymentDao.getAllPaymentsOnce().find { it.id == payment.id } ?: payment
+
+            val matchingTxs = if (current.id > 0L) {
+                val byLegacyId = paymentCollectionDao.getByLegacyPaymentIdOnce(current.id)
+                val byKeys = if (byLegacyId.isEmpty()) {
+                    paymentCollectionDao.getAllCollectionsOnce().filter { tx ->
+                        tx.legacyPaymentId == current.id ||
+                            tx.transactionKey == "LEGACY_TX_${current.id}" ||
+                            tx.transactionKey.startsWith("UNIFIED_TX_${current.id}_")
+                    }
+                } else {
+                    byLegacyId
+                }
+                byKeys.distinctBy { it.id }
+            } else {
+                emptyList()
+            }
+
+            val affectedInstallmentIds = mutableSetOf<Long>()
+            current.installmentId?.let { affectedInstallmentIds.add(it) }
+            matchingTxs.mapNotNull { it.installmentId }.forEach { affectedInstallmentIds.add(it) }
+
+            for (tx in matchingTxs) {
+                paymentCollectionDao.deleteById(tx.id)
+            }
+
+            var updatedInstallmentsCount = 0
+            val today = RiyadhDate.today(now)
+            for (instId in affectedInstallmentIds) {
+                val inst = scheduledInstallmentDao.getByIdOnce(instId) ?: continue
+                if (inst.status == InstallmentStatus.CANCELLED.name) continue
+                val newSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+                val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                    inst.toDomain().copy(collectedHalalas = newSum),
+                    today
+                )
+                scheduledInstallmentDao.updateInstallment(
+                    inst.copy(
+                        collectedHalalas = newSum,
+                        status = resolvedStatus.name,
+                        updatedAtMillis = now
+                    )
+                )
+                updatedInstallmentsCount++
+            }
+
+            val firstAffectedInst = affectedInstallmentIds.firstOrNull()?.let { scheduledInstallmentDao.getByIdOnce(it) }
+            val resolvedScheduleKey = firstAffectedInst?.scheduleKey
+                ?: current.installmentCode.ifBlank { "PAY_${current.id}" }
+
+            if (current.statusEnum == PaymentStatus.PAID) {
+                val revertedStatus = resolveUnpaidPaymentStatus(current.dueDateMillis, now)
+                val reversalAuditLine = when {
+                    isEn && cleanReason.isNotBlank() -> "Reversed / Refunded: $cleanReason"
+                    isEn -> "Reversed / Refunded"
+                    cleanReason.isNotBlank() -> "تراجع عن التحصيل / استرداد: $cleanReason"
+                    else -> "تراجع عن التحصيل / استرداد"
+                }
+                val updatedNotes = listOf(current.notes.trim(), reversalAuditLine)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                val reverted = current.copy(
+                    status = revertedStatus.name,
+                    paidDateMillis = null,
+                    notes = updatedNotes,
+                    isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
+                )
+                if (reverted.id > 0L) {
+                    paymentDao.updatePayment(reverted)
+                }
+
+                contractScheduleAuditDao.insertAuditLog(
+                    ContractScheduleAuditLogEntity(
+                        auditKey = "AUDIT:REV:${current.id}:$now",
+                        tenantId = current.tenantId,
+                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
+                        scheduleKey = resolvedScheduleKey,
+                        actionType = "REVERSE_PAYMENT_COLLECTION",
+                        reason = reversalAuditLine,
+                        previousValuesSummary = "status=PAID,amount=${current.amount},txs=${matchingTxs.size}",
+                        newValuesSummary = "status=${revertedStatus.name},paidDate=null,updatedInsts=$updatedInstallmentsCount",
+                        createdAtMillis = now
+                    )
+                )
+
+                PaymentReversalResult(
+                    paymentId = current.id,
+                    wasPaid = true,
+                    updatedPayment = reverted,
+                    deletedUnpaid = false,
+                    reversedTransactionsCount = matchingTxs.size,
+                    updatedInstallmentsCount = updatedInstallmentsCount
+                )
+            } else {
+                if (current.id > 0L) {
+                    paymentDao.deletePayment(current)
+                }
+                val cancelAuditLine = when {
+                    isEn && cleanReason.isNotBlank() -> "Cancelled unpaid receipt ${current.receiptNumber}: $cleanReason"
+                    isEn -> "Cancelled unpaid receipt ${current.receiptNumber}"
+                    cleanReason.isNotBlank() -> "إلغاء السند غير المدفوع ${current.receiptNumber}: $cleanReason"
+                    else -> "إلغاء السند غير المدفوع ${current.receiptNumber}"
+                }
+                contractScheduleAuditDao.insertAuditLog(
+                    ContractScheduleAuditLogEntity(
+                        auditKey = "AUDIT:CANCEL_PAY:${current.id}:$now",
+                        tenantId = current.tenantId,
+                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
+                        scheduleKey = resolvedScheduleKey,
+                        actionType = "CANCEL_UNPAID_PAYMENT",
+                        reason = cancelAuditLine,
+                        previousValuesSummary = "status=${current.status},amount=${current.amount}",
+                        newValuesSummary = "deleted=true,updatedInsts=$updatedInstallmentsCount",
+                        createdAtMillis = now
+                    )
+                )
+                PaymentReversalResult(
+                    paymentId = current.id,
+                    wasPaid = false,
+                    updatedPayment = null,
+                    deletedUnpaid = true,
+                    reversedTransactionsCount = matchingTxs.size,
+                    updatedInstallmentsCount = updatedInstallmentsCount
+                )
+            }
+        }
     }
 
     /**
@@ -1860,6 +2098,31 @@ class PropertyRepository(
                 )
             )
         }
+        val depositAlreadyPaid = existingPaid.any { p ->
+            p.id !in matchedPaidIds &&
+                PaymentBondClassifier.classifyPayment(p).effectiveCategory == PaymentCategory.SECURITY_DEPOSIT
+        }
+        if (savedTenant.securityDeposit > 0.0 &&
+            !depositAlreadyPaid &&
+            !isAlreadyCoveredByPaid(PaymentCategory.SECURITY_DEPOSIT.name, savedTenant.leaseStartMillis)
+        ) {
+            newPayments.add(
+                PaymentEntity(
+                    receiptNumber = generateReceiptNumber("DEP"),
+                    tenantId = savedTenant.id,
+                    tenantNameSnapshot = savedTenant.fullName,
+                    propertyId = savedTenant.propertyId ?: unit?.propertyId,
+                    propertyNameSnapshot = propName,
+                    unitId = savedTenant.unitId,
+                    unitNumberSnapshot = unitNum,
+                    category = PaymentCategory.SECURITY_DEPOSIT.name,
+                    amount = savedTenant.securityDeposit,
+                    dueDateMillis = savedTenant.leaseStartMillis,
+                    status = resolveUnpaidPaymentStatus(savedTenant.leaseStartMillis, now).name,
+                    notes = if (isEn) "Contract security deposit" else "مبلغ التأمين للعقد"
+                )
+            )
+        }
 
         if (savedTenant.cycleEnum == PaymentCycle.CUSTOM && sortedCustomItems.isNotEmpty()) {
             sortedCustomItems.forEachIndexed { idx, item ->
@@ -2009,10 +2272,16 @@ class PropertyRepository(
                 nowMillis = now
             )
             if (outcome is ScheduleModificationOutcome.Success) {
+                val effectivePlanSeq = if (targetSchedule.planSequence > 0) {
+                    targetSchedule.planSequence
+                } else {
+                    (paymentScheduleDao.getMaxPlanSequenceOnce() + 1).coerceAtLeast(1)
+                }
                 val updatedScheduleEntity = outcome.updatedSchedule.toEntity().let {
-                    if (hasAnyCollected) it.copy(id = targetSchedule.id)
+                    if (hasAnyCollected) it.copy(id = targetSchedule.id, planSequence = effectivePlanSeq)
                     else it.copy(
                         id = targetSchedule.id,
+                        planSequence = effectivePlanSeq,
                         leaseStartMillis = savedTenant.leaseStartMillis,
                         anchorDayOfMonth = RiyadhDate.fromEpochMillis(effectiveBoundaryMillis).dayOfMonth
                     )
@@ -2048,6 +2317,12 @@ class PropertyRepository(
                         )
                     }
                 }
+                linkTenantPaymentsToScheduleInstallmentsLocked(
+                    tenantId = savedTenant.id,
+                    scheduleId = targetSchedule.id,
+                    planSequence = effectivePlanSeq,
+                    installments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
+                )
                 contractScheduleAuditDao.insertAuditLog(outcome.auditEntry.toEntity(resolvedScheduleId = targetSchedule.id))
             }
         }
@@ -2083,8 +2358,7 @@ class PropertyRepository(
         val scheduleKey = "TENANT_${tenant.id}"
         if (paymentScheduleDao.getByScheduleKey(scheduleKey) != null) return
         val rentHalalas = MoneyHalala.toHalalas(tenant.rentAmount.coerceAtLeast(0.0))
-        val feeHalalas = MoneyHalala.toHalalas(tenant.brokerageFee.coerceAtLeast(0.0))
-        if (rentHalalas <= 0L && feeHalalas <= 0L && customItems.isEmpty()) return
+        if (rentHalalas <= 0L && customItems.isEmpty()) return
 
         val plan = InstallmentScheduleGenerator.generate(
             ScheduleGenerationRequest(
@@ -2110,16 +2384,155 @@ class PropertyRepository(
                         label = it.label
                     )
                 },
-                brokerageFeeHalalas = feeHalalas,
+                brokerageFeeHalalas = 0L,
                 languageCode = languageCode
             )
         )
         if (!plan.isValid || plan.installments.isEmpty()) return
-        val scheduleId = paymentScheduleDao.insertSchedule(plan.schedule.toEntity())
+        val nextPlanSeq = (paymentScheduleDao.getMaxPlanSequenceOnce() + 1).coerceAtLeast(1)
+        val scheduleId = paymentScheduleDao.insertSchedule(
+            plan.schedule.toEntity().copy(planSequence = nextPlanSeq)
+        )
         val now = System.currentTimeMillis()
+        val insertedInstallments = mutableListOf<ScheduledInstallmentEntity>()
         for (inst in plan.installments) {
-            scheduledInstallmentDao.insertInstallment(
-                inst.toEntity(resolvedScheduleId = scheduleId, updatedAtMillis = now)
+            val entityDraft = inst.toEntity(resolvedScheduleId = scheduleId, updatedAtMillis = now)
+            val instId = scheduledInstallmentDao.insertInstallment(entityDraft)
+            insertedInstallments.add(entityDraft.copy(id = instId))
+        }
+        linkTenantPaymentsToScheduleInstallmentsLocked(
+            tenantId = tenant.id,
+            scheduleId = scheduleId,
+            planSequence = nextPlanSeq,
+            installments = insertedInstallments
+        )
+    }
+
+    private suspend fun linkTenantPaymentsToScheduleInstallmentsLocked(
+        tenantId: Long,
+        scheduleId: Long,
+        planSequence: Int,
+        installments: List<ScheduledInstallmentEntity>
+    ) {
+        if (planSequence <= 0 || installments.isEmpty()) return
+        val allTenantPayments = paymentDao.getPaymentsForTenantOnce(tenantId)
+        val contractRentPayments = allTenantPayments
+            .filter { it.category == PaymentCategory.RENT.name }
+        val activeContractInst = installments
+            .filter { PaymentBondClassifier.isContractScheduleInstallment(it) }
+            .sortedWith(compareBy({ it.periodIndex }, { it.dueDateMillis }, { it.id }))
+
+        // Clear any stale schedule/installment code on non-contract fee/deposit payments for this tenant
+        for (pay in allTenantPayments) {
+            if (pay.categoryEnum in setOf(
+                    PaymentCategory.BROKERAGE_FEE,
+                    PaymentCategory.SECURITY_DEPOSIT,
+                    PaymentCategory.CANCELLATION_FEE,
+                    PaymentCategory.OTHER_FEE
+                ) && (pay.installmentCode.isNotBlank() || pay.scheduleId != null || pay.installmentId != null)
+            ) {
+                paymentDao.updatePayment(
+                    pay.copy(
+                        scheduleId = null,
+                        installmentId = null,
+                        installmentCode = ""
+                    )
+                )
+            }
+        }
+
+        if (contractRentPayments.isEmpty() || activeContractInst.isEmpty()) return
+
+        for (pay in contractRentPayments) {
+            val dueIso = RiyadhDate.fromEpochMillis(pay.dueDateMillis).toIsoDate()
+            val matchedInst = pay.installmentId?.let { id -> activeContractInst.firstOrNull { it.id == id } }
+                ?: activeContractInst.firstOrNull { it.legacyPaymentId == pay.id }
+                ?: activeContractInst.firstOrNull { it.category == pay.category && it.dueDateIso == dueIso }
+                ?: activeContractInst.firstOrNull {
+                    it.category == pay.category &&
+                        kotlin.math.abs(it.dueDateMillis - pay.dueDateMillis) <= 43_200_000L
+                }
+            if (matchedInst != null) {
+                val contractIndex = activeContractInst.indexOfFirst { it.id == matchedInst.id } + 1
+                val code = "$planSequence/$contractIndex"
+                if (pay.scheduleId != scheduleId ||
+                    pay.installmentId != matchedInst.id ||
+                    pay.installmentCode != code
+                ) {
+                    paymentDao.updatePayment(
+                        pay.copy(
+                            scheduleId = scheduleId,
+                            installmentId = matchedInst.id,
+                            installmentCode = code
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Inspects existing payment records non-destructively to:
+     * 1) Strip erroneous contract installment codes/links from brokerage fees, security deposits, and other fees.
+     * 2) Safely reclassify legacy records whose notes/relations unambiguously identify them as
+     *    security deposit or brokerage/cancellation fee (without touching ambiguous records or deleting anything).
+     */
+    suspend fun reclassifyLegacyFeeBondsSafely(): LegacyBondReclassificationReport {
+        return database.withTransaction {
+            val allPayments = paymentDao.getAllPaymentsOnce()
+            val installmentsById = scheduledInstallmentDao.getAllInstallmentsOnce().associateBy { it.id }
+            var reclassified = 0
+            var clearedCodes = 0
+            var ambiguousPreserved = 0
+
+            for (pay in allPayments) {
+                val cls = PaymentBondClassifier.classifyPayment(pay, installmentsById)
+                if (!cls.isContractInstallment) {
+                    val newCategory = if (cls.wasReclassifiedFromLegacy) {
+                        cls.effectiveCategory.name
+                    } else {
+                        pay.category
+                    }
+                    val keepDebtInstLink = pay.categoryEnum == PaymentCategory.DEBT &&
+                        pay.installmentId != null &&
+                        installmentsById[pay.installmentId] != null
+                    val newScheduleId = if (keepDebtInstLink) pay.scheduleId else null
+                    val newInstallmentId = if (keepDebtInstLink) pay.installmentId else null
+                    val newInstallmentCode = ""
+
+                    val categoryChanged = newCategory != pay.category
+                    val codeCleared = pay.installmentCode != newInstallmentCode ||
+                        newScheduleId != pay.scheduleId ||
+                        newInstallmentId != pay.installmentId
+
+                    if (categoryChanged || codeCleared) {
+                        paymentDao.updatePayment(
+                            pay.copy(
+                                category = newCategory,
+                                scheduleId = newScheduleId,
+                                installmentId = newInstallmentId,
+                                installmentCode = newInstallmentCode
+                            )
+                        )
+                        if (categoryChanged) reclassified++
+                        if (codeCleared) clearedCodes++
+                    } else if (pay.categoryEnum == PaymentCategory.ADVANCE && pay.notes.isNotBlank()) {
+                        ambiguousPreserved++
+                    }
+                } else if (pay.categoryEnum == PaymentCategory.RENT &&
+                    pay.installmentId == null &&
+                    pay.scheduleId == null &&
+                    pay.notes.isNotBlank()
+                ) {
+                    ambiguousPreserved++
+                }
+            }
+
+            LegacyBondReclassificationReport(
+                scannedCount = allPayments.size,
+                reclassifiedCount = reclassified,
+                clearedCodeCount = clearedCodes,
+                preservedAmbiguousCount = ambiguousPreserved
             )
         }
     }
@@ -2137,15 +2550,24 @@ class PropertyRepository(
         val paymentDueIso = RiyadhDate.fromEpochMillis(payment.dueDateMillis).toIsoDate()
         val eligibleInstallments = payment.tenantId?.let { tid ->
             scheduledInstallmentDao.getInstallmentsForTenantOnce(tid)
-                .filter { it.status != InstallmentStatus.CANCELLED.name && it.category == payment.category }
+                .filter { inst ->
+                    inst.status != InstallmentStatus.CANCELLED.name &&
+                        (inst.category == payment.category ||
+                            (payment.categoryEnum == PaymentCategory.DEBT &&
+                                payment.installmentId != null &&
+                                inst.id == payment.installmentId))
+                }
                 .filter { inst ->
                     val alreadyAllocated = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
                     val remaining = (inst.expectedHalalas - alreadyAllocated).coerceAtLeast(0L)
-                    (inst.legacyPaymentId == payment.id || remaining == amountHalalas) &&
+                    (inst.legacyPaymentId == payment.id ||
+                        (payment.installmentId != null && inst.id == payment.installmentId) ||
+                        remaining == amountHalalas) &&
                         remaining >= amountHalalas
                 }
         }.orEmpty()
-        val candidateInstallment = eligibleInstallments.firstOrNull { it.legacyPaymentId == payment.id }
+        val candidateInstallment = eligibleInstallments.firstOrNull { payment.installmentId != null && it.id == payment.installmentId }
+            ?: eligibleInstallments.firstOrNull { it.legacyPaymentId == payment.id }
             ?: eligibleInstallments.firstOrNull { it.dueDateIso == paymentDueIso }
             ?: eligibleInstallments.firstOrNull()
 
@@ -2783,6 +3205,12 @@ class PropertyRepository(
         reportShowContractsSection = reportShowContractsSection
     )
 
+    suspend fun saveFullReceiptCustomization(settings: CompanySettings) =
+        settingsDataStore.saveFullReceiptCustomization(settings)
+
+    suspend fun restoreDefaultReceiptSettings() =
+        settingsDataStore.restoreDefaultReceiptSettings()
+
     suspend fun updateNotificationPreferences(
         notificationsEnabled: Boolean,
         notifyRentDue: Boolean,
@@ -2952,9 +3380,12 @@ class PropertyRepository(
                 )
             } else {
                 val scheduleIdByKey = linkedMapOf<String, Long>()
+                val scheduleIdByOldId = linkedMapOf<Long, Long>()
                 for (sch in snapshot.paymentSchedules) {
                     val rowId = paymentScheduleDao.insertSchedule(sch)
-                    scheduleIdByKey[sch.scheduleKey] = if (sch.id > 0L) sch.id else rowId
+                    val finalId = if (sch.id > 0L) sch.id else rowId
+                    scheduleIdByKey[sch.scheduleKey] = finalId
+                    if (sch.id > 0L) scheduleIdByOldId[sch.id] = finalId
                 }
 
                 val installmentIdByKey = linkedMapOf<String, Long>()
@@ -2967,6 +3398,19 @@ class PropertyRepository(
                     val finalId = if (inst.id > 0L) inst.id else insertedId
                     installmentIdByKey[inst.installmentKey] = finalId
                     if (inst.id > 0L) installmentIdByOldId[inst.id] = finalId
+                }
+
+                for (p in snapshot.payments) {
+                    val remappedScheduleId = p.scheduleId?.let { scheduleIdByOldId[it] ?: it }
+                    val remappedInstallmentId = p.installmentId?.let { installmentIdByOldId[it] ?: it }
+                    if (remappedScheduleId != p.scheduleId || remappedInstallmentId != p.installmentId) {
+                        paymentDao.updatePayment(
+                            p.copy(
+                                scheduleId = remappedScheduleId,
+                                installmentId = remappedInstallmentId
+                            )
+                        )
+                    }
                 }
 
                 midRestoreFailureHook?.invoke()
@@ -3145,33 +3589,19 @@ class PropertyRepository(
 
     suspend fun copyUriToInternalFile(uri: Uri, prefix: String): Pair<String, String>? =
         withContext(Dispatchers.IO) {
-            var destFile: File? = null
-            try {
-                AttachmentHelper.takePersistableReadPermissionIfPossible(context, uri)
-                val resolver = context.contentResolver
-                val displayName = queryDisplayName(uri)
-                val (ext, mimeType) = resolveExtensionAndMime(uri, prefix, displayName)
-                val dir = File(context.filesDir, "documents").apply { if (!exists()) mkdirs() }
-                val seq = fileSeq.incrementAndGet()
-                val shortId = UUID.randomUUID().toString().substring(0, 6)
-                val candidate = File(dir, "${prefix}_${System.currentTimeMillis()}_${seq}_$shortId.$ext")
-                destFile = candidate
-
-                val copiedBytes = resolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(candidate).use { output ->
-                        input.copyTo(output)
-                    }
-                } ?: return@withContext null
-
-                if (copiedBytes <= 0L || !candidate.exists() || candidate.length() <= 0L) {
-                    candidate.delete()
-                    return@withContext null
-                }
-                candidate.absolutePath to mimeType
-            } catch (_: Exception) {
-                destFile?.let { if (it.exists() && it.length() == 0L) it.delete() }
-                null
-            }
+            val prefs = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
+            val autoOptimize = prefs?.autoOptimizeMediaOnImport ?: true
+            val encryptLocal = prefs?.compressBeforeEncryptLocal ?: false
+            val result = FileOptimizationEngine.ingestUri(
+                context = context,
+                db = database,
+                uri = uri,
+                prefix = prefix,
+                subDirName = "documents",
+                autoOptimize = autoOptimize,
+                compressBeforeEncrypt = encryptLocal
+            ) ?: return@withContext null
+            result.filePath to result.mimeType
         }
 
     suspend fun copyOrderedMediaUris(
@@ -3184,11 +3614,12 @@ class PropertyRepository(
             val copied = mutableListOf<CopiedMediaItem>()
             val failed = mutableListOf<FailedMediaPick>()
             val resolver = context.contentResolver
-            val dir = File(context.filesDir, "documents").apply { if (!exists()) mkdirs() }
+            val prefs = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
+            val autoOptimize = prefs?.autoOptimizeMediaOnImport ?: true
+            val encryptLocal = prefs?.compressBeforeEncryptLocal ?: false
 
-            for ((index, uri) in uris.withIndex()) {
+            for (uri in uris) {
                 val displayName = queryDisplayName(uri)
-                var destFile: File? = null
                 try {
                     val rawMime = resolver.getType(uri).orEmpty().lowercase()
                     val (ext, effectiveMime) = resolveExtensionAndMime(uri, defaultPrefix, displayName)
@@ -3213,41 +3644,24 @@ class PropertyRepository(
                     }
 
                     val itemPrefix = if (isVideo) "offer_vid" else "offer_img"
-                    val seq = fileSeq.incrementAndGet()
-                    val shortId = UUID.randomUUID().toString().substring(0, 6)
-                    val candidate = File(dir, "${itemPrefix}_${System.currentTimeMillis()}_${index}_$seq-$shortId.$ext")
-                    destFile = candidate
+                    val ingested = FileOptimizationEngine.ingestUri(
+                        context = context,
+                        db = database,
+                        uri = uri,
+                        prefix = itemPrefix,
+                        subDirName = "documents",
+                        autoOptimize = autoOptimize,
+                        compressBeforeEncrypt = encryptLocal
+                    )
 
-                    val stream = resolver.openInputStream(uri)
-                    if (stream == null) {
+                    if (ingested == null) {
                         failed.add(
                             FailedMediaPick(
                                 displayName = displayName,
                                 reason = if (isEn) {
-                                    "Unable to open file \"$displayName\" from device"
+                                    "File \"$displayName\" is empty or unreadable"
                                 } else {
-                                    "تعذر فتح الملف «$displayName» للقراءة من الجهاز"
-                                }
-                            )
-                        )
-                        continue
-                    }
-
-                    val copiedBytes = stream.use { input ->
-                        FileOutputStream(candidate).use { output ->
-                            input.copyTo(output)
-                        }
-                    }
-
-                    if (copiedBytes <= 0L || !candidate.exists() || candidate.length() <= 0L) {
-                        candidate.delete()
-                        failed.add(
-                            FailedMediaPick(
-                                displayName = displayName,
-                                reason = if (isEn) {
-                                    "File \"$displayName\" is empty or corrupted (0 bytes)"
-                                } else {
-                                    "الملف «$displayName» فارغ أو تالف (0 بايت)"
+                                    "الملف «$displayName» فارغ أو تعذر قراءته"
                                 }
                             )
                         )
@@ -3256,14 +3670,13 @@ class PropertyRepository(
 
                     copied.add(
                         CopiedMediaItem(
-                            filePath = candidate.absolutePath,
-                            mimeType = effectiveMime,
+                            filePath = ingested.filePath,
+                            mimeType = ingested.mimeType,
                             displayName = displayName,
                             isVideo = isVideo
                         )
                     )
                 } catch (e: SecurityException) {
-                    destFile?.delete()
                     failed.add(
                         FailedMediaPick(
                             displayName = displayName,
@@ -3275,7 +3688,6 @@ class PropertyRepository(
                         )
                     )
                 } catch (e: Exception) {
-                    destFile?.delete()
                     failed.add(
                         FailedMediaPick(
                             displayName = displayName,
@@ -3290,6 +3702,40 @@ class PropertyRepository(
             }
             MediaBatchCopyResult(copiedItems = copied, failedItems = failed)
         }
+
+    suspend fun getStorageOptimizationStats(includeOrphanScan: Boolean = true): StorageOptimizationStats {
+        val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrElse { CompanySettings() }
+        return FileOptimizationEngine.computeStorageDashboardStats(context, database, settings, includeOrphanScan)
+    }
+
+    suspend fun optimizeExistingFiles(): BatchOptimizationReport {
+        val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrElse { CompanySettings() }
+        return FileOptimizationEngine.optimizeExistingManagedFiles(context, database, settings)
+    }
+
+    suspend fun scanOrphanFiles(): List<OrphanFileCandidate> {
+        val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrElse { CompanySettings() }
+        return FileOptimizationEngine.scanOrphanFiles(context, database, settings)
+    }
+
+    suspend fun cleanOrphanFiles(paths: List<String>): Int {
+        val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrElse { CompanySettings() }
+        return FileOptimizationEngine.cleanOrphanFiles(context, database, settings, paths)
+    }
+
+    suspend fun clearNonCriticalCaches(): Long = FileOptimizationEngine.clearNonCriticalCaches(context)
+
+    suspend fun safeDeleteFileIfUnreferenced(path: String): Boolean {
+        val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrElse { CompanySettings() }
+        return FileOptimizationEngine.safeDeleteFileIfUnreferenced(context, database, settings, path)
+    }
+
+    suspend fun updateStorageOptimizationPrefs(
+        autoOptimizeMediaOnImport: Boolean,
+        compressBeforeEncryptLocal: Boolean
+    ) {
+        settingsDataStore.updateStorageOptimizationPrefs(autoOptimizeMediaOnImport, compressBeforeEncryptLocal)
+    }
 
     suspend fun clearAllData() {
         database.withTransaction {
@@ -3317,6 +3763,7 @@ class PropertyRepository(
             tenantDao.deleteAll()
             unitDao.deleteAll()
             propertyDao.deleteAll()
+            database.managedFileDao().deleteAll()
         }
     }
 
@@ -3347,14 +3794,18 @@ class PropertyRepository(
             tenantDao.deleteAll()
             unitDao.deleteAll()
             propertyDao.deleteAll()
+            database.managedFileDao().deleteAll()
         }
         withContext(Dispatchers.IO) {
             File(context.filesDir, "documents").deleteRecursively()
             File(context.filesDir, "smart_form_attachments").deleteRecursively()
             File(context.filesDir, "ms_todo_attachments").deleteRecursively()
+            File(context.filesDir, "restored_backup_files").deleteRecursively()
+            File(context.filesDir, "thumbnails").deleteRecursively()
             File(context.filesDir, "custom_fonts").deleteRecursively()
             File(context.cacheDir, "reports").deleteRecursively()
             File(context.cacheDir, "backups").deleteRecursively()
+            File(context.cacheDir, "image_cache").deleteRecursively()
         }
         settingsDataStore.clearAllSettings()
     }
@@ -3617,7 +4068,7 @@ class PropertyRepository(
                         propertyNameSnapshot = "مجمع الياسمين فلل",
                         unitId = u4,
                         unitNumberSnapshot = "فيلا 4",
-                        category = PaymentCategory.ADVANCE.name,
+                        category = PaymentCategory.SECURITY_DEPOSIT.name,
                         amount = 5000.0,
                         dueDateMillis = nextMonth,
                         status = PaymentStatus.PENDING.name,

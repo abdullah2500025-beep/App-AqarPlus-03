@@ -38,9 +38,14 @@ import com.example.data.local.PaymentCategory
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
+import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.PaymentSequenceInfo
+import com.example.domain.receipts.DocumentLanguage
+import com.example.domain.receipts.ReceiptDocumentBuilder
+import com.example.domain.receipts.ReceiptTemplateType
 import com.example.localization.localizedLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -64,6 +69,8 @@ object ReportExporter {
     const val MIME_PDF = "application/pdf"
     const val MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     const val MIME_JSON = "application/json"
+    const val MIME_PNG = "image/png"
+    const val MIME_JPEG = "image/jpeg"
 
     private val shareMediaSeq = AtomicInteger(0)
 
@@ -199,7 +206,7 @@ object ReportExporter {
     private fun ensureReportsDir(context: Context): File =
         File(context.cacheDir, "reports").apply { if (!exists()) mkdirs() }
 
-    private fun createUniqueReportFile(
+    internal fun createUniqueReportFile(
         context: Context,
         prefix: String,
         suffix: String = "",
@@ -234,6 +241,7 @@ object ReportExporter {
         when (cat) {
             PaymentCategory.RENT -> "Rent"
             PaymentCategory.ADVANCE -> "Advance"
+            PaymentCategory.SECURITY_DEPOSIT -> "Security Deposit"
             PaymentCategory.BROKERAGE_FEE -> "Brokerage Fee"
             PaymentCategory.CANCELLATION_FEE -> "Early Termination"
             PaymentCategory.DEBT -> "Remaining Debt"
@@ -775,225 +783,99 @@ object ReportExporter {
         context: Context,
         settings: CompanySettings,
         payment: PaymentEntity,
-        tenantPhone: String = ""
+        tenantPhone: String = "",
+        sequenceInfo: PaymentSequenceInfo? = null,
+        tenant: TenantEntity? = null,
+        property: PropertyEntity? = null,
+        unit: UnitEntity? = null,
+        linkedInstallment: ScheduledInstallmentEntity? = null,
+        remainingBalanceAmount: Double = 0.0,
+        activeEmployeeName: String = "",
+        templateOverride: ReceiptTemplateType? = null,
+        languageOverride: DocumentLanguage? = null
     ): File = withContext(Dispatchers.IO) {
-        Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
-        val isRtl = settings.languageCode != "en"
-        val fonts = resolveReportFonts(context, settings)
-        val pdfDocument = PdfDocument()
-
-        try {
-            val templateStyle = settings.receiptTemplateStyle
-            val isMinimal = templateStyle == "MODERN_MINIMAL"
-            val isExecutive = templateStyle == "EXECUTIVE_BORDERED"
-
-            val headerBgColor = when {
-                isExecutive -> Color.parseColor("#1E293B")
-                isMinimal -> Color.parseColor("#F1F5F9")
-                else -> Color.parseColor("#146342")
-            }
-            val accentColor = when {
-                isExecutive -> Color.parseColor("#B45309")
-                else -> Color.parseColor("#146342")
-            }
-
-            val headerPaint = Paint().apply { color = headerBgColor }
-            val accentPaint = Paint().apply { color = accentColor }
-            val borderPaint = Paint().apply {
-                color = if (isExecutive) Color.parseColor("#B45309") else Color.parseColor("#CBD5E1")
-                style = Paint.Style.STROKE
-                strokeWidth = if (isExecutive) 2.5f else 1.5f
-            }
-            val titlePaint = makeTextPaint(
-                if (isMinimal) Color.parseColor("#0F172A") else Color.WHITE,
-                17f,
-                fonts.bold
+        val effectiveTenant = tenant ?: if (tenantPhone.isNotBlank()) {
+            TenantEntity(
+                id = payment.tenantId ?: 0L,
+                fullName = payment.tenantNameSnapshot,
+                primaryPhone = tenantPhone,
+                leaseStartMillis = 0L,
+                leaseEndMillis = 0L,
+                rentAmount = 0.0
             )
-            val subPaint = makeTextPaint(
-                when {
-                    isMinimal -> Color.parseColor("#475569")
-                    isExecutive -> Color.parseColor("#FDE68A")
-                    else -> Color.parseColor("#D1FAE5")
-                },
-                10.5f,
-                fonts.regular
+        } else null
+        val docData = ReceiptDocumentBuilder.build(
+            payment = payment,
+            settings = settings,
+            sequenceInfo = sequenceInfo,
+            tenant = effectiveTenant,
+            property = property,
+            unit = unit,
+            linkedInstallment = linkedInstallment,
+            remainingBalanceAmount = remainingBalanceAmount,
+            activeEmployeeName = activeEmployeeName,
+            templateOverride = templateOverride,
+            languageOverride = languageOverride
+        )
+        val safeReceipt = Formatters.sanitizeFileName(payment.receiptNumber, fallback = "Receipt")
+        val file = createUniqueReportFile(context, "AqarPlus_Receipt", safeReceipt, "pdf")
+        ReceiptCanvasRenderer.renderToPdfFile(
+            context = context,
+            settings = settings,
+            data = docData,
+            outputFile = file
+        )
+    }
+
+    suspend fun generateSingleReceiptImage(
+        context: Context,
+        settings: CompanySettings,
+        payment: PaymentEntity,
+        tenantPhone: String = "",
+        sequenceInfo: PaymentSequenceInfo? = null,
+        tenant: TenantEntity? = null,
+        property: PropertyEntity? = null,
+        unit: UnitEntity? = null,
+        linkedInstallment: ScheduledInstallmentEntity? = null,
+        remainingBalanceAmount: Double = 0.0,
+        activeEmployeeName: String = "",
+        templateOverride: ReceiptTemplateType? = null,
+        languageOverride: DocumentLanguage? = null,
+        asJpeg: Boolean = false
+    ): File = withContext(Dispatchers.IO) {
+        val effectiveTenant = tenant ?: if (tenantPhone.isNotBlank()) {
+            TenantEntity(
+                id = payment.tenantId ?: 0L,
+                fullName = payment.tenantNameSnapshot,
+                primaryPhone = tenantPhone,
+                leaseStartMillis = 0L,
+                leaseEndMillis = 0L,
+                rentAmount = 0.0
             )
-            val labelPaint = makeTextPaint(Color.parseColor("#64748B"), 10.5f, fonts.regular)
-            val valuePaint = makeTextPaint(Color.parseColor("#0F172A"), 11.5f, fonts.bold)
-            val footerPaint = makeTextPaint(Color.parseColor("#64748B"), 9.5f, fonts.regular)
-            val dividerPaint = Paint().apply {
-                color = Color.parseColor("#E2E8F0")
-                strokeWidth = 1f
-            }
-
-            val logoBitmap = if (settings.receiptShowLogo) loadBitmap(settings.logoPath) else null
-            val logoBoxSize = if (logoBitmap != null) 60f else 0f
-            val innerPad = 16f
-            val headerTextWidth = CONTENT_WIDTH - innerPad * 2 - (if (logoBitmap != null) logoBoxSize + 14f else 0f)
-            val headerTextLeft = if (isRtl) {
-                MARGIN + innerPad + (if (logoBitmap != null) logoBoxSize + 14f else 0f)
-            } else {
-                MARGIN + innerPad
-            }
-
-            val officeHeader = settings.officeName.ifBlank { if (isRtl) "سند قبض مالي" else "Payment Receipt" }
-            val receiptSub = if (isRtl) {
-                "سند رقم: ${Formatters.formatDisplayDigits(payment.receiptNumber)}  •  الحالة: ${statusLabel(payment.statusEnum, true)}"
-            } else {
-                "Receipt #: ${Formatters.formatDisplayDigits(payment.receiptNumber)}  •  Status: ${statusLabel(payment.statusEnum, false)}"
-            }
-            val taxLine = if (settings.receiptShowTaxInfo) {
-                listOfNotNull(
-                    settings.crNumber.takeIf { it.isNotBlank() }?.let {
-                        (if (isRtl) "س.ت: " else "CR: ") + Formatters.formatDisplayDigits(it)
-                    },
-                    settings.vatNumber.takeIf { it.isNotBlank() }?.let {
-                        (if (isRtl) "ر.ض: " else "VAT: ") + Formatters.formatDisplayDigits(it)
-                    },
-                    settings.companyPhone.takeIf { it.isNotBlank() }?.let {
-                        (if (isRtl) "هاتف: " else "Tel: ") + Formatters.formatDisplayDigits(it)
-                    }
-                ).joinToString("  |  ")
-            } else {
-                settings.companyPhone.takeIf { it.isNotBlank() }?.let {
-                    (if (isRtl) "هاتف: " else "Tel: ") + Formatters.formatDisplayDigits(it)
-                } ?: ""
-            }
-
-            val titleLayout = buildLayout(officeHeader, titlePaint, headerTextWidth, isRtl)
-            val subLayout = buildLayout(receiptSub, subPaint, headerTextWidth, isRtl)
-            val taxLayout = if (taxLine.isNotBlank()) buildLayout(taxLine, subPaint, headerTextWidth, isRtl) else null
-            val headerHeight = maxOf(
-                88f,
-                titleLayout.height + 4f + subLayout.height + (taxLayout?.let { it.height + 4f } ?: 0f) + innerPad * 2
-            )
-
-            val rows = buildList {
-                if (isRtl) {
-                    add("استلمنا من السيد / السادة:" to payment.tenantNameSnapshot.ifBlank { "-" })
-                    if (settings.receiptShowTenantPhone && tenantPhone.isNotBlank()) {
-                        add("رقم جوال المستأجر:" to Formatters.formatDisplayDigits(tenantPhone))
-                    }
-                    if (settings.receiptShowUnitDetails) {
-                        val unitDesc = listOf(payment.propertyNameSnapshot, payment.unitNumberSnapshot)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" - ")
-                            .ifBlank { "غير محدد" }
-                        add("العقار / الوحدة:" to unitDesc)
-                    }
-                    add("مبلغ وقدره:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
-                    add("وذلك عن:" to paymentCategoryLabel(payment.categoryEnum, true))
-                    add("طريقة الدفع:" to paymentMethodLabel(payment.methodEnum, true))
-                    add("تاريخ الاستحقاق:" to Formatters.formatDate(payment.dueDateMillis))
-                    add("تاريخ السداد:" to (payment.paidDateMillis?.let { Formatters.formatDate(it) } ?: "غير مسدد بعد"))
-                    if (settings.receiptShowNotes) {
-                        add("ملاحظات:" to payment.notes.ifBlank { "-" })
-                    }
-                } else {
-                    add("Received From:" to payment.tenantNameSnapshot.ifBlank { "-" })
-                    if (settings.receiptShowTenantPhone && tenantPhone.isNotBlank()) {
-                        add("Tenant Phone:" to Formatters.formatDisplayDigits(tenantPhone))
-                    }
-                    if (settings.receiptShowUnitDetails) {
-                        val unitDesc = listOf(payment.propertyNameSnapshot, payment.unitNumberSnapshot)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" - ")
-                            .ifBlank { "N/A" }
-                        add("Property / Unit:" to unitDesc)
-                    }
-                    add("Amount:" to Formatters.formatAmount(payment.amount, settings.currencySymbol))
-                    add("Category:" to paymentCategoryLabel(payment.categoryEnum, false))
-                    add("Payment Method:" to paymentMethodLabel(payment.methodEnum, false))
-                    add("Due Date:" to Formatters.formatDate(payment.dueDateMillis))
-                    add("Paid Date:" to (payment.paidDateMillis?.let { Formatters.formatDate(it) } ?: "Unpaid"))
-                    if (settings.receiptShowNotes) {
-                        add("Notes:" to payment.notes.ifBlank { "-" })
-                    }
-                }
-            }
-
-            val labelW = 148f
-            val valueW = CONTENT_WIDTH - innerPad * 2 - labelW - 12f
-            val measuredRows = rows.map { (label, value) ->
-                val lLayout = buildLayout(label, labelPaint, labelW, isRtl)
-                val vLayout = buildLayout(value, valuePaint, valueW, isRtl, Layout.Alignment.ALIGN_OPPOSITE)
-                Triple(lLayout, vLayout, maxOf(lLayout.height, vLayout.height) + 16f)
-            }
-
-            val footerNoteLayout = if (settings.receiptShowNotes && settings.receiptFooterNote.isNotBlank()) {
-                buildLayout(settings.receiptFooterNote, footerPaint, CONTENT_WIDTH - innerPad * 2, isRtl, Layout.Alignment.ALIGN_CENTER)
-            } else {
-                null
-            }
-
-            val bodyHeight = measuredRows.sumOf { it.third.toDouble() }.toFloat() + 24f +
-                (footerNoteLayout?.let { it.height + 20f } ?: 12f)
-            val cardHeight = maxOf(500f, headerHeight + bodyHeight)
-            val dynamicPageHeight = (MARGIN * 2 + cardHeight).toInt().coerceAtLeast(580)
-
-            val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, dynamicPageHeight, 1).create()
-            val page = pdfDocument.startPage(pageInfo)
-            val canvas = page.canvas
-
-            canvas.drawRoundRect(
-                RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + cardHeight),
-                14f,
-                14f,
-                borderPaint
-            )
-            canvas.drawRoundRect(
-                RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + headerHeight),
-                14f,
-                14f,
-                headerPaint
-            )
-            if (isMinimal || isExecutive) {
-                canvas.drawRect(MARGIN, MARGIN + headerHeight - 4f, PAGE_WIDTH - MARGIN, MARGIN + headerHeight + 1f, accentPaint)
-            }
-
-            if (logoBitmap != null) {
-                val logoLeft = if (isRtl) MARGIN + innerPad else PAGE_WIDTH - MARGIN - innerPad - logoBoxSize
-                val logoTop = MARGIN + (headerHeight - logoBoxSize) / 2f
-                canvas.drawBitmap(logoBitmap, null, RectF(logoLeft, logoTop, logoLeft + logoBoxSize, logoTop + logoBoxSize), null)
-                logoBitmap.recycle()
-            }
-
-            var hy = MARGIN + innerPad
-            drawLayout(canvas, titleLayout, headerTextLeft, hy)
-            hy += titleLayout.height + 4f
-            drawLayout(canvas, subLayout, headerTextLeft, hy)
-            hy += subLayout.height + 4f
-            if (taxLayout != null) {
-                drawLayout(canvas, taxLayout, headerTextLeft, hy)
-            }
-
-            var y = MARGIN + headerHeight + 16f
-            val labelLeft = if (isRtl) PAGE_WIDTH - MARGIN - innerPad - labelW else MARGIN + innerPad
-            val valueLeft = if (isRtl) MARGIN + innerPad else MARGIN + innerPad + labelW + 12f
-
-            measuredRows.forEachIndexed { idx, (lLayout, vLayout, rowH) ->
-                val textY = y + 6f
-                drawLayout(canvas, lLayout, labelLeft, textY)
-                drawLayout(canvas, vLayout, valueLeft, textY)
-                if (idx < measuredRows.lastIndex) {
-                    canvas.drawLine(MARGIN + innerPad, y + rowH - 2f, PAGE_WIDTH - MARGIN - innerPad, y + rowH - 2f, dividerPaint)
-                }
-                y += rowH
-            }
-
-            if (footerNoteLayout != null) {
-                y += 10f
-                drawLayout(canvas, footerNoteLayout, MARGIN + innerPad, y)
-            }
-
-            pdfDocument.finishPage(page)
-            val safeReceipt = Formatters.sanitizeFileName(payment.receiptNumber, fallback = "Receipt")
-            val file = createUniqueReportFile(context, "AqarPlus_Receipt", safeReceipt, "pdf")
-            FileOutputStream(file).use { pdfDocument.writeTo(it) }
-            file
-        } finally {
-            pdfDocument.close()
-        }
+        } else null
+        val docData = ReceiptDocumentBuilder.build(
+            payment = payment,
+            settings = settings,
+            sequenceInfo = sequenceInfo,
+            tenant = effectiveTenant,
+            property = property,
+            unit = unit,
+            linkedInstallment = linkedInstallment,
+            remainingBalanceAmount = remainingBalanceAmount,
+            activeEmployeeName = activeEmployeeName,
+            templateOverride = templateOverride,
+            languageOverride = languageOverride
+        )
+        val safeReceipt = Formatters.sanitizeFileName(payment.receiptNumber, fallback = "Receipt")
+        val ext = if (asJpeg) "jpg" else "png"
+        val file = createUniqueReportFile(context, "AqarPlus_Receipt", safeReceipt, ext)
+        ReceiptCanvasRenderer.renderToImageFile(
+            context = context,
+            settings = settings,
+            data = docData,
+            outputFile = file,
+            asJpeg = asJpeg
+        )
     }
 
     suspend fun generateContractsSummaryPdf(

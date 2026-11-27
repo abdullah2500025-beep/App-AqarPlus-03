@@ -608,8 +608,9 @@ class LegalActionsWorkflowRobolectricTest {
         val repList = composeTestRule.onAllNodes(hasScrollToIndexAction()).onFirst()
         repList.performScrollToNode(hasTestTag("reports_legal_summary_card"))
         composeTestRule.onNodeWithTag("reports_legal_summary_card").assertIsDisplayed()
-        repList.performScrollToNode(hasTestTag("reports_export_legal_pdf"))
-        composeTestRule.onNodeWithTag("reports_export_legal_pdf").performClick()
+        composeTestRule.onNodeWithTag("reports_topbar_export_share_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reports_export_legal_pdf").performScrollTo().performClick()
         assertTrue(legalReportExported)
     }
 }

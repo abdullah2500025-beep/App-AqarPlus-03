@@ -911,6 +911,7 @@ class PhaseEDraftsAndMigrationTest {
             raw.execSQL("DROP TABLE IF EXISTS `payment_collection_transactions`")
             raw.execSQL("DROP TABLE IF EXISTS `scheduled_installments`")
             raw.execSQL("DROP TABLE IF EXISTS `payment_schedules`")
+            raw.execSQL("DROP TABLE IF EXISTS `managed_files`")
             raw.execSQL("DROP TABLE IF EXISTS `form_drafts`")
             raw.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES (42, '${AppDatabase.EXPECTED_V12_IDENTITY_HASH}')")
             raw.version = 12
@@ -929,10 +930,10 @@ class PhaseEDraftsAndMigrationTest {
             assertFalse("Foreign key violation after v12->v13 migration", c.moveToFirst())
         }
 
-        // Verify latest v17 identity hash written after chaining v12 -> v13 -> v14 -> v15 -> v16 -> v17 cleanly
+        // Verify latest v19 identity hash written after chaining v12 -> ... -> v19 cleanly
         migratedSql.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
             assertTrue(c.moveToFirst())
-            assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, c.getString(0))
+            assertEquals(AppDatabase.EXPECTED_V19_IDENTITY_HASH, c.getString(0))
         }
 
         // Verify ALL 18 v12 tables preserved 100% of their rows

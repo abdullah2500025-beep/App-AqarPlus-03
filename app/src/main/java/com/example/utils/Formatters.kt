@@ -121,6 +121,16 @@ object Formatters {
         }
     }
 
+    fun formatFileSize(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1024L -> "${formatCount(safe.toInt())} B"
+            safe < 1024L * 1024L -> "${formatNumber(safe / 1024.0)} KB"
+            safe < 1024L * 1024L * 1024L -> "${formatNumber(safe / (1024.0 * 1024.0))} MB"
+            else -> "${formatNumber(safe / (1024.0 * 1024.0 * 1024.0))} GB"
+        }
+    }
+
     fun formatDisplayDigits(input: String): String {
         return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
             toEasternDigits(input)

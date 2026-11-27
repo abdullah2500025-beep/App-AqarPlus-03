@@ -120,6 +120,61 @@ class PaymentConfirmationAndDrawerTest {
     }
 
     @Test
+    fun `modal drawer stays closed and offscreen from frame 1 in RTL`() {
+        val state = MainUiState(
+            isReady = true,
+            isUnlocked = true,
+            settings = CompanySettings(languageCode = "ar")
+        )
+        var currentValueObserved: DrawerValue? = null
+        var targetValueObserved: DrawerValue? = null
+        var isOpenObserved = false
+
+        composeTestRule.mainClock.autoAdvance = false
+        composeTestRule.setContent {
+            EmeraldEstateTheme(languageCode = "ar") {
+                val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+                val scope = rememberCoroutineScope()
+
+                currentValueObserved = drawerState.currentValue
+                targetValueObserved = drawerState.targetValue
+                isOpenObserved = drawerState.isOpen
+
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    gesturesEnabled = true,
+                    drawerContent = {
+                        DashboardAlertsDrawerSheet(
+                            uiState = state,
+                            onCloseDrawer = { scope.launch { drawerState.close() } },
+                            onMarkPaymentPaid = {},
+                            onOpenFinancials = {},
+                            onAssignTenantToUnit = {},
+                            onOpenProperties = {},
+                            onOpenMarketing = {},
+                            isOpen = drawerState.isOpen
+                        )
+                    }
+                ) {
+                    androidx.compose.material3.Text("Main Content")
+                }
+            }
+        }
+        composeTestRule.mainClock.advanceTimeByFrame()
+        val frame1Bounds = composeTestRule.onNodeWithTag("drawer_marketing_button").fetchSemanticsNode().boundsInRoot
+        composeTestRule.mainClock.autoAdvance = true
+        composeTestRule.waitForIdle()
+        val settledBounds = composeTestRule.onNodeWithTag("drawer_marketing_button").fetchSemanticsNode().boundsInRoot
+
+        assertEquals(DrawerValue.Closed, currentValueObserved)
+        assertEquals(DrawerValue.Closed, targetValueObserved)
+        assertTrue(!isOpenObserved)
+        assertTrue("Expected drawer offscreen right on frame 1, was $frame1Bounds", frame1Bounds.left >= 412f)
+        assertTrue("Expected drawer offscreen right when settled, was $settledBounds", settledBounds.left >= 412f)
+        composeTestRule.onNodeWithTag("drawer_marketing_button").assertIsNotDisplayed()
+    }
+
+    @Test
     fun `repository confirmPaymentsUnified unifies batch with extras and creates debt on partial`() = runBlocking {
         val now = System.currentTimeMillis()
         val p1 = PaymentEntity(
@@ -217,7 +272,7 @@ class PaymentConfirmationAndDrawerTest {
                     payments = listOf(p1),
                     currency = "ر.س",
                     onDismiss = {},
-                    onConfirm = { _, extras, isPartial, paidAmount, method, notes ->
+                    onConfirm = { _, extras, isPartial, paidAmount, method, notes, _ ->
                         capturedExtras = extras
                         capturedPartial = isPartial
                         capturedPaid = paidAmount

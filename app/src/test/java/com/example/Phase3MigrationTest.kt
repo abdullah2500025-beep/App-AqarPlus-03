@@ -253,8 +253,8 @@ class Phase3MigrationTest {
             assertTrue(c.moveToFirst())
             c.getString(0)
         }
-        println("VERIFIED_V17_IDENTITY_HASH=$currentHash")
-        assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, currentHash)
+        println("VERIFIED_V19_IDENTITY_HASH=$currentHash")
+        assertEquals(AppDatabase.EXPECTED_V19_IDENTITY_HASH, currentHash)
 
         // Legacy tables 100% preserved
         assertEquals(1, migratedDb.paymentDao().getAllPaymentsOnce().size)
@@ -324,7 +324,14 @@ class Phase3MigrationTest {
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addCallback(AppDatabase.V14_INTEGRITY_CALLBACK)
-            .addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
+            .addMigrations(
+                AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
+                AppDatabase.MIGRATION_15_16,
+                AppDatabase.MIGRATION_16_17,
+                AppDatabase.MIGRATION_17_18,
+                AppDatabase.MIGRATION_18_19
+            )
             .allowMainThreadQueries()
             .build()
         val sqlDb = db.openHelper.writableDatabase
@@ -452,7 +459,7 @@ class Phase3MigrationTest {
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addCallback(AppDatabase.V14_INTEGRITY_CALLBACK)
-            .addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17)
+            .addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15, AppDatabase.MIGRATION_15_16, AppDatabase.MIGRATION_16_17, AppDatabase.MIGRATION_17_18, AppDatabase.MIGRATION_18_19)
             .allowMainThreadQueries()
             .build()
         val sqlDb = migratedDb.openHelper.writableDatabase
@@ -462,7 +469,7 @@ class Phase3MigrationTest {
             assertTrue(c.moveToFirst())
             c.getString(0)
         }
-        assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, currentHash)
+        assertEquals(AppDatabase.EXPECTED_V19_IDENTITY_HASH, currentHash)
 
         val props = migratedDb.propertyDao().getAllPropertiesOnce()
         val units = migratedDb.unitDao().getAllUnitsOnce()
@@ -565,7 +572,7 @@ class Phase3MigrationTest {
 
         sqlDb.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
             assertTrue(c.moveToFirst())
-            assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, c.getString(0))
+            assertEquals(AppDatabase.EXPECTED_V19_IDENTITY_HASH, c.getString(0))
         }
 
         // Existing rows preserved with expected v16 defaults
@@ -665,7 +672,7 @@ class Phase3MigrationTest {
 
         sqlDb.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
             assertTrue(c.moveToFirst())
-            assertEquals(AppDatabase.EXPECTED_V17_IDENTITY_HASH, c.getString(0))
+            assertEquals(AppDatabase.EXPECTED_V19_IDENTITY_HASH, c.getString(0))
         }
 
         val actionId = migratedDb.legalActionDao().insertLegalAction(
@@ -689,5 +696,79 @@ class Phase3MigrationTest {
         )
         assertEquals(1, migratedDb.legalActionDao().getAllLegalActionsOnce().size)
         assertEquals(1, migratedDb.legalActionEventDao().getEventsForActionOnce(actionId).size)
+    }
+
+    @Test
+    fun `migration 18 to 19 upgrades authentic v18 database to v19 creating managed_files table and preserving data`() = runBlocking {
+        val dbName = AppDatabase.DATABASE_NAME
+        context.deleteDatabase(dbName)
+        AppDatabase.resetInstanceForTest()
+
+        val startMs = dateMillis(2026, 1, 1)
+        val endMs = dateMillis(2026, 12, 31)
+        createAuthenticV13Database(dbName) { db ->
+            db.execSQL("INSERT INTO properties VALUES (1, 'مجمع التحسين', 'الرياض', 'APARTMENT_BUILDING', 2, 4, '', $startMs, '/tmp/prop18.jpg', 'DEFAULT', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO units VALUES (10, 1, '101', 'الأول', 'OCCUPIED', 3000.0, 'MONTHLY', '', '', '', '', NULL, '', NULL, 0)")
+            db.execSQL("INSERT INTO tenants VALUES (100, 'سالم المطيري', '0508889999', '', '1077889900', 10, 1, $startMs, $endMs, 3000.0, 'MONTHLY', 0.0, 0.0, 0.0, NULL, '/tmp/id18.jpg', '/tmp/c18.pdf', 'application/pdf', 1, '', '', NULL, '', 'EJ-18', 1, 0, '', 1, '', $startMs, '', '', '', NULL, '', NULL, 0)")
+        }
+
+        val helper18 = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(18) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        if (oldVersion < 14) AppDatabase.MIGRATION_13_14.migrate(db)
+                        if (oldVersion < 15) AppDatabase.MIGRATION_14_15.migrate(db)
+                        if (oldVersion < 16) AppDatabase.MIGRATION_15_16.migrate(db)
+                        if (oldVersion < 17) AppDatabase.MIGRATION_16_17.migrate(db)
+                        if (oldVersion < 18) AppDatabase.MIGRATION_17_18.migrate(db)
+                        db.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES (42, '${AppDatabase.EXPECTED_V18_IDENTITY_HASH}')")
+                    }
+                })
+                .build()
+        )
+        helper18.writableDatabase.use { v18Sql ->
+            assertEquals(18, v18Sql.version)
+        }
+        helper18.close()
+
+        val migratedDb = AppDatabase.getInstance(context)
+        val sqlDb = migratedDb.openHelper.writableDatabase
+        verifyIntegrityAndForeignKeys(sqlDb)
+
+        sqlDb.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(AppDatabase.EXPECTED_V19_IDENTITY_HASH, c.getString(0))
+        }
+
+        // Existing v18 property and tenant preserved
+        val props = migratedDb.propertyDao().getAllPropertiesOnce()
+        val tenants = migratedDb.tenantDao().getAllTenantsOnce()
+        assertEquals(1, props.size)
+        assertEquals("مجمع التحسين", props.first().name)
+        assertEquals("/tmp/prop18.jpg", props.first().imagePath)
+        assertEquals(1, tenants.size)
+        assertEquals("سالم المطيري", tenants.first().fullName)
+        assertEquals("/tmp/id18.jpg", tenants.first().idDocumentPath)
+
+        // New v19 managed_files table works cleanly
+        migratedDb.managedFileDao().upsertManagedFile(
+            com.example.data.local.ManagedFileEntity(
+                filePath = "/tmp/prop18.jpg",
+                thumbnailPath = "/tmp/thumb_prop18.jpg",
+                originalSha256 = "abc123",
+                currentSha256 = "def456",
+                mimeType = "image/webp",
+                fileCategory = "IMAGE",
+                originalSizeBytes = 500_000L,
+                optimizedSizeBytes = 80_000L,
+                isOptimized = true
+            )
+        )
+        val managed = migratedDb.managedFileDao().getByFilePath("/tmp/prop18.jpg")
+        assertNotNull(managed)
+        assertEquals(80_000L, managed?.optimizedSizeBytes)
+        assertTrue(managed?.isOptimized == true)
     }
 }

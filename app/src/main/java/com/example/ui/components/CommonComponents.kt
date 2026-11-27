@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
@@ -71,6 +72,7 @@ import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.EventNote
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
@@ -1464,7 +1466,7 @@ fun QuickAddActionSheet(
 }
 
 @Composable
-fun QuickActionIconBadge(
+private fun QuickActionIconBadge(
     icon: ImageVector,
     accentTint: Color
 ) {
@@ -1642,7 +1644,11 @@ fun DashboardAlertsDrawerSheet(
 
     ModalDrawerSheet(
         drawerContainerColor = colors.surface,
-        modifier = Modifier.width(320.dp)
+        windowInsets = WindowInsets(0, 0, 0, 0),
+        modifier = Modifier
+            .widthIn(max = 256.dp)
+            .fillMaxWidth()
+            .testTag("dashboard_drawer_sheet")
     ) {
         Column(
             modifier = Modifier
@@ -1656,30 +1662,39 @@ fun DashboardAlertsDrawerSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.primaryAccent.copy(alpha = 0.14f),
-                        onClick = onCloseDrawer,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("drawer_close_menu_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.Menu,
-                                contentDescription = tr("إغلاق القائمة", "Close Menu"),
-                                tint = colors.primaryAccent
-                            )
-                        }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.primaryAccent.copy(alpha = 0.14f),
+                    onClick = onCloseDrawer,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("drawer_close_menu_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Menu,
+                            contentDescription = tr("إغلاق القائمة", "Close Menu"),
+                            tint = colors.primaryAccent
+                        )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(tr("القائمة السريعة والتنبيهات", "Quick Menu & Alerts"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
-                        Text(tr("المتأخرات، الشواغر، والتسويق", "Overdue, Vacant & Marketing"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
-                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tr("القائمة السريعة والتنبيهات", "Quick Menu & Alerts"),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = tr("المتأخرات، الشواغر، والتسويق", "Overdue, Vacant & Marketing"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -1742,10 +1757,13 @@ fun DashboardAlertsDrawerSheet(
                     text = tr("عرض المالية", "View Financials"),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.primaryAccent,
-                    modifier = Modifier.clickable {
-                        onCloseDrawer()
-                        onOpenFinancials()
-                    }
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            onCloseDrawer()
+                            onOpenFinancials()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
                 )
             }
 
@@ -1827,10 +1845,13 @@ fun DashboardAlertsDrawerSheet(
                     text = tr("كل الوحدات", "All Units"),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.primaryAccent,
-                    modifier = Modifier.clickable {
-                        onCloseDrawer()
-                        onOpenProperties()
-                    }
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            onCloseDrawer()
+                            onOpenProperties()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
                 )
             }
 
@@ -2962,6 +2983,7 @@ fun ExportedFileActionSheet(
     val colors = AppColors.current
     val isEn = LocalAppLanguage.current == "en"
     val isExcel = fileInfo.formatLabel.equals("XLSX", ignoreCase = true)
+    val isImage = fileInfo.mimeType.startsWith("image/", ignoreCase = true)
     val sizeKb = ((fileInfo.file.length() + 1023L) / 1024L).coerceAtLeast(1L)
     val sizeText = if (isEn) "${sizeKb} KB" else "${Formatters.formatCount(sizeKb.toInt())} كيلوبايت"
 
@@ -2989,7 +3011,11 @@ fun ExportedFileActionSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (isExcel) Icons.Rounded.TableChart else Icons.Rounded.PictureAsPdf,
+                        imageVector = when {
+                            isExcel -> Icons.Rounded.TableChart
+                            isImage -> Icons.Rounded.Image
+                            else -> Icons.Rounded.PictureAsPdf
+                        },
                         contentDescription = fileInfo.formatLabel,
                         tint = colors.primaryAccent,
                         modifier = Modifier.size(26.dp)
@@ -3168,8 +3194,11 @@ fun PropertyAvatar(
     val targetSizePx = with(density) { size.roundToPx().coerceAtLeast(1) }
     val imageRequest = remember(imagePath, targetSizePx, context) {
         imagePath.takeIf { it.isNotBlank() }?.let { path ->
+            val modelFile = com.example.storage.FileOptimizationEngine
+                .resolveDisplayImageModel(context, path, preferThumbnail = true)
+                ?: File(path)
             ImageRequest.Builder(context)
-                .data(File(path))
+                .data(modelFile)
                 .size(targetSizePx, targetSizePx)
                 .crossfade(false)
                 .build()

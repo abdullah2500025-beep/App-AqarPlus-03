@@ -48,11 +48,14 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -166,7 +170,15 @@ fun SettingsScreen(
     onOpenSystemNotificationSettings: () -> Unit = {},
     onTestNotification: () -> Unit = {},
     onSyncNotificationsNow: () -> Unit = {},
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onSaveFullReceiptCustomization: ((CompanySettings) -> Unit)? = null,
+    onRestoreDefaultReceiptSettings: (() -> Unit)? = null,
+    storageStats: com.example.storage.StorageOptimizationStats = com.example.storage.StorageOptimizationStats(),
+    onRefreshStorageStats: () -> Unit = {},
+    onOptimizeExistingFiles: () -> Unit = {},
+    onCleanOrphanFiles: (List<String>) -> Unit = {},
+    onClearCaches: () -> Unit = {},
+    onUpdateStorageOptimizationPrefs: (autoOptimize: Boolean, compressBeforeEncrypt: Boolean) -> Unit = { _, _ -> }
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -209,6 +221,19 @@ fun SettingsScreen(
     var pinCode by remember(settings.pinCode) { mutableStateOf(settings.pinCode) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showOrphanReviewDialog by remember { mutableStateOf(false) }
+    var autoOptimizePref by remember(settings.autoOptimizeMediaOnImport) {
+        mutableStateOf(settings.autoOptimizeMediaOnImport)
+    }
+    var localEncryptPref by remember(settings.compressBeforeEncryptLocal) {
+        mutableStateOf(settings.compressBeforeEncryptLocal)
+    }
+
+    LaunchedEffect(isRouteActive) {
+        if (isRouteActive) {
+            onRefreshStorageStats()
+        }
+    }
 
     var notificationsEnabled by remember(settings.notificationsEnabled) { mutableStateOf(settings.notificationsEnabled) }
     var notifyRentDue by remember(settings.notifyRentDue) { mutableStateOf(settings.notifyRentDue) }
@@ -1292,6 +1317,61 @@ fun SettingsScreen(
             }
         }
 
+        // 4B. Receipt & Report Customization Studio
+        item {
+            var expandReceiptStudio by remember { mutableStateOf(false) }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { expandReceiptStudio = !expandReceiptStudio }
+                            .testTag("settings_receipt_studio_toggle"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(tr("تخصيص الإيصالات والتقارير", "Receipts & Reports Customization"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                Text(tr("القوالب الثلاثة، لغة المستندات، QR، وجودة التصدير", "3 templates, document language, QR & export quality"), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                            }
+                        }
+                        Text(
+                            text = if (expandReceiptStudio) tr("إخفاء", "Hide") else tr("تخصيص", "Customize"),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.primaryAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    AnimatedVisibility(visible = expandReceiptStudio) {
+                        ReceiptAndReportCustomizationCard(
+                            settings = settings,
+                            onSaveReceiptAndReportPrefs = { _, _, _, _, _, _, _, _, _ -> },
+                            onSaveFullCustomization = onSaveFullReceiptCustomization,
+                            onRestoreDefaults = onRestoreDefaultReceiptSettings
+                        )
+                    }
+                }
+            }
+        }
+
         // 5. Local Security & PIN Lock
         item {
             Surface(
@@ -1386,7 +1466,218 @@ fun SettingsScreen(
             }
         }
 
-        // 6. Data Utilities
+        // 6. Storage, Compression & Memory Optimization Dashboard
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_storage_dashboard_card")
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Storage, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    tr("محرك ضغط الملفات والذاكرة", "File Optimization & Memory"),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    tr("تحليل التخزين، التكرارات، الكاش وتنظيف الملفات", "Storage analytics, SHA-256 dedup & cache control"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onRefreshStorageStats,
+                            modifier = Modifier.testTag("settings_storage_refresh_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = tr("تحديث الإحصائيات", "Refresh stats"),
+                                tint = colors.primaryAccent
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StorageMetricTile(
+                            label = tr("الملفات المحسّنة", "Optimized Files"),
+                            value = "${storageStats.optimizedFilesCount} / ${storageStats.totalTrackedFiles}",
+                            subValue = if (storageStats.duplicateHitsCount > 0) {
+                                tr("تكرارات مُوفرة: ${storageStats.duplicateHitsCount}", "Deduped: ${storageStats.duplicateHitsCount}")
+                            } else {
+                                tr("فحص SHA-256 مفعل", "SHA-256 dedup active")
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StorageMetricTile(
+                            label = tr("الحجم الحالي / الأصلي", "Current / Original"),
+                            value = Formatters.formatFileSize(storageStats.totalCurrentBytes),
+                            subValue = tr("الأصل: ${Formatters.formatFileSize(storageStats.totalOriginalBytes)}", "Orig: ${Formatters.formatFileSize(storageStats.totalOriginalBytes)}"),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StorageMetricTile(
+                            label = tr("المساحة الموفّرة", "Space Saved"),
+                            value = Formatters.formatFileSize(storageStats.totalSavedBytes),
+                            subValue = String.format(java.util.Locale.US, "%.1f%%", storageStats.savingsPercent),
+                            highlightAccent = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StorageMetricTile(
+                            label = tr("الكاش والمصغّرات", "Cache & Thumbs"),
+                            value = Formatters.formatFileSize(storageStats.cacheSizeBytes + storageStats.thumbnailsSizeBytes),
+                            subValue = tr("${storageStats.thumbnailsCount} مصغّرة", "${storageStats.thumbnailsCount} thumbnails"),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (!storageStats.lastErrorMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = storageStats.lastErrorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.error,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    NotificationToggleRow(
+                        title = tr("ضغط الصور تلقائياً عند الاستيراد", "Auto-Optimize Media on Import"),
+                        subtitle = tr("تقليل الأبعاد والحجم دون فقدان وضوح العقود والهويات", "Smart resize & WebP compression preserving legibility"),
+                        checked = autoOptimizePref,
+                        testTag = "settings_auto_optimize_switch",
+                        onCheckedChange = { enabled ->
+                            autoOptimizePref = enabled
+                            onUpdateStorageOptimizationPrefs(enabled, localEncryptPref)
+                        }
+                    )
+
+                    NotificationToggleRow(
+                        title = tr("ضغط ثم تشفير الملفات الجديدة محلياً (AES-256)", "Compress & Encrypt Local Files (AES-256)"),
+                        subtitle = tr("تشفير المرفقات الجديدة على الجهاز بعد ضغطها", "Compress payloads before local AES-256-GCM sealing"),
+                        checked = localEncryptPref,
+                        testTag = "settings_local_encrypt_switch",
+                        onCheckedChange = { enabled ->
+                            localEncryptPref = enabled
+                            onUpdateStorageOptimizationPrefs(autoOptimizePref, enabled)
+                        }
+                    )
+
+                    Button(
+                        onClick = onOptimizeExistingFiles,
+                        enabled = !storageStats.isOptimizing,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_optimize_files_button")
+                    ) {
+                        if (storageStats.isOptimizing) {
+                            CircularProgressIndicator(
+                                color = colors.onPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(tr("جاري التحسين بالخلفية...", "Optimizing in background..."), color = colors.onPrimary)
+                        } else {
+                            Icon(Icons.Rounded.Speed, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(tr("تحسين وضغط الملفات الحالية الآن", "Optimize Existing Files Now"), color = colors.onPrimary)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onClearCaches,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.primaryAccent),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_clear_cache_button")
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                tr("تفريغ الكاش", "Clear Cache"),
+                                color = colors.primaryAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { showOrphanReviewDialog = true },
+                            enabled = storageStats.orphanFilesCount > 0,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (storageStats.orphanFilesCount > 0) colors.amberBorder else colors.border
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_clean_orphans_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteForever,
+                                contentDescription = null,
+                                tint = if (storageStats.orphanFilesCount > 0) colors.amberText else colors.textMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                tr("يتيمة (${storageStats.orphanFilesCount})", "Orphans (${storageStats.orphanFilesCount})"),
+                                color = if (storageStats.orphanFilesCount > 0) colors.amberText else colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Data Utilities
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -1440,6 +1731,64 @@ fun SettingsScreen(
     }
     }
 
+    if (showOrphanReviewDialog) {
+        AlertDialog(
+            onDismissRequest = { showOrphanReviewDialog = false },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    tr("تنظيف الملفات غير المرتبطة", "Review Unreferenced Files"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        tr(
+                            "تم العثور على ${storageStats.orphanFilesCount} ملفاً غير مرتبط بأي سجل نشط (${Formatters.formatFileSize(storageStats.orphanFilesBytes)}). لن يتم حذف أي ملف مرتبط بأكثر من سجل.",
+                            "Found ${storageStats.orphanFilesCount} unreferenced files (${Formatters.formatFileSize(storageStats.orphanFilesBytes)}). No active or shared record attachment will be touched."
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted
+                    )
+                    storageStats.orphanCandidates.take(5).forEach { cand ->
+                        Text(
+                            text = "• ${cand.fileName} (${Formatters.formatFileSize(cand.sizeBytes)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (storageStats.orphanCandidates.size > 5) {
+                        Text(
+                            text = tr("وغيرها (${storageStats.orphanCandidates.size - 5})...", "and ${storageStats.orphanCandidates.size - 5} more..."),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showOrphanReviewDialog = false
+                        onCleanOrphanFiles(storageStats.orphanCandidates.map { it.filePath })
+                    },
+                    modifier = Modifier.testTag("settings_confirm_clean_orphans")
+                ) {
+                    Text(tr("حذف الملفات اليتيمة", "Clean Orphan Files"), color = colors.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOrphanReviewDialog = false }) {
+                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
+                }
+            }
+        )
+    }
+
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
@@ -1456,6 +1805,36 @@ fun SettingsScreen(
                 TextButton(onClick = { showClearConfirm = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
+    }
+}
+
+@Composable
+private fun StorageMetricTile(
+    label: String,
+    value: String,
+    subValue: String,
+    highlightAccent: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (highlightAccent) colors.primaryAccent.copy(alpha = 0.08f) else colors.canvasBg,
+        border = BorderStroke(1.dp, if (highlightAccent) colors.primaryAccent.copy(alpha = 0.35f) else colors.border),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (highlightAccent) colors.primaryAccent else colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(subValue, style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

@@ -1918,8 +1918,23 @@ private fun MultiDocumentUploadCard(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (isImage && (file.exists() || path.startsWith("content://"))) {
+                                        val ctx = LocalContext.current
+                                        val thumbModel = remember(path, ctx) {
+                                            val data: Any = if (path.startsWith("content://")) {
+                                                Uri.parse(path)
+                                            } else {
+                                                com.example.storage.FileOptimizationEngine
+                                                    .resolveDisplayImageModel(ctx, path, preferThumbnail = true)
+                                                    ?: file
+                                            }
+                                            coil.request.ImageRequest.Builder(ctx)
+                                                .data(data)
+                                                .size(120, 120)
+                                                .crossfade(false)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = if (path.startsWith("content://")) Uri.parse(path) else file,
+                                            model = thumbModel,
                                             contentDescription = displayName,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()

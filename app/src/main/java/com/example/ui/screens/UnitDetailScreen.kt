@@ -40,7 +40,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.Kitchen
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
@@ -786,7 +786,7 @@ fun UnitDetailScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Rounded.Gavel, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Balance, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                             Text(
                                 text = tr("الإجراءات القانونية المرتبطة بالوحدة (${unitLegalActions.size})", "Legal Procedures Linked to Unit (${unitLegalActions.size})"),
                                 style = MaterialTheme.typography.titleMedium,

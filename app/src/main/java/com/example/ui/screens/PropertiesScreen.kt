@@ -1177,8 +1177,11 @@ private fun PropertyCard(
 
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = colors.surfaceSubtle.copy(alpha = 0.55f),
-                                        border = BorderStroke(1.dp, if (isFloorOpen) cardColors.accent.copy(alpha = 0.35f) else cardColors.border),
+                                        color = colors.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isFloorOpen) colors.primary.copy(alpha = 0.35f) else colors.border
+                                        ),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(
@@ -1194,27 +1197,24 @@ private fun PropertyCard(
                                                         next[floorLabel] = !isFloorOpen
                                                         updateInlineFloorOverrides(next)
                                                     }
+                                                    .padding(horizontal = 2.dp, vertical = 2.dp)
                                                     .testTag("inline_floor_toggle_${property.id}_${floorLabel}"),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
-                                                    color = cardColors.accent
+                                                    color = if (isFloorOpen) colors.primary else colors.surfaceSubtle,
+                                                    border = if (isFloorOpen) null else BorderStroke(1.dp, colors.border)
                                                 ) {
                                                     Text(
                                                         text = "${FloorMatrixHelper.floorBadgeShortLabel(floorLabel, lang)} (${Formatters.formatCount(orderedFloorUnits.size)})",
                                                         style = MaterialTheme.typography.labelMedium,
                                                         fontWeight = FontWeight.ExtraBold,
-                                                        color = colors.onPrimary,
+                                                        color = if (isFloorOpen) colors.onPrimary else colors.primaryAccent,
                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                     )
                                                 }
-                                                FloorStatusDotsPill(
-                                                    unitsInFloor = orderedFloorUnits,
-                                                    contexts = emptyMap(),
-                                                    colors = colors
-                                                )
                                                 Text(
                                                     text = formatFloorDisplay(floorLabel, lang),
                                                     style = MaterialTheme.typography.labelMedium,
@@ -1224,10 +1224,15 @@ private fun PropertyCard(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f)
                                                 )
+                                                FloorStatusDotsPill(
+                                                    unitsInFloor = orderedFloorUnits,
+                                                    contexts = emptyMap(),
+                                                    colors = colors
+                                                )
                                                 Icon(
                                                     imageVector = if (isFloorOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                                                     contentDescription = if (isFloorOpen) tr("طي الدور", "Collapse floor") else tr("توسيع الدور", "Expand floor"),
-                                                    tint = cardColors.accent,
+                                                    tint = colors.primaryAccent,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
@@ -1355,12 +1360,7 @@ private fun InlineFloorMatrixUnitTile(
         unit.statusEnum == UnitStatus.MAINTENANCE -> colors.amberBorder.copy(alpha = 0.65f)
         else -> colors.border
     }
-    val centerIcon = when (unit.statusEnum) {
-        UnitStatus.OCCUPIED -> Icons.Rounded.DoorFront
-        UnitStatus.VACANT -> Icons.Rounded.MeetingRoom
-        UnitStatus.MAINTENANCE -> Icons.Rounded.Build
-        UnitStatus.NOT_ELIGIBLE -> Icons.Rounded.Inventory2
-    }
+    val centerIcon = FloorMatrixHelper.unitStatusIcon(unit.statusEnum)
     val bottomText = when {
         tenant != null -> compactTenantDisplayName(tenant.fullName)
         else -> unit.statusEnum.localizedLabel(lang)
@@ -1408,20 +1408,16 @@ private fun InlineFloorMatrixUnitTile(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                when (unit.statusEnum) {
-                    UnitStatus.MAINTENANCE -> Icon(
-                        imageVector = Icons.Rounded.Build,
-                        contentDescription = null,
-                        tint = colors.tertiary,
-                        modifier = Modifier.size(12.dp)
+                if (unit.statusEnum == UnitStatus.VACANT) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .border(1.4.dp, colors.primaryAccent, CircleShape)
+                            .testTag("unit_status_dot_${unit.id}")
                     )
-                    UnitStatus.NOT_ELIGIBLE -> Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    else -> Box(
+                } else {
+                    Box(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
@@ -1518,13 +1514,13 @@ private fun UnitListItemCard(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(colors.primaryAccent.copy(alpha = 0.12f)),
+                            .background(statusStyle.container),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MeetingRoom,
+                            imageVector = FloorMatrixHelper.unitStatusIcon(unit.statusEnum),
                             contentDescription = null,
-                            tint = colors.primaryAccent,
+                            tint = statusStyle.content,
                             modifier = Modifier.size(20.dp)
                         )
                     }

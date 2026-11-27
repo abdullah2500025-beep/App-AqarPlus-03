@@ -74,6 +74,7 @@ data class ResponsiblePersonDraft(
 enum class PaymentCategory(val arabicLabel: String) {
     RENT("إيجار"),
     ADVANCE("دفعة مقدمة"),
+    SECURITY_DEPOSIT("مبلغ تأمين"),
     BROKERAGE_FEE("عمولة سعي / وساطة"),
     CANCELLATION_FEE("رسوم إلغاء مبكر / شرط جزائي"),
     DEBT("مديونية"),
@@ -719,7 +720,11 @@ data class PaymentEntity(
     val sourceKey: String? = null,
     val sourceContentHash: String = "",
     val lastSyncedAtMillis: Long? = null,
-    val isManuallyEdited: Boolean = false
+    val isManuallyEdited: Boolean = false,
+    val scheduleId: Long? = null,
+    val installmentId: Long? = null,
+    val installmentCode: String = "",
+    val issuedByName: String = ""
 ) {
     val categoryEnum: PaymentCategory
         get() = PaymentCategory.entries.find { it.name == category } ?: PaymentCategory.RENT
@@ -1456,6 +1461,7 @@ data class PaymentScheduleEntity(
     val totalScheduledHalalas: Long,
     val isActive: Boolean = true,
     val version: Int = 1,
+    val planSequence: Int = 0,
     val sourceOrigin: String = "NEW_SCHEDULE",
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
@@ -1805,5 +1811,33 @@ fun computeLegalLinkedDuesSummary(
     )
 }
 
-
-
+@Entity(
+    tableName = "managed_files",
+    indices = [
+        Index(value = ["filePath"], unique = true),
+        Index(value = ["originalSha256"]),
+        Index(value = ["currentSha256"])
+    ]
+)
+data class ManagedFileEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val filePath: String,
+    val thumbnailPath: String = "",
+    val originalSha256: String,
+    val currentSha256: String,
+    val mimeType: String = "application/octet-stream",
+    val fileCategory: String = "OTHER",
+    val originalSizeBytes: Long = 0L,
+    val optimizedSizeBytes: Long = 0L,
+    val isOptimized: Boolean = false,
+    val isCompressedBeforeEncrypt: Boolean = false,
+    val isEncryptedAtRest: Boolean = false,
+    val duplicateHitCount: Int = 0,
+    val deduplicatedSavedBytes: Long = 0L,
+    val lastError: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+) {
+    val savedBytes: Long
+        get() = (originalSizeBytes - optimizedSizeBytes).coerceAtLeast(0L)
+}

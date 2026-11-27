@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PhoneForwarded
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Receipt
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestorePage
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Smartphone
@@ -48,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -82,6 +84,7 @@ import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
+import com.example.ui.components.emeraldSwitchColors
 import com.example.localization.lLang
 import com.example.localization.localizedName
 import com.example.localization.tr
@@ -121,7 +124,9 @@ fun CompanyInfoScreen(
     ) -> Unit,
     onUploadLogo: (Uri) -> Unit,
     onRemoveLogo: () -> Unit,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onSaveFullReceiptCustomization: ((CompanySettings) -> Unit)? = null,
+    onRestoreDefaultReceiptSettings: (() -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -482,13 +487,6 @@ fun CompanyInfoScreen(
             }
         }
 
-        item {
-            ReceiptAndReportCustomizationCard(
-                settings = settings,
-                onSaveReceiptAndReportPrefs = onSaveReceiptAndReportPrefs
-            )
-        }
-
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
     }
@@ -504,24 +502,58 @@ fun BackupScreen(
     isRouteActive: Boolean = true,
     pendingLegacyRestore: com.example.utils.BackupRestoreInspection? = null,
     onConfirmLegacyRestore: () -> Unit = {},
-    onCancelLegacyRestore: () -> Unit = {}
+    onCancelLegacyRestore: () -> Unit = {},
+    backupSizeEstimate: com.example.utils.BackupSizeEstimate? = null,
+    onRefreshBackupEstimate: () -> Unit = {},
+    onExportBackupWithPassphrase: ((Uri, String?) -> Unit)? = null,
+    onShareBackupWithPassphrase: ((String?) -> Unit)? = null,
+    pendingEncryptedRestorePrompt: Boolean = false,
+    onSubmitEncryptedRestorePassphrase: (String) -> Unit = {},
+    onCancelEncryptedRestore: () -> Unit = {}
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
     val settings = uiState.settings
     val listState = rememberLazyListState()
     var showMsToDoSheet by remember { mutableStateOf(false) }
+    var encryptBackupEnabled by remember { mutableStateOf(false) }
+    var exportPassphrase by remember { mutableStateOf("") }
+    var passphraseError by remember { mutableStateOf<String?>(null) }
+    var restorePassphraseInput by remember { mutableStateOf("") }
+
+    androidx.compose.runtime.LaunchedEffect(isRouteActive, uiState.properties.size, uiState.tenants.size, uiState.payments.size) {
+        if (isRouteActive) {
+            onRefreshBackupEstimate()
+        }
+    }
 
     val createBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip")
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        if (uri != null) onExportBackupToUri(uri)
+        if (uri != null) {
+            val pass = exportPassphrase.takeIf { encryptBackupEnabled && it.isNotBlank() }
+            if (onExportBackupWithPassphrase != null) {
+                onExportBackupWithPassphrase(uri, pass)
+            } else {
+                onExportBackupToUri(uri)
+            }
+        }
     }
 
     val restoreBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onRestoreBackupFromUri(uri)
+    }
+
+    fun validateAndLaunchDeviceBackup(baseName: String) {
+        if (encryptBackupEnabled && exportPassphrase.trim().length < 4) {
+            passphraseError = lLang(lang, "أدخل كلمة مرور من 4 أحرف على الأقل للتشفير", "Enter at least 4 characters for encryption passphrase")
+            return
+        }
+        passphraseError = null
+        val ext = if (encryptBackupEnabled) "aqarenc" else "zip"
+        createBackupLauncher.launch("${baseName}.$ext")
     }
 
     LazyColumn(
@@ -575,6 +607,133 @@ fun BackupScreen(
             }
         }
 
+        // Pre-Backup Size Estimate & Encryption Protection
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("backup_size_estimate_card")
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                tr("تقدير الحجم الذكي والتشفير", "Smart Size Estimate & AES-256 Protection"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                tr("ضغط متعدد المستويات + إزالة التكرارات + استبعاد الكاش والمصغرات", "Multi-level compression + SHA-256 dedup + cache exclusion"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted
+                            )
+                        }
+                        IconButton(
+                            onClick = onRefreshBackupEstimate,
+                            modifier = Modifier.testTag("backup_refresh_estimate_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = tr("تحديث التقدير", "Refresh estimate"), tint = colors.primaryAccent)
+                        }
+                    }
+
+                    if (backupSizeEstimate != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.canvasBg,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(tr("الحجم الأصلي", "Original Size"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                    Text(Formatters.formatFileSize(backupSizeEstimate.totalOriginalBytes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.primaryAccent.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(tr("المتوقع بعد الضغط", "Est. Compressed"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                    Text(
+                                        "${Formatters.formatFileSize(backupSizeEstimate.estimatedTotalArchiveBytes)} (-${String.format(java.util.Locale.US, "%.0f", backupSizeEstimate.estimatedSavingsPercent)}%)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.primaryAccent
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (backupSizeEstimate.duplicateFilesCount > 0) {
+                                tr(
+                                    "المرفقات: ${backupSizeEstimate.uniqueFilesCount} فريد (تم منع تكرار ${backupSizeEstimate.duplicateFilesCount} ملف وتوفير ${Formatters.formatFileSize(backupSizeEstimate.duplicateSavedBytes)})",
+                                    "Media: ${backupSizeEstimate.uniqueFilesCount} unique (${backupSizeEstimate.duplicateFilesCount} duplicates deduped, saved ${Formatters.formatFileSize(backupSizeEstimate.duplicateSavedBytes)})"
+                                )
+                            } else {
+                                tr(
+                                    "السجلات: ${backupSizeEstimate.totalRecordsCount} • المرفقات: ${backupSizeEstimate.uniqueFilesCount}",
+                                    "Records: ${backupSizeEstimate.totalRecordsCount} • Attached files: ${backupSizeEstimate.uniqueFilesCount}"
+                                )
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textMuted
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("تشفير النسخة الاحتياطية (AES-256-GCM)", "Encrypt Backup Archive (AES-256-GCM)"), style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                            Text(tr("يُضغط الملف أولاً ثم يُشفّر بكلمة مرورك دون حفظها داخله", "Compressed first, then encrypted; key is never stored inside"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = encryptBackupEnabled,
+                            onCheckedChange = {
+                                encryptBackupEnabled = it
+                                if (!it) passphraseError = null
+                            },
+                            colors = emeraldSwitchColors(),
+                            modifier = Modifier.testTag("backup_encrypt_switch")
+                        )
+                    }
+
+                    if (encryptBackupEnabled) {
+                        EmeraldTextField(
+                            value = exportPassphrase,
+                            onValueChange = {
+                                exportPassphrase = it
+                                passphraseError = null
+                            },
+                            label = tr("كلمة مرور التشفير", "Encryption Passphrase"),
+                            placeholder = tr("أدخل كلمة مرور قوية...", "Enter a strong passphrase..."),
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                            testTag = "backup_encrypt_passphrase_input"
+                        )
+                        if (passphraseError != null) {
+                            Text(passphraseError!!, style = MaterialTheme.typography.labelMedium, color = colors.error)
+                        }
+                    }
+                }
+            }
+        }
+
         // Local Device Backup
         item {
             Surface(
@@ -597,13 +756,13 @@ fun BackupScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(tr("النسخ الاحتياطي على الجهاز", "Device Local Backup"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                            Text(tr("حفظ أرشيف ZIP شامل للبيانات والصور والمستندات والخطوط في ذاكرة الهاتف", "Save a complete ZIP backup with all data, images, documents, and fonts to device storage"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("حفظ أرشيف ZIP شامل للبيانات والصور والمستندات والخطوط في ذاكرة الهاتف", "Save a complete compressed archive with all data, images, documents, and fonts"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
                     Button(
                         onClick = {
-                            createBackupLauncher.launch("AqarPlus_Backup_${Formatters.formatFileTimestamp()}.zip")
+                            validateAndLaunchDeviceBackup("AqarPlus_Backup_${Formatters.formatFileTimestamp()}")
                         },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
@@ -647,7 +806,19 @@ fun BackupScreen(
                     }
 
                     Button(
-                        onClick = onShareBackupToGoogleDrive,
+                        onClick = {
+                            if (encryptBackupEnabled && exportPassphrase.trim().length < 4) {
+                                passphraseError = lLang(lang, "أدخل كلمة مرور من 4 أحرف على الأقل للتشفير", "Enter at least 4 characters for encryption passphrase")
+                            } else {
+                                passphraseError = null
+                                val pass = exportPassphrase.takeIf { encryptBackupEnabled && it.isNotBlank() }
+                                if (onShareBackupWithPassphrase != null) {
+                                    onShareBackupWithPassphrase(pass)
+                                } else {
+                                    onShareBackupToGoogleDrive()
+                                }
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                         modifier = Modifier
@@ -662,7 +833,7 @@ fun BackupScreen(
 
                     OutlinedButton(
                         onClick = {
-                            createBackupLauncher.launch("AqarPlus_Drive_Backup_${Formatters.formatFileTimestamp()}.zip")
+                            validateAndLaunchDeviceBackup("AqarPlus_Drive_Backup_${Formatters.formatFileTimestamp()}")
                         },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, colors.inputBorder),
@@ -887,6 +1058,62 @@ fun BackupScreen(
                     onClick = onCancelLegacyRestore,
                     modifier = Modifier.testTag("cancel_legacy_backup_restore_button")
                 ) {
+                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
+                }
+            }
+        )
+    }
+
+    if (pendingEncryptedRestorePrompt) {
+        AlertDialog(
+            onDismissRequest = onCancelEncryptedRestore,
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    tr("استعادة نسخة مشفرة", "Decrypt Encrypted Backup"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        tr(
+                            "هذه النسخة الاحتياطية محمية بتشفير AES-256-GCM. أدخل كلمة المرور لفك التشفير والتحقق من التكامل قبل الاستعادة.",
+                            "This backup archive is sealed with AES-256-GCM encryption. Enter your passphrase to decrypt and verify integrity."
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted
+                    )
+                    EmeraldTextField(
+                        value = restorePassphraseInput,
+                        onValueChange = { restorePassphraseInput = it },
+                        label = tr("كلمة مرور فك التشفير", "Decryption Passphrase"),
+                        placeholder = "••••••",
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                        testTag = "restore_encrypted_passphrase_input"
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val p = restorePassphraseInput
+                        restorePassphraseInput = ""
+                        onSubmitEncryptedRestorePassphrase(p)
+                    },
+                    enabled = restorePassphraseInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    modifier = Modifier.testTag("confirm_encrypted_restore_button")
+                ) {
+                    Text(tr("فك التشفير والاستعادة", "Decrypt & Restore"), color = colors.onPrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    restorePassphraseInput = ""
+                    onCancelEncryptedRestore()
+                }) {
                     Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
                 }
             }

@@ -586,21 +586,27 @@ internal fun computeTenantScheduleProgress(
     installments: List<ScheduledInstallmentEntity>,
     payments: List<PaymentEntity>
 ): Pair<Int, Int>? {
-    val activeInstallments = installments.filter {
-        it.tenantId == tenantId && it.status != "CANCELLED"
+    val rentInstallments = installments.filter {
+        it.tenantId == tenantId &&
+            it.status != "CANCELLED" &&
+            it.category == PaymentCategory.RENT.name
     }
-    val rentInstallments = activeInstallments.filter { it.category == PaymentCategory.RENT.name }
-    val sourceInstallments = rentInstallments.ifEmpty { activeInstallments }
-    if (sourceInstallments.isNotEmpty()) {
-        val paid = sourceInstallments.count { it.status == "PAID" }
-        return paid to sourceInstallments.size
+    if (rentInstallments.isNotEmpty()) {
+        val paid = rentInstallments.count { it.status == "PAID" }
+        return paid to rentInstallments.size
     }
-    val tenantPayments = payments.filter { it.tenantId == tenantId }
-    val rentPayments = tenantPayments.filter { it.categoryEnum == PaymentCategory.RENT }
-    val sourcePayments = rentPayments.ifEmpty { tenantPayments }
-    if (sourcePayments.isNotEmpty()) {
-        val paid = sourcePayments.count { it.statusEnum == PaymentStatus.PAID }
-        return paid to sourcePayments.size
+    val installmentsById = installments.associateBy { it.id }
+    val rentPayments = payments.filter { payment ->
+        payment.tenantId == tenantId &&
+            payment.categoryEnum == PaymentCategory.RENT &&
+            com.example.domain.payments.PaymentBondClassifier.classifyPayment(
+                payment = payment,
+                installmentsById = installmentsById
+            ).isContractInstallment
+    }
+    if (rentPayments.isNotEmpty()) {
+        val paid = rentPayments.count { it.statusEnum == PaymentStatus.PAID }
+        return paid to rentPayments.size
     }
     return null
 }

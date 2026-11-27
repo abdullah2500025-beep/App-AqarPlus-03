@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,13 +59,13 @@ import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.Engineering
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.HowToReg
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -154,7 +155,7 @@ private enum class PropertyVisualizerMode(
     val enLabel: String,
     val icon: ImageVector
 ) {
-    ELEVATION("الواجهة\nالرأسية", "Main\nFacade", Icons.Rounded.Domain),
+    ELEVATION("الواجهة الرئيسية", "Main Facade", Icons.Rounded.Domain),
     FLOOR_PLAN("مسقط الأدوار", "Floor Plan", Icons.Rounded.Layers),
     SMART_GRID("الشبكة الذكية", "Smart Grid", Icons.Rounded.GridView)
 }
@@ -297,6 +298,12 @@ fun PropertyDetailScreen(
     }
     val paymentsByTenantId = remember(uiState.payments) {
         uiState.payments.groupBy { it.tenantId }
+    }
+    val overdueTenantIds = remember(uiState.payments) {
+        uiState.payments.asSequence()
+            .filter { it.statusEnum == PaymentStatus.OVERDUE }
+            .mapNotNull { it.tenantId }
+            .toSet()
     }
 
     val occupiedCount = propertyUnits.count { it.statusEnum == UnitStatus.OCCUPIED }
@@ -494,8 +501,9 @@ fun PropertyDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             PropertyVisualizerMode.entries.forEach { mode ->
                                 val selected = visualizerMode == mode
@@ -521,6 +529,7 @@ fun PropertyDetailScreen(
                                     shadowElevation = elev,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .matrixBouncePress(tabInteraction, pressedScale = 0.98f)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable(
@@ -531,7 +540,7 @@ fun PropertyDetailScreen(
                                         .testTag("property_visualizer_${mode.name.lowercase()}")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center
                                     ) {
@@ -539,17 +548,18 @@ fun PropertyDetailScreen(
                                             imageVector = mode.icon,
                                             contentDescription = null,
                                             tint = contentColor,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
                                         Text(
                                             text = if (isEn) mode.enLabel else mode.arLabel,
-                                            fontSize = 11.sp,
-                                            lineHeight = 13.sp,
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.sp,
                                             fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
                                             color = contentColor,
-                                            textAlign = TextAlign.Start,
-                                            maxLines = 2,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -602,7 +612,7 @@ fun PropertyDetailScreen(
                                     text = tr("الكل", "All"),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = if (allSelected) Color.White else matrixTokens.textStrong
+                                    color = if (allSelected) matrixTokens.onEmeraldDeep else matrixTokens.textStrong
                                 )
                                 Surface(
                                     shape = CircleShape,
@@ -612,7 +622,7 @@ fun PropertyDetailScreen(
                                         text = Formatters.formatCount(propertyUnits.size),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (allSelected) Color.White else matrixTokens.textStrong,
+                                        color = if (allSelected) matrixTokens.onEmeraldContainer else matrixTokens.textStrong,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                     )
                                 }
@@ -664,7 +674,7 @@ fun PropertyDetailScreen(
                                                 .clip(CircleShape)
                                                 .border(
                                                     1.5.dp,
-                                                    if (selected) Color.White else matrixTokens.textMuted,
+                                                    if (selected) matrixTokens.onEmeraldDeep else matrixTokens.textMuted,
                                                     CircleShape
                                                 )
                                         )
@@ -673,7 +683,7 @@ fun PropertyDetailScreen(
                                             modifier = Modifier
                                                 .size(8.dp)
                                                 .clip(CircleShape)
-                                                .background(if (selected) Color.White else dotColor)
+                                                .background(if (selected) matrixTokens.onEmeraldDeep else dotColor)
                                         )
                                     }
                                     Text(
@@ -684,7 +694,7 @@ fun PropertyDetailScreen(
                                         },
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (selected) Color.White else matrixTokens.textStrong
+                                        color = if (selected) matrixTokens.onEmeraldDeep else matrixTokens.textStrong
                                     )
                                 }
                             }
@@ -726,7 +736,7 @@ fun PropertyDetailScreen(
                                         modifier = Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(if (viewingHoldFilterOnly) Color.White else matrixTokens.dotBlue)
+                                            .background(if (viewingHoldFilterOnly) matrixTokens.onEmeraldDeep else matrixTokens.dotBlue)
                                     )
                                     Text(
                                         text = if (isEn) {
@@ -736,7 +746,7 @@ fun PropertyDetailScreen(
                                         },
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (viewingHoldFilterOnly) Color.White else matrixTokens.textStrong
+                                        color = if (viewingHoldFilterOnly) matrixTokens.onEmeraldDeep else matrixTokens.textStrong
                                     )
                                 }
                             }
@@ -840,7 +850,8 @@ fun PropertyDetailScreen(
                                     colors = colors,
                                     lang = lang,
                                     accentColor = colors.primary,
-                                    onAccentColor = colors.onPrimary
+                                    onAccentColor = colors.onPrimary,
+                                    overdueTenantIds = overdueTenantIds
                                 )
                             }
                         }
@@ -903,7 +914,8 @@ fun PropertyDetailScreen(
                                     colors = colors,
                                     lang = lang,
                                     accentColor = colors.primary,
-                                    onAccentColor = colors.onPrimary
+                                    onAccentColor = colors.onPrimary,
+                                    overdueTenantIds = overdueTenantIds
                                 )
                             }
                         }
@@ -959,7 +971,7 @@ fun PropertyDetailScreen(
                                                         text = formatFloorDisplay(floorName, lang),
                                                         style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (isFloorSelected) Color.White else matrixTokens.textStrong
+                                                        color = if (isFloorSelected) matrixTokens.onEmeraldDeep else matrixTokens.textStrong
                                                     )
                                                     Text(
                                                         text = if (isEn) "$occ/${unitsInFloor.size} Occ." else "$occ/${unitsInFloor.size} مؤجرة",
@@ -1003,10 +1015,14 @@ fun PropertyDetailScreen(
                                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                     ) {
                                                         pair.forEach { unit ->
+                                                            val ctx = unitMatrixContexts[unit.id]
+                                                            val isOverdueUnit = overdueTenantIds.isNotEmpty() &&
+                                                                ctx?.activeTenants?.any { it.id in overdueTenantIds } == true
                                                             ArchitecturalMatrixUnitTile(
                                                                 unit = unit,
-                                                                context = unitMatrixContexts[unit.id],
+                                                                context = ctx,
                                                                 isSelected = inspectedUnit?.id == unit.id,
+                                                                isOverdue = isOverdueUnit,
                                                                 dimmed = false,
                                                                 onClick = {
                                                                     selectedUnitId = unit.id
@@ -1086,12 +1102,23 @@ fun PropertyDetailScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(
-                                                    text = formatFloorDisplay(floorName, lang),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = matrixTokens.emeraldContainer
-                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = matrixTokens.expandedCapsuleTop,
+                                                    border = BorderStroke(1.dp, matrixTokens.expandedCapsuleBorder),
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                ) {
+                                                    Text(
+                                                        text = "${formatFloorDisplay(floorName, lang)} • ${Formatters.formatCount(visibleOnFloor.size)}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = matrixTokens.expandedCapsuleTitle,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(8.dp))
                                                 FloorStatusDotsPill(
                                                     unitsInFloor = visibleOnFloor,
                                                     contexts = unitMatrixContexts,
@@ -1104,10 +1131,14 @@ fun PropertyDetailScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
                                                     rowUnits.forEach { unit ->
+                                                        val ctx = unitMatrixContexts[unit.id]
+                                                        val isOverdueUnit = overdueTenantIds.isNotEmpty() &&
+                                                            ctx?.activeTenants?.any { it.id in overdueTenantIds } == true
                                                         ArchitecturalMatrixUnitTile(
                                                             unit = unit,
-                                                            context = unitMatrixContexts[unit.id],
+                                                            context = ctx,
                                                             isSelected = inspectedUnit?.id == unit.id,
+                                                            isOverdue = isOverdueUnit,
                                                             dimmed = false,
                                                             onClick = {
                                                                 selectedUnitId = unit.id
@@ -1571,7 +1602,7 @@ private fun ArchitecturalMatrixHeaderCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (!colors.isDark) Color(0xFFF1F5F9) else colors.surfaceSubtle,
+                    color = tokens.surfaceContainer,
                     border = BorderStroke(1.dp, tokens.cardBorder),
                     modifier = Modifier.size(30.dp)
                 ) {
@@ -1636,7 +1667,7 @@ private fun ArchitecturalMatrixHeaderCard(
                 if (showExpandAll) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (!colors.isDark) Color(0xFFF8FAFC) else colors.surfaceSubtle,
+                        color = tokens.surfaceContainer,
                         border = BorderStroke(1.dp, tokens.cardBorder),
                         modifier = Modifier
                             .matrixBouncePress(toggleAllInteraction, pressedScale = 0.95f)
@@ -2090,7 +2121,7 @@ private fun UnitInspectorCard(
                         }
                         unit.statusEnum == UnitStatus.VACANT -> {
                             InspectorIconActionButton(
-                                icon = Icons.Rounded.PersonAdd,
+                                icon = Icons.Rounded.HowToReg,
                                 contentDescription = tr("تسكين مستأجر", "Assign Tenant"),
                                 tint = colors.onPrimary,
                                 containerColor = colors.primary,
@@ -2183,7 +2214,7 @@ private fun UnitInspectorCard(
                                     .weight(1.2f)
                                     .height(46.dp)
                             ) {
-                                Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(17.dp))
+                                Icon(Icons.Rounded.HowToReg, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(17.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(tr("تسكين مستأجر", "Assign Tenant"), color = colors.onPrimary, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                             }

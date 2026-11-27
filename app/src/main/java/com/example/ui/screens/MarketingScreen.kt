@@ -526,8 +526,19 @@ private fun MarketingOffersTab(
                                                 }
                                             }
                                             else -> {
+                                                val ctx = androidx.compose.ui.platform.LocalContext.current
+                                                val thumbReq = remember(file.absolutePath, ctx) {
+                                                    val thumb = com.example.storage.FileOptimizationEngine
+                                                        .resolveDisplayImageModel(ctx, file.absolutePath, preferThumbnail = true)
+                                                        ?: file
+                                                    coil.request.ImageRequest.Builder(ctx)
+                                                        .data(thumb)
+                                                        .size(220, 220)
+                                                        .crossfade(false)
+                                                        .build()
+                                                }
                                                 AsyncImage(
-                                                    model = file,
+                                                    model = thumbReq,
                                                     contentDescription = tr("صورة ${idx + 1}", "Photo ${idx + 1}"),
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -988,8 +999,19 @@ fun MarketingOfferFormSheet(
                                         Icon(Icons.Rounded.VideoLibrary, contentDescription = tr("فيديو", "Video"), tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
                                     }
                                 } else {
+                                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                                    val thumbReq = remember(file.absolutePath, ctx) {
+                                        val thumb = com.example.storage.FileOptimizationEngine
+                                            .resolveDisplayImageModel(ctx, file.absolutePath, preferThumbnail = true)
+                                            ?: file
+                                        coil.request.ImageRequest.Builder(ctx)
+                                            .data(thumb)
+                                            .size(120, 120)
+                                            .crossfade(false)
+                                            .build()
+                                    }
                                     AsyncImage(
-                                        model = file,
+                                        model = thumbReq,
                                         contentDescription = tr("صورة", "Photo"),
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier

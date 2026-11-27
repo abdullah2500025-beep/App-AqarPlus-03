@@ -85,6 +85,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -153,71 +154,37 @@ data class MatrixVisualTokens(
 @Composable
 fun rememberMatrixVisualTokens(colors: AppPalette): MatrixVisualTokens {
     return remember(colors) {
-        if (!colors.isDark) {
-            MatrixVisualTokens(
-                canvasSurface = Color(0xFFFAF8FF),
-                surfaceContainer = Color(0xFFEAEDFF),
-                surfaceContainerBorder = Color(0xFFD8E2FD),
-                surfaceCard = Color(0xFFFFFFFF),
-                cardBorder = Color(0xFFE2E8F0),
-                emeraldDeep = Color(0xFF004A2E),
-                onEmeraldDeep = Color.White,
-                emeraldContainer = Color(0xFF146342),
-                onEmeraldContainer = Color.White,
-                emeraldSoftLabel = Color(0xFFA7F3D0),
-                expandedCapsuleTop = Color(0xFFF0F4FF),
-                expandedCapsuleBottom = Color(0xFFE4EBFF),
-                expandedCapsuleBorder = Color(0xFFBFDBFE),
-                expandedCapsuleTitle = Color(0xFF0F172A),
-                expandedCapsuleSubtitle = Color(0xFF64748B),
-                occupiedTileBg = Color(0xFFEAF0FF),
-                occupiedTileBorder = Color(0xFFBFDBFE),
-                vacantTileBg = Color(0xFFF8FAFF),
-                vacantTileBorder = Color(0xFFCBD5E1),
-                maintTileBg = Color(0xCCFDE0B8),
-                maintTileBorder = Color(0xFFFCD34D),
-                maintText = Color(0xFF78350F),
-                dotEmerald = Color(0xFF059669),
-                dotAmber = Color(0xFFF59E0B),
-                dotBlue = Color(0xFF3B82F6),
-                dotMutedRing = Color(0xFF94A3B8),
-                textStrong = Color(0xFF1E293B),
-                textSecondary = Color(0xFF475569),
-                textMuted = Color(0xFF64748B)
-            )
-        } else {
-            MatrixVisualTokens(
-                canvasSurface = colors.canvasBg,
-                surfaceContainer = colors.surfaceSubtle,
-                surfaceContainerBorder = colors.border,
-                surfaceCard = colors.surface,
-                cardBorder = colors.border,
-                emeraldDeep = colors.primary,
-                onEmeraldDeep = colors.onPrimary,
-                emeraldContainer = colors.primaryAccent,
-                onEmeraldContainer = colors.onPrimary,
-                emeraldSoftLabel = colors.onPrimary.copy(alpha = 0.85f),
-                expandedCapsuleTop = colors.fieldContainer,
-                expandedCapsuleBottom = colors.surfaceSubtle,
-                expandedCapsuleBorder = colors.primaryAccent.copy(alpha = 0.45f),
-                expandedCapsuleTitle = colors.textPrimary,
-                expandedCapsuleSubtitle = colors.textMuted,
-                occupiedTileBg = colors.surfaceSubtle,
-                occupiedTileBorder = colors.border,
-                vacantTileBg = colors.surface,
-                vacantTileBorder = colors.inputBorder,
-                maintTileBg = colors.amberBackground,
-                maintTileBorder = colors.amberBorder,
-                maintText = colors.amberText,
-                dotEmerald = colors.successText,
-                dotAmber = colors.amberText,
-                dotBlue = colors.secondaryAccent,
-                dotMutedRing = colors.textMuted,
-                textStrong = colors.textPrimary,
-                textSecondary = colors.textMuted,
-                textMuted = colors.textMuted
-            )
-        }
+        MatrixVisualTokens(
+            canvasSurface = colors.canvasBg,
+            surfaceContainer = colors.surfaceSubtle,
+            surfaceContainerBorder = colors.border,
+            surfaceCard = colors.surface,
+            cardBorder = colors.border,
+            emeraldDeep = colors.primary,
+            onEmeraldDeep = colors.onPrimary,
+            emeraldContainer = colors.primaryAccent,
+            onEmeraldContainer = colors.onPrimary,
+            emeraldSoftLabel = colors.onPrimary.copy(alpha = 0.85f),
+            expandedCapsuleTop = lerp(colors.surface, colors.primary, if (colors.isDark) 0.20f else 0.09f),
+            expandedCapsuleBottom = lerp(colors.surface, colors.primary, if (colors.isDark) 0.14f else 0.05f),
+            expandedCapsuleBorder = colors.primary.copy(alpha = if (colors.isDark) 0.45f else 0.30f),
+            expandedCapsuleTitle = colors.primaryAccent,
+            expandedCapsuleSubtitle = colors.textMuted,
+            occupiedTileBg = if (colors.isDark) colors.surfaceSubtle else lerp(colors.surface, colors.primary, 0.03f),
+            occupiedTileBorder = colors.border,
+            vacantTileBg = colors.surface,
+            vacantTileBorder = colors.inputBorder,
+            maintTileBg = colors.amberBackground,
+            maintTileBorder = colors.amberBorder,
+            maintText = colors.amberText,
+            dotEmerald = colors.successText,
+            dotAmber = colors.amberText,
+            dotBlue = colors.secondaryAccent,
+            dotMutedRing = colors.textMuted,
+            textStrong = colors.textPrimary,
+            textSecondary = colors.textMuted,
+            textMuted = colors.textMuted
+        )
     }
 }
 
@@ -421,6 +388,18 @@ object FloorMatrixHelper {
         }
     }
 
+    fun unitStatusIcon(
+        status: UnitStatus,
+        hasViewingHold: Boolean = false
+    ): ImageVector = when {
+        hasViewingHold -> Icons.Rounded.BookmarkAdded
+        status == UnitStatus.OCCUPIED -> Icons.Rounded.DoorFront
+        status == UnitStatus.VACANT -> Icons.Rounded.MeetingRoom
+        status == UnitStatus.MAINTENANCE -> Icons.Rounded.Build
+        status == UnitStatus.NOT_ELIGIBLE -> Icons.Rounded.Block
+        else -> Icons.Rounded.MeetingRoom
+    }
+
     fun compactPersonName(fullName: String): String {
         val parts = fullName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         return when {
@@ -606,22 +585,17 @@ fun FloorCapsuleBadge(
     val interactionSource = remember { MutableInteractionSource() }
 
     val capsuleHeight by animateDpAsState(
-        targetValue = if (isExpanded) 80.dp else 56.dp,
+        targetValue = if (isExpanded) 80.dp else 60.dp,
         animationSpec = tween(durationMillis = 250, easing = MatrixPhysicsEasing),
         label = "capsule_height"
     )
-    val topBg by animateColorAsState(
+    val containerBg by animateColorAsState(
         targetValue = if (isExpanded) tokens.expandedCapsuleTop else tokens.emeraldDeep,
         animationSpec = tween(durationMillis = 250, easing = MatrixPhysicsEasing),
-        label = "capsule_top_bg"
-    )
-    val bottomBg by animateColorAsState(
-        targetValue = if (isExpanded) tokens.expandedCapsuleBottom else tokens.emeraldDeep,
-        animationSpec = tween(durationMillis = 250, easing = MatrixPhysicsEasing),
-        label = "capsule_bottom_bg"
+        label = "capsule_bg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (isExpanded) tokens.expandedCapsuleBorder else tokens.emeraldContainer.copy(alpha = 0.55f),
+        targetValue = if (isExpanded) tokens.expandedCapsuleBorder else tokens.emeraldDeep,
         animationSpec = tween(durationMillis = 250, easing = MatrixPhysicsEasing),
         label = "capsule_border"
     )
@@ -631,7 +605,7 @@ fun FloorCapsuleBadge(
         label = "capsule_label"
     )
     val codeColor by animateColorAsState(
-        targetValue = if (isExpanded) tokens.expandedCapsuleTitle else Color.White,
+        targetValue = if (isExpanded) tokens.expandedCapsuleTitle else tokens.onEmeraldDeep,
         animationSpec = tween(durationMillis = 220, easing = MatrixPhysicsEasing),
         label = "capsule_code"
     )
@@ -641,95 +615,61 @@ fun FloorCapsuleBadge(
         label = "capsule_arrow_rotation"
     )
 
-    Box(
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = containerBg,
+        shadowElevation = if (isExpanded) 0.dp else 1.dp,
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
+            .width(54.dp)
+            .height(capsuleHeight)
             .then(
                 if (onClick != null) {
                     Modifier.matrixBouncePress(interactionSource, pressedScale = 0.95f)
                 } else Modifier
-            ),
-        contentAlignment = Alignment.Center
+            )
+            .clip(RoundedCornerShape(14.dp))
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
+                    )
+                } else Modifier
+            )
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color.Transparent,
-            shadowElevation = if (isExpanded) 1.dp else 2.dp,
-            border = BorderStroke(1.dp, borderColor),
-            modifier = Modifier
-                .width(50.dp)
-                .height(capsuleHeight)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Brush.verticalGradient(listOf(topBg, bottomBg)))
-                .then(
-                    if (onClick != null) {
-                        Modifier.clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            onClick = onClick
-                        )
-                    } else Modifier
-                )
+        Column(
+            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(
-                modifier = Modifier.padding(vertical = 6.dp, horizontal = 3.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = tr("الدور", "Floor"),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = labelColor,
-                    maxLines = 1
+            Text(
+                text = tr("الدور", "Floor"),
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                color = labelColor,
+                maxLines = 1
+            )
+            Text(
+                text = shortCode,
+                fontSize = if (shortCode.length > 2) 11.5.sp else 16.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = codeColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (showChevron) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = labelColor,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .graphicsLayer { rotationZ = arrowRotation }
                 )
-                Text(
-                    text = shortCode,
-                    fontSize = if (shortCode.length > 2) 12.sp else 16.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = codeColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (showChevron) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = labelColor,
-                        modifier = Modifier
-                            .size(14.dp)
-                            .graphicsLayer { rotationZ = arrowRotation }
-                    )
-                } else {
-                    Spacer(modifier = Modifier.height(2.dp))
-                }
-            }
-        }
-
-        // Floating circular unit count badge at top-right (-top-1.5 -right-1.5 in RTL) when collapsed
-        AnimatedVisibility(
-            visible = !isExpanded,
-            enter = scaleIn(tween(180, easing = MatrixPhysicsEasing)) + fadeIn(tween(160)),
-            exit = scaleOut(tween(140, easing = MatrixPhysicsEasing)) + fadeOut(tween(140)),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .offset(x = (-5).dp, y = (-5).dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = tokens.emeraldContainer,
-                border = BorderStroke(2.dp, Color.White),
-                shadowElevation = 2.dp,
-                modifier = Modifier.size(20.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = Formatters.formatCount(unitsCount),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1
-                    )
-                }
+            } else {
+                Spacer(modifier = Modifier.height(2.dp))
             }
         }
     }
@@ -840,6 +780,7 @@ fun ArchitecturalFloorStripCard(
     lang: String,
     accentColor: Color = colors.primary,
     onAccentColor: Color = colors.onPrimary,
+    overdueTenantIds: Set<Long> = emptySet(),
     testTagPrefix: String = "floor_card",
     tileTagPrefix: String = "matrix_unit_tile",
     modifier: Modifier = Modifier
@@ -855,7 +796,7 @@ fun ArchitecturalFloorStripCard(
             .fillMaxWidth()
             .animateContentSize(tween(durationMillis = 250, easing = MatrixPhysicsEasing))
             .testTag("${testTagPrefix}_${floorName}"),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = if (isExpanded) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         FloorCapsuleBadge(
@@ -890,15 +831,15 @@ fun ArchitecturalFloorStripCard(
         ) { expandedNow ->
             if (!expandedNow) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = tokens.surfaceCard,
                     border = BorderStroke(1.dp, tokens.cardBorder),
-                    shadowElevation = 1.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
+                        .heightIn(min = 60.dp)
                         .matrixBouncePress(summaryInteraction, pressedScale = 0.98f)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable(
                             interactionSource = summaryInteraction,
                             indication = null,
@@ -924,7 +865,7 @@ fun ArchitecturalFloorStripCard(
                             )
                             Text(
                                 text = summaryText,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = tokens.textStrong,
                                 maxLines = 2,
@@ -939,15 +880,15 @@ fun ArchitecturalFloorStripCard(
                         ) {
                             Text(
                                 text = tr("توسيع", "Expand"),
-                                fontSize = 10.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = tokens.textMuted
+                                color = tokens.emeraldContainer
                             )
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                                 contentDescription = null,
-                                tint = tokens.textMuted,
-                                modifier = Modifier.size(14.dp)
+                                tint = tokens.emeraldContainer,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
@@ -1028,10 +969,13 @@ fun ArchitecturalFloorStripCard(
                                         }
 
                                         val ctx = contexts[unit.id]
+                                        val isOverdueUnit = overdueTenantIds.isNotEmpty() &&
+                                            ctx?.activeTenants?.any { it.id in overdueTenantIds } == true
                                         ArchitecturalMatrixUnitTile(
                                             unit = unit,
                                             context = ctx,
                                             isSelected = selectedUnitId == unit.id,
+                                            isOverdue = isOverdueUnit,
                                             dimmed = activeStatusFilter != null && unit.statusEnum != activeStatusFilter,
                                             onClick = { onSelectUnit(unit) },
                                             onLongClick = { onLongClickUnit(unit) },
@@ -1073,6 +1017,7 @@ fun ArchitecturalMatrixUnitTile(
     colors: AppPalette,
     lang: String,
     modifier: Modifier = Modifier,
+    isOverdue: Boolean = false,
     showRentAmount: Boolean = false,
     showStatusBadge: Boolean = false,
     currency: String = "",
@@ -1083,7 +1028,6 @@ fun ArchitecturalMatrixUnitTile(
     val hasViewingHold = context?.hasScheduledViewingLead == true
     val isMaintenance = unit.statusEnum == UnitStatus.MAINTENANCE
     val isVacant = unit.statusEnum == UnitStatus.VACANT && !hasViewingHold
-    val isWarehouse = context?.usageKind == UnitUsageKind.WAREHOUSE
 
     val selectionScale by animateFloatAsState(
         targetValue = if (isSelected) 1.02f else 1f,
@@ -1100,12 +1044,13 @@ fun ArchitecturalMatrixUnitTile(
         isMaintenance -> tokens.maintTileBg
         hasViewingHold -> tokens.occupiedTileBg
         isVacant -> tokens.vacantTileBg
-        unit.statusEnum == UnitStatus.NOT_ELIGIBLE -> colors.surfaceSubtle
+        unit.statusEnum == UnitStatus.NOT_ELIGIBLE -> colors.surfaceSubtle.copy(alpha = 0.72f)
         else -> tokens.occupiedTileBg
     }
 
     val solidBorderColor = when {
         isSelected -> tokens.emeraldContainer
+        isOverdue -> colors.error.copy(alpha = 0.65f)
         isMaintenance -> tokens.maintTileBorder
         hasViewingHold -> tokens.dotBlue.copy(alpha = 0.7f)
         unit.statusEnum == UnitStatus.NOT_ELIGIBLE -> colors.border
@@ -1113,27 +1058,22 @@ fun ArchitecturalMatrixUnitTile(
     }
 
     val useDashedVacantBorder = isVacant && !isSelected
-    val usageKind = context?.usageKind ?: UnitUsageKind.UNIT
 
-    val tileIcon = when {
-        isMaintenance -> Icons.Rounded.Handyman
-        unit.statusEnum == UnitStatus.NOT_ELIGIBLE -> Icons.Rounded.Block
-        hasViewingHold -> Icons.Rounded.BookmarkAdded
-        isWarehouse -> Icons.Rounded.Inventory2
-        usageKind != UnitUsageKind.UNIT -> usageKind.icon
-        unit.statusEnum == UnitStatus.OCCUPIED -> Icons.Rounded.DoorFront
-        else -> Icons.Rounded.MeetingRoom
-    }
+    val tileIcon = FloorMatrixHelper.unitStatusIcon(
+        status = unit.statusEnum,
+        hasViewingHold = hasViewingHold
+    )
 
     val iconTint = when {
         isMaintenance -> tokens.maintText
         hasViewingHold -> tokens.dotBlue
-        isVacant -> tokens.dotMutedRing
+        isVacant -> tokens.emeraldContainer
         unit.statusEnum == UnitStatus.NOT_ELIGIBLE -> tokens.textMuted
-        else -> tokens.textSecondary
+        else -> tokens.textStrong.copy(alpha = 0.82f)
     }
 
     val statusDotColor = when {
+        isOverdue -> colors.error
         hasViewingHold -> tokens.dotBlue
         unit.statusEnum == UnitStatus.OCCUPIED -> tokens.dotEmerald
         isMaintenance -> tokens.dotAmber
@@ -1195,52 +1135,20 @@ fun ArchitecturalMatrixUnitTile(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    when {
-                        isMaintenance -> {
-                            Icon(
-                                imageVector = Icons.Rounded.Build,
-                                contentDescription = null,
-                                tint = tokens.maintText,
-                                modifier = Modifier.size(10.dp)
-                            )
-                        }
-                        isWarehouse -> {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = null,
-                                tint = tokens.dotMutedRing,
-                                modifier = Modifier.size(10.dp)
-                            )
-                        }
-                        isVacant -> {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .border(1.2.dp, tokens.textMuted, CircleShape)
-                            )
-                        }
-                        else -> {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(statusDotColor)
-                            )
-                        }
-                    }
-                    if (peopleCount > 1) {
-                        Icon(
-                            imageVector = Icons.Rounded.People,
-                            contentDescription = null,
-                            tint = tokens.emeraldContainer,
-                            modifier = Modifier.size(10.dp)
-                        )
-                    }
+                if (isVacant) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .border(1.4.dp, tokens.emeraldContainer, CircleShape)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
                 }
 
                 Text(
@@ -1345,17 +1253,17 @@ fun SelectedUnitQuickBar(
                 tokens.dotBlue.copy(alpha = 0.35f)
             )
             activeUnit.statusEnum == UnitStatus.OCCUPIED -> Triple(
-                if (!colors.isDark) Color(0xFFD1FAE5) else colors.successBg,
-                if (!colors.isDark) Color(0xFF065F46) else colors.successText,
-                if (!colors.isDark) Color(0xFF6EE7B7) else colors.successBorder
+                colors.successBg,
+                colors.successText,
+                colors.successBorder
             )
             activeUnit.statusEnum == UnitStatus.MAINTENANCE -> Triple(
-                if (!colors.isDark) Color(0xFFFEF3C7) else colors.amberBackground,
-                if (!colors.isDark) Color(0xFF78350F) else colors.amberText,
-                if (!colors.isDark) Color(0xFFFCD34D) else colors.amberBorder
+                colors.amberBackground,
+                colors.amberText,
+                colors.amberBorder
             )
             else -> Triple(
-                if (!colors.isDark) Color(0xFFF1F5F9) else colors.surfaceSubtle,
+                colors.surfaceSubtle,
                 tokens.textSecondary,
                 tokens.cardBorder
             )
@@ -1405,7 +1313,7 @@ fun SelectedUnitQuickBar(
                             text = formatUnitDisplayNumber(activeUnit.unitNumber, lang),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
+                            color = tokens.onEmeraldDeep,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1461,20 +1369,20 @@ fun SelectedUnitQuickBar(
                         text = tr("التفاصيل", "Details"),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = tokens.onEmeraldContainer
                     )
                     Spacer(modifier = Modifier.width(3.dp))
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = tokens.onEmeraldContainer,
                         modifier = Modifier.size(14.dp)
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (!colors.isDark) Color(0xFFF1F5F9) else colors.surfaceSubtle,
+                    color = colors.surfaceSubtle,
                     modifier = Modifier
                         .size(32.dp)
                         .matrixBouncePress(closeInteraction, pressedScale = 0.92f)

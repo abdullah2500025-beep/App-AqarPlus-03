@@ -121,6 +121,12 @@ data class LegacyBondReclassificationReport(
     val preservedAmbiguousCount: Int = 0
 )
 
+sealed interface ContactExportTemplateDeleteResult {
+    data object Deleted : ContactExportTemplateDeleteResult
+    data object CannotDeleteDefault : ContactExportTemplateDeleteResult
+    data object NotFound : ContactExportTemplateDeleteResult
+}
+
 class PropertyRepository(
     private val context: Context,
     private val database: AppDatabase,
@@ -136,6 +142,7 @@ class PropertyRepository(
     private val marketingLeadDao = database.marketingLeadDao()
     private val taskEventDao = database.taskEventDao()
     private val communicationTemplateDao = database.communicationTemplateDao()
+    private val contactExportTemplateDao = database.contactExportTemplateDao()
     private val userAccountDao = database.userAccountDao()
     private val notificationLogDao = database.notificationLogDao()
     private val leaseGroupDao = database.leaseGroupDao()
@@ -164,6 +171,7 @@ class PropertyRepository(
     val marketingLeads: Flow<List<MarketingLeadEntity>> = marketingLeadDao.getAllLeads()
     val tasks: Flow<List<TaskEventEntity>> = taskEventDao.getAllTasks()
     val communicationTemplates: Flow<List<CommunicationTemplateEntity>> = communicationTemplateDao.getAllTemplates()
+    val contactExportTemplates: Flow<List<ContactExportTemplateEntity>> = contactExportTemplateDao.getAllTemplates()
     val userAccounts: Flow<List<UserAccountEntity>> = userAccountDao.getAllUsers()
     val notificationLogs: Flow<List<NotificationLogEntity>> = notificationLogDao.getVisibleLogs()
     val leaseGroups: Flow<List<LeaseGroupEntity>> = leaseGroupDao.getAllLeaseGroups()
@@ -3066,6 +3074,164 @@ class PropertyRepository(
         communicationTemplateDao.insertTemplates(templates)
     }
 
+    // --- Contact Export Templates ---
+    suspend fun getContactExportTemplatesOnce(): List<ContactExportTemplateEntity> =
+        contactExportTemplateDao.getAllTemplatesOnce()
+
+    suspend fun getDefaultContactExportTemplateOnce(): ContactExportTemplateEntity? =
+        contactExportTemplateDao.getDefaultTemplateOnce()
+
+    suspend fun seedDefaultContactExportTemplateIfEmpty(languageCode: String = "ar") {
+        database.withTransaction {
+            val all = contactExportTemplateDao.getAllTemplatesOnce()
+            val now = System.currentTimeMillis()
+            if (all.isEmpty()) {
+                val isEn = languageCode == "en"
+                contactExportTemplateDao.insertTemplate(
+                    ContactExportTemplateEntity(
+                        name = if (isEn) "Default Contact Template" else "النموذج الافتراضي",
+                        namePattern = "{tenant_name} - {unit_no}",
+                        companyPattern = "{building_name} - {neighborhood}",
+                        notesPattern = if (isEn) {
+                            "Rent: {rent_amount}\nLease Start: {start_date_short}"
+                        } else {
+                            "الإيجار: {rent_amount}\nبداية العقد: {start_date_short}"
+                        },
+                        phonePattern = "{phone}",
+                        isDefault = true,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
+                )
+            } else {
+                ensureSingleDefaultContactExportTemplateLocked(all, now)
+            }
+        }
+    }
+
+    suspend fun saveContactExportTemplate(template: ContactExportTemplateEntity): Long {
+        val cleanName = template.name.trim()
+        require(cleanName.isNotEmpty()) { "Contact export template name cannot be blank" }
+        return database.withTransaction {
+            val now = System.currentTimeMillis()
+            val existingAll = contactExportTemplateDao.getAllTemplatesOnce()
+            val existing = if (template.id != 0L) existingAll.find { it.id == template.id } else null
+            val otherTemplates = existingAll.filter { it.id != template.id }
+
+            // Enforce single default invariant:
+            // - First template must be default.
+            // - Setting this template as default clears all other defaults first.
+            // - Updating the sole/current default with isDefault=false keeps it default so we never end up with 0 defaults.
+            val effectiveDefault = when {
+                existingAll.isEmpty() -> true
+                otherTemplates.isEmpty() -> true
+                template.isDefault -> true
+                existing?.isDefault == true -> true
+                else -> otherTemplates.none { it.isDefault }
+            }
+
+            if (effectiveDefault) {
+                contactExportTemplateDao.clearAllDefaultFlags()
+            }
+
+            val savedId = if (existing == null || template.id == 0L) {
+                contactExportTemplateDao.insertTemplate(
+                    template.copy(
+                        id = 0L,
+                        name = cleanName,
+                        isDefault = effectiveDefault,
+                        createdAtMillis = if (template.createdAtMillis > 0L) template.createdAtMillis else now,
+                        updatedAtMillis = now
+                    )
+                )
+            } else {
+                contactExportTemplateDao.updateTemplate(
+                    template.copy(
+                        name = cleanName,
+                        isDefault = effectiveDefault,
+                        createdAtMillis = existing.createdAtMillis,
+                        updatedAtMillis = now
+                    )
+                )
+                existing.id
+            }
+
+            ensureSingleDefaultContactExportTemplateLocked(contactExportTemplateDao.getAllTemplatesOnce(), now)
+            savedId
+        }
+    }
+
+    suspend fun setDefaultContactExportTemplate(templateId: Long): Boolean {
+        return database.withTransaction {
+            val target = contactExportTemplateDao.getTemplateById(templateId) ?: return@withTransaction false
+            val now = System.currentTimeMillis()
+            contactExportTemplateDao.clearAllDefaultFlags()
+            contactExportTemplateDao.setDefaultById(target.id, now)
+            true
+        }
+    }
+
+    suspend fun duplicateContactExportTemplate(
+        template: ContactExportTemplateEntity,
+        languageCode: String = "ar"
+    ): Long {
+        return database.withTransaction {
+            val now = System.currentTimeMillis()
+            val existingNames = contactExportTemplateDao.getAllTemplatesOnce().map { it.name }.toSet()
+            val basePrefix = if (languageCode == "en") "Copy of " else "نسخة من "
+            var candidateName = "$basePrefix${template.name}".trim()
+            var suffix = 2
+            while (candidateName in existingNames) {
+                candidateName = "$basePrefix${template.name} ($suffix)"
+                suffix++
+            }
+            contactExportTemplateDao.insertTemplate(
+                template.copy(
+                    id = 0L,
+                    name = candidateName,
+                    isDefault = false,
+                    createdAtMillis = now,
+                    updatedAtMillis = now
+                )
+            )
+        }
+    }
+
+    suspend fun deleteContactExportTemplate(templateId: Long): ContactExportTemplateDeleteResult {
+        return database.withTransaction {
+            val target = contactExportTemplateDao.getTemplateById(templateId)
+                ?: return@withTransaction ContactExportTemplateDeleteResult.NotFound
+            if (target.isDefault) {
+                return@withTransaction ContactExportTemplateDeleteResult.CannotDeleteDefault
+            }
+            contactExportTemplateDao.deleteById(templateId)
+            val remaining = contactExportTemplateDao.getAllTemplatesOnce()
+            if (remaining.isNotEmpty()) {
+                ensureSingleDefaultContactExportTemplateLocked(remaining, System.currentTimeMillis())
+            }
+            ContactExportTemplateDeleteResult.Deleted
+        }
+    }
+
+    private suspend fun ensureSingleDefaultContactExportTemplateLocked(
+        templates: List<ContactExportTemplateEntity>,
+        now: Long
+    ) {
+        if (templates.isEmpty()) return
+        val defaults = templates.filter { it.isDefault }
+        when {
+            defaults.isEmpty() -> {
+                val chosen = templates.first()
+                contactExportTemplateDao.setDefaultById(chosen.id, now)
+            }
+            defaults.size > 1 -> {
+                val winner = defaults.first()
+                contactExportTemplateDao.clearAllDefaultFlags()
+                contactExportTemplateDao.setDefaultById(winner.id, now)
+            }
+        }
+    }
+
     suspend fun updateCompanyInfo(
         officeName: String,
         ownerName: String,
@@ -3291,6 +3457,7 @@ class PropertyRepository(
             notificationLogDao.deleteAll()
             userAccountDao.deleteAll()
             communicationTemplateDao.deleteAll()
+            contactExportTemplateDao.deleteAll()
             taskEventDao.deleteAll()
             marketingLeadDao.deleteAll()
             marketingOfferDao.deleteAll()
@@ -3311,6 +3478,13 @@ class PropertyRepository(
             if (snapshot.marketingLeads.isNotEmpty()) marketingLeadDao.insertLeads(snapshot.marketingLeads)
             if (snapshot.tasks.isNotEmpty()) taskEventDao.insertTasks(snapshot.tasks)
             if (snapshot.communicationTemplates.isNotEmpty()) communicationTemplateDao.insertTemplates(snapshot.communicationTemplates)
+            if (snapshot.contactExportTemplates.isNotEmpty()) {
+                contactExportTemplateDao.insertTemplates(snapshot.contactExportTemplates)
+                ensureSingleDefaultContactExportTemplateLocked(
+                    contactExportTemplateDao.getAllTemplatesOnce(),
+                    System.currentTimeMillis()
+                )
+            }
             if (snapshot.userAccounts.isNotEmpty()) userAccountDao.insertUsers(snapshot.userAccounts)
             if (snapshot.leaseGroups.isNotEmpty()) leaseGroupDao.insertLeaseGroups(snapshot.leaseGroups)
             if (snapshot.leaseGroupUnits.isNotEmpty()) leaseGroupDao.insertCrossRefs(snapshot.leaseGroupUnits)
@@ -3754,6 +3928,7 @@ class PropertyRepository(
             formDraftDao.deleteAll()
             notificationLogDao.deleteAll()
             communicationTemplateDao.deleteAll()
+            contactExportTemplateDao.deleteAll()
             taskEventDao.deleteAll()
             marketingLeadDao.deleteAll()
             marketingOfferDao.deleteAll()
@@ -3785,6 +3960,7 @@ class PropertyRepository(
             notificationLogDao.deleteAll()
             userAccountDao.deleteAll()
             communicationTemplateDao.deleteAll()
+            contactExportTemplateDao.deleteAll()
             taskEventDao.deleteAll()
             marketingLeadDao.deleteAll()
             marketingOfferDao.deleteAll()

@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.local.CommunicationTemplateEntity
 import com.example.data.local.CompanySettings
+import com.example.data.local.ContactExportTemplateDeleteResult
+import com.example.data.local.ContactExportTemplateEntity
 import com.example.data.local.ContractScheduleAuditLogEntity
 import com.example.data.local.CustomScheduleDraft
 import com.example.data.local.CustomScheduleItemEntity
@@ -169,6 +171,7 @@ data class MainUiState(
     val marketingLeads: List<MarketingLeadEntity> = emptyList(),
     val tasks: List<TaskEventEntity> = emptyList(),
     val communicationTemplates: List<CommunicationTemplateEntity> = emptyList(),
+    val contactExportTemplates: List<ContactExportTemplateEntity> = emptyList(),
     val userAccounts: List<UserAccountEntity> = emptyList(),
     val notificationLogs: List<NotificationLogEntity> = emptyList(),
     val leaseGroups: List<LeaseGroupEntity> = emptyList(),
@@ -269,6 +272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val initialSettings = repository.companySettings.first()
             repository.seedDefaultTemplatesIfEmpty(initialSettings.languageCode)
+            repository.seedDefaultContactExportTemplateIfEmpty(initialSettings.languageCode)
             if (initialSettings.hasCompletedOnboarding && !initialSettings.pinEnabled) {
                 _isUnlocked.value = true
             }
@@ -335,6 +339,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private data class ExtraDataHex(
         val tasks: List<TaskEventEntity>,
         val templates: List<CommunicationTemplateEntity>,
+        val contactExportTemplates: List<ContactExportTemplateEntity>,
         val users: List<UserAccountEntity>,
         val leads: List<MarketingLeadEntity>,
         val notificationLogs: List<NotificationLogEntity>,
@@ -358,11 +363,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         extraBaseFlow,
         migrationDataFlow,
         repository.legalActions,
-        repository.legalActionEvents
-    ) { base, migration, legalActions, legalActionEvents ->
+        repository.legalActionEvents,
+        repository.contactExportTemplates
+    ) { base, migration, legalActions, legalActionEvents, contactExportTemplates ->
         ExtraDataHex(
             tasks = base[0] as List<TaskEventEntity>,
             templates = base[1] as List<CommunicationTemplateEntity>,
+            contactExportTemplates = contactExportTemplates,
             users = base[2] as List<UserAccountEntity>,
             leads = base[3] as List<MarketingLeadEntity>,
             notificationLogs = base[4] as List<NotificationLogEntity>,
@@ -425,6 +432,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             marketingLeads = extra.leads,
             tasks = extra.tasks,
             communicationTemplates = extra.templates,
+            contactExportTemplates = extra.contactExportTemplates,
             userAccounts = extra.users,
             notificationLogs = extra.notificationLogs,
             leaseGroups = extra.migration.leaseGroups,
@@ -573,6 +581,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             marketingLeads = bundle.marketingLeads,
             tasks = bundle.tasks,
             communicationTemplates = bundle.communicationTemplates,
+            contactExportTemplates = bundle.contactExportTemplates,
             userAccounts = bundle.userAccounts,
             notificationLogs = bundle.notificationLogs,
             leaseGroups = bundle.leaseGroups,
@@ -1911,6 +1920,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Contact Export Templates ---
+    fun saveContactExportTemplate(template: ContactExportTemplateEntity) {
+        viewModelScope.launch {
+            repository.saveContactExportTemplate(template)
+            _toastMessage.emit(
+                if (template.id == 0L) m("تم حفظ نموذج تصدير جهات الاتصال", "Contact export template saved")
+                else m("تم تحديث نموذج تصدير جهات الاتصال", "Contact export template updated")
+            )
+        }
+    }
+
+    fun setDefaultContactExportTemplate(templateId: Long) {
+        viewModelScope.launch {
+            if (repository.setDefaultContactExportTemplate(templateId)) {
+                _toastMessage.emit(m("تم تعيين النموذج الافتراضي", "Default template updated"))
+            }
+        }
+    }
+
+    fun duplicateContactExportTemplate(template: ContactExportTemplateEntity) {
+        viewModelScope.launch {
+            repository.duplicateContactExportTemplate(template, lang())
+            _toastMessage.emit(m("تم نسخ نموذج التصدير", "Template duplicated"))
+        }
+    }
+
+    fun deleteContactExportTemplate(template: ContactExportTemplateEntity) {
+        viewModelScope.launch {
+            when (repository.deleteContactExportTemplate(template.id)) {
+                ContactExportTemplateDeleteResult.Deleted ->
+                    _toastMessage.emit(m("تم حذف نموذج التصدير", "Contact export template deleted"))
+                ContactExportTemplateDeleteResult.CannotDeleteDefault ->
+                    _toastMessage.emit(
+                        m(
+                            "لا يمكن حذف النموذج الافتراضي قبل تعيين نموذج افتراضي بديل",
+                            "Cannot delete the default template until another default is assigned"
+                        )
+                    )
+                ContactExportTemplateDeleteResult.NotFound -> Unit
+            }
+        }
+    }
+
     fun copyDocumentUri(uri: Uri, prefix: String, onCopied: (String, String) -> Unit) {
         viewModelScope.launch {
             val result = repository.copyUriToInternalFile(uri, prefix)
@@ -2118,6 +2170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             contractScheduleAuditLogs = extra.contractScheduleAuditLogs,
             legalActions = extra.legalActions,
             legalActionEvents = extra.legalActionEvents,
+            contactExportTemplates = state.contactExportTemplates,
             sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
             hasV8SchedulePayload = true
         )
@@ -3278,6 +3331,7 @@ private data class CoreDataBundle(
     val marketingLeads: List<MarketingLeadEntity>,
     val tasks: List<TaskEventEntity>,
     val communicationTemplates: List<CommunicationTemplateEntity>,
+    val contactExportTemplates: List<ContactExportTemplateEntity>,
     val userAccounts: List<UserAccountEntity>,
     val notificationLogs: List<NotificationLogEntity>,
     val leaseGroups: List<LeaseGroupEntity>,

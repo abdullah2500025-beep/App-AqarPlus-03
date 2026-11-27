@@ -75,11 +75,13 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import java.util.Calendar
 import com.example.data.local.CommunicationTemplateEntity
+import com.example.data.local.ContactExportTemplateEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.TaskCategory
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TemplateCategory
 import com.example.data.local.TenantEntity
+import com.example.domain.contacts.ContactExportEngine
 import com.example.ui.MainUiState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.input.ImeAction
@@ -902,7 +904,11 @@ fun CommunicationTemplatesScreen(
     uiState: MainUiState,
     onSaveTemplate: (CommunicationTemplateEntity) -> Unit,
     onDeleteTemplate: (CommunicationTemplateEntity) -> Unit,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onSaveContactExportTemplate: (ContactExportTemplateEntity) -> Unit = {},
+    onSetDefaultContactExportTemplate: (Long) -> Unit = {},
+    onDuplicateContactExportTemplate: (ContactExportTemplateEntity) -> Unit = {},
+    onDeleteContactExportTemplate: (ContactExportTemplateEntity) -> Unit = {}
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -913,8 +919,35 @@ fun CommunicationTemplatesScreen(
     var selectedTenant by remember(uiState.tenants) { mutableStateOf(uiState.tenants.firstOrNull()) }
     var editingTemplate by remember { mutableStateOf<CommunicationTemplateEntity?>(null) }
     var showTemplateSheet by remember { mutableStateOf(false) }
+    var editingContactTemplate by remember { mutableStateOf<ContactExportTemplateEntity?>(null) }
+    var showContactTemplateEditor by remember { mutableStateOf(false) }
+    var pendingDeleteContactTemplate by remember { mutableStateOf<ContactExportTemplateEntity?>(null) }
     val listState = rememberLazyListState()
     val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+
+    val contactPreviewContext = remember(
+        selectedTenant,
+        uiState.properties,
+        uiState.units,
+        uiState.paymentSchedules,
+        uiState.personUnitRoles,
+        currency,
+        lang
+    ) {
+        val t = selectedTenant
+        if (t == null) {
+            ContactExportEngine.sampleContext(lang, currency)
+        } else {
+            ContactExportEngine.resolveTenantContexts(
+                tenant = t,
+                properties = uiState.properties,
+                units = uiState.units,
+                paymentSchedules = uiState.paymentSchedules,
+                personUnitRoles = uiState.personUnitRoles,
+                currencySymbol = currency
+            ).defaultSelectedOption
+        }
+    }
 
     fun renderTemplate(body: String, tenant: TenantEntity?): String {
         if (tenant == null) return body
@@ -940,6 +973,48 @@ fun CommunicationTemplatesScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (uiState.tenants.isNotEmpty()) {
+            item(key = "templates_tenant_preview_selector") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EmeraldDropdownSelector(
+                            label = tr("معاينة النماذج والقوالب باسم المستأجر", "Preview Templates for Tenant"),
+                            selectedText = selectedTenant?.fullName ?: tr("بيانات نموذجية بدون مستأجر", "Sample data without tenant"),
+                            options = listOf<TenantEntity?>(null) + uiState.tenants,
+                            optionLabel = { t ->
+                                if (t == null) lLang(lang, "بيانات نموذجية / خام", "Sample / raw template")
+                                else "${t.fullName} (${t.primaryPhone})"
+                            },
+                            onSelect = { selectedTenant = it },
+                            leadingIcon = Icons.Rounded.Person
+                        )
+                    }
+                }
+            }
+        }
+
+        contactExportTemplatesSection(
+            templates = uiState.contactExportTemplates,
+            previewContext = contactPreviewContext,
+            lang = lang,
+            onAddTemplate = {
+                editingContactTemplate = null
+                showContactTemplateEditor = true
+            },
+            onEditTemplate = { tpl ->
+                editingContactTemplate = tpl
+                showContactTemplateEditor = true
+            },
+            onDuplicateTemplate = onDuplicateContactExportTemplate,
+            onSetDefaultTemplate = { tpl -> onSetDefaultContactExportTemplate(tpl.id) },
+            onRequestDeleteTemplate = { tpl -> pendingDeleteContactTemplate = tpl }
+        )
+
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -977,20 +1052,6 @@ fun CommunicationTemplatesScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(tr("قالب جديد", "New Template"), color = colors.onPrimary)
                         }
-                    }
-
-                    if (uiState.tenants.isNotEmpty()) {
-                        EmeraldDropdownSelector(
-                            label = tr("معاينة وإرسال باسم المستأجر", "Preview & Send for Tenant"),
-                            selectedText = selectedTenant?.fullName ?: tr("عرض عام بدون مستأجر", "Raw template without tenant"),
-                            options = listOf<TenantEntity?>(null) + uiState.tenants,
-                            optionLabel = { t ->
-                                if (t == null) lLang(lang, "نص القالب الخام بدون استبدال", "Raw template without replacement")
-                                else "${t.fullName} (${t.primaryPhone})"
-                            },
-                            onSelect = { selectedTenant = it },
-                            leadingIcon = Icons.Rounded.Person
-                        )
                     }
                 }
             }
@@ -1115,6 +1176,29 @@ fun CommunicationTemplatesScreen(
             onSave = { tpl ->
                 onSaveTemplate(tpl)
                 showTemplateSheet = false
+            }
+        )
+    }
+
+    if (showContactTemplateEditor) {
+        ContactExportTemplateEditorSheet(
+            existing = editingContactTemplate,
+            previewContext = contactPreviewContext,
+            onDismiss = { showContactTemplateEditor = false },
+            onSave = { tpl ->
+                onSaveContactExportTemplate(tpl)
+                showContactTemplateEditor = false
+            }
+        )
+    }
+
+    pendingDeleteContactTemplate?.let { target ->
+        ContactTemplateDeleteDialog(
+            template = target,
+            onDismiss = { pendingDeleteContactTemplate = null },
+            onConfirmDelete = {
+                pendingDeleteContactTemplate = null
+                onDeleteContactExportTemplate(target)
             }
         )
     }

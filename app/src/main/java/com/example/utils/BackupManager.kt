@@ -1,6 +1,7 @@
 package com.example.utils
 
 import com.example.data.local.CommunicationTemplateEntity
+import com.example.data.local.ContactExportTemplateEntity
 import com.example.data.local.CompanySettings
 import com.example.data.local.CustomScheduleItemEntity
 import com.example.data.local.DEFAULT_APP_FONT_SCALE
@@ -163,6 +164,7 @@ data class BackupSnapshot(
     val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity> = emptyList(),
     val legalActions: List<LegalActionEntity> = emptyList(),
     val legalActionEvents: List<LegalActionEventEntity> = emptyList(),
+    val contactExportTemplates: List<ContactExportTemplateEntity> = emptyList(),
     val sourceSchemaVersion: Int = BackupManager.CURRENT_SCHEMA_VERSION,
     val hasV8SchedulePayload: Boolean = paymentSchedules.isNotEmpty() ||
         scheduledInstallments.isNotEmpty() ||
@@ -874,6 +876,22 @@ object BackupManager {
                     put("notes", ev.notes)
                     put("attachmentsJoined", ev.attachmentsJoined)
                     put("createdAt", ev.createdAt)
+                })
+            }
+        })
+
+        root.put("contactExportTemplates", JSONArray().apply {
+            snapshot.contactExportTemplates.forEach { tpl ->
+                put(JSONObject().apply {
+                    put("id", tpl.id)
+                    put("name", tpl.name)
+                    put("namePattern", tpl.namePattern)
+                    put("companyPattern", tpl.companyPattern)
+                    put("notesPattern", tpl.notesPattern)
+                    put("phonePattern", tpl.phonePattern)
+                    put("isDefault", tpl.isDefault)
+                    put("createdAtMillis", tpl.createdAtMillis)
+                    put("updatedAtMillis", tpl.updatedAtMillis)
                 })
             }
         })
@@ -1651,6 +1669,27 @@ object BackupManager {
             )
         }
 
+        val contactExportTemplates = mutableListOf<ContactExportTemplateEntity>()
+        val cetArr = root.optJSONArray("contactExportTemplates") ?: JSONArray()
+        for (i in 0 until cetArr.length()) {
+            val o = cetArr.getJSONObject(i)
+            val name = o.optString("name", "").trim()
+            if (name.isBlank()) continue
+            contactExportTemplates.add(
+                ContactExportTemplateEntity(
+                    id = o.optLong("id", 0L),
+                    name = name,
+                    namePattern = o.optString("namePattern", ""),
+                    companyPattern = o.optString("companyPattern", ""),
+                    notesPattern = o.optString("notesPattern", ""),
+                    phonePattern = o.optString("phonePattern", ""),
+                    isDefault = o.optBoolean("isDefault", false),
+                    createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
+                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
+                )
+            )
+        }
+
         val hasV8Payload = parsedSchemaVersion >= CURRENT_SCHEMA_VERSION &&
             root.has("paymentSchedules") &&
             root.has("scheduledInstallments") &&
@@ -1683,6 +1722,7 @@ object BackupManager {
             contractScheduleAuditLogs = contractScheduleAuditLogs,
             legalActions = legalActions,
             legalActionEvents = legalActionEvents,
+            contactExportTemplates = contactExportTemplates,
             sourceSchemaVersion = parsedSchemaVersion,
             hasV8SchedulePayload = hasV8Payload
         )

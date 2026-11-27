@@ -416,7 +416,7 @@ private fun EmeraldEstateApp(
         currentRoute == NavRoutes.BACKUP -> tr("النسخ الاحتياطي والاستعادة", "Backup & Restore")
         currentRoute == NavRoutes.MARKETING || currentRoute.startsWith(NavRoutes.MARKETING) -> tr("التسويق والمهتمين", "Marketing & Leads")
         currentRoute == NavRoutes.CALENDAR_TASKS -> tr("التقويم والمهام", "Calendar & Tasks")
-        currentRoute == NavRoutes.COMMUNICATION_TEMPLATES -> tr("قوالب التواصل", "Message Templates")
+        currentRoute == NavRoutes.COMMUNICATION_TEMPLATES -> tr("النماذج وقوالب التواصل", "Templates")
         currentRoute == NavRoutes.DRAFTS -> tr("المسودات غير المكتملة", "Saved Drafts")
         currentRoute == NavRoutes.USER_ACCOUNT -> tr("تسجيل مستخدم والحسابات", "Users & Accounts")
         currentRoute == NavRoutes.ABOUT_APP -> tr("حول التطبيق والدعم", "About & Support")
@@ -979,6 +979,9 @@ private fun EmeraldEstateApp(
                                 onDeleteLegalActionEvent = viewModel::deleteLegalActionEvent,
                                 onExportTenantLegalPdf = { tenant, viaWa, viaEmail ->
                                     viewModel.exportLegalActionsPdf(tenantId = tenant.id, viaWhatsApp = viaWa, viaEmail = viaEmail)
+                                },
+                                onOpenContactExportTemplates = {
+                                    navigateSubScreen(NavRoutes.COMMUNICATION_TEMPLATES)
                                 }
                             )
                         }
@@ -1255,7 +1258,11 @@ private fun EmeraldEstateApp(
                                 uiState = uiState,
                                 onSaveTemplate = viewModel::saveCommunicationTemplate,
                                 onDeleteTemplate = viewModel::deleteCommunicationTemplate,
-                                isRouteActive = true
+                                isRouteActive = true,
+                                onSaveContactExportTemplate = viewModel::saveContactExportTemplate,
+                                onSetDefaultContactExportTemplate = viewModel::setDefaultContactExportTemplate,
+                                onDuplicateContactExportTemplate = viewModel::duplicateContactExportTemplate,
+                                onDeleteContactExportTemplate = viewModel::deleteContactExportTemplate
                             )
                         }
                     }

@@ -40,9 +40,10 @@ import java.io.File
         ContractScheduleAuditLogEntity::class,
         LegalActionEntity::class,
         LegalActionEventEntity::class,
-        ManagedFileEntity::class
+        ManagedFileEntity::class,
+        ContactExportTemplateEntity::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -56,6 +57,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun marketingLeadDao(): MarketingLeadDao
     abstract fun taskEventDao(): TaskEventDao
     abstract fun communicationTemplateDao(): CommunicationTemplateDao
+    abstract fun contactExportTemplateDao(): ContactExportTemplateDao
     abstract fun userAccountDao(): UserAccountDao
     abstract fun notificationLogDao(): NotificationLogDao
     abstract fun leaseGroupDao(): LeaseGroupDao
@@ -74,7 +76,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         private const val TAG = "AppDatabase"
         internal const val DATABASE_NAME = "emerald_estate_db"
-        internal const val CURRENT_DB_VERSION = 19
+        internal const val CURRENT_DB_VERSION = 20
         internal const val EXPECTED_V12_IDENTITY_HASH = "e3f12a0894d14cdc12c3dc1a60346c2b"
         internal const val EXPECTED_V13_IDENTITY_HASH = "df3b51c7855f1a4b02dd6b68d28ffe1a"
         internal const val EXPECTED_V14_IDENTITY_HASH = "55482358f7b32533ed13e69ad2a56f5e"
@@ -83,6 +85,7 @@ abstract class AppDatabase : RoomDatabase() {
         internal const val EXPECTED_V17_IDENTITY_HASH = "e6e886fbfec3d1b0e04b5871d2d2d643"
         internal const val EXPECTED_V18_IDENTITY_HASH = "bceb71f6a9d334b5492d8cfb2af17742"
         internal const val EXPECTED_V19_IDENTITY_HASH = "d73e292684b916c8e298cc243e9823dd"
+        internal const val EXPECTED_V20_IDENTITY_HASH = "c10bd194c65766a14b5fc96b2e8d7577"
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -760,6 +763,29 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `contact_export_templates` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `namePattern` TEXT NOT NULL,
+                        `companyPattern` TEXT NOT NULL,
+                        `notesPattern` TEXT NOT NULL,
+                        `phonePattern` TEXT NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_contact_export_templates_isDefault` ON `contact_export_templates` (`isDefault`)"
+                )
+            }
+        }
+
         internal val V14_INTEGRITY_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -803,7 +829,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_15_16,
                         MIGRATION_16_17,
                         MIGRATION_17_18,
-                        MIGRATION_18_19
+                        MIGRATION_18_19,
+                        MIGRATION_19_20
                     )
                     .build()
                 if (legacyStagingFile != null) {
@@ -883,13 +910,18 @@ abstract class AppDatabase : RoomDatabase() {
                     return null
                 }
 
-                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V19_IDENTITY_HASH) {
+                if (userVersion == 19 && diskHash == EXPECTED_V19_IDENTITY_HASH) {
+                    // Canonical v19 schema: leave untouched for Room MIGRATION_19_20
+                    return null
+                }
+
+                if (userVersion == CURRENT_DB_VERSION && diskHash == EXPECTED_V20_IDENTITY_HASH) {
                     return null
                 }
 
                 Log.w(
                     TAG,
-                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V19_IDENTITY_HASH). Staging snapshot for reconciliation."
+                    "Detected incompatible Room schema (version=$userVersion, hash=$diskHash, expected=$EXPECTED_V20_IDENTITY_HASH). Staging snapshot for reconciliation."
                 )
                 runCatching {
                     rawDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
@@ -974,7 +1006,8 @@ abstract class AppDatabase : RoomDatabase() {
                     "contract_schedule_audit_logs",
                     "legal_actions",
                     "legal_action_events",
-                    "managed_files"
+                    "managed_files",
+                    "contact_export_templates"
                 )
 
                 targetDb.execSQL("PRAGMA foreign_keys = OFF")

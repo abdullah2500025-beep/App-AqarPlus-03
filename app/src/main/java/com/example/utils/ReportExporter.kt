@@ -44,6 +44,7 @@ import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
 import com.example.domain.payments.PaymentSequenceInfo
 import com.example.domain.receipts.DocumentLanguage
+import com.example.domain.receipts.ReceiptCanvasRenderer
 import com.example.domain.receipts.ReceiptDocumentBuilder
 import com.example.domain.receipts.ReceiptTemplateType
 import com.example.localization.localizedLabel

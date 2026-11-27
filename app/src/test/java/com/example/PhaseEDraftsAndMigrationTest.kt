@@ -930,10 +930,10 @@ class PhaseEDraftsAndMigrationTest {
             assertFalse("Foreign key violation after v12->v13 migration", c.moveToFirst())
         }
 
-        // Verify latest v19 identity hash written after chaining v12 -> ... -> v19 cleanly
+        // Verify latest v20 identity hash written after chaining v12 -> ... -> v20 cleanly
         migratedSql.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use { c ->
             assertTrue(c.moveToFirst())
-            assertEquals(AppDatabase.EXPECTED_V19_IDENTITY_HASH, c.getString(0))
+            assertEquals(AppDatabase.EXPECTED_V20_IDENTITY_HASH, c.getString(0))
         }
 
         // Verify ALL 18 v12 tables preserved 100% of their rows

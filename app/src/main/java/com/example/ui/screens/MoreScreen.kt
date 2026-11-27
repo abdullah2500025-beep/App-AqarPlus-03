@@ -307,11 +307,15 @@ fun MoreScreen(
         }
 
         item {
+            val totalTemplatesCount = uiState.communicationTemplates.size + uiState.contactExportTemplates.size
             MoreMenuItemCard(
                 icon = Icons.Rounded.Forum,
-                title = tr("قوالب التواصل", "Message Templates"),
-                subtitle = tr("رسائل جاهزة لتذكير الإيجار، التجديد، الصيانة عبر واتساب والإيميل", "Ready templates for rent, renewal & maintenance via WhatsApp/Email"),
-                badgeText = lLang(lang, "${uiState.communicationTemplates.size} قالب", "${uiState.communicationTemplates.size} templates"),
+                title = tr("النماذج وقوالب التواصل", "Templates"),
+                subtitle = tr(
+                    "نماذج تصدير جهات الاتصال وقوالب رسائل واتساب والإيميل",
+                    "Contact export templates and WhatsApp / Email message templates"
+                ),
+                badgeText = lLang(lang, "$totalTemplatesCount نموذج", "$totalTemplatesCount templates"),
                 accentTint = colors.tertiary,
                 testTag = "more_communication_templates",
                 onClick = onOpenCommunicationTemplates

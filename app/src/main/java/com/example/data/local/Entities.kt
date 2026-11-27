@@ -908,6 +908,22 @@ data class CommunicationTemplateEntity(
         get() = TemplateCategory.entries.find { it.name == category } ?: TemplateCategory.CUSTOM
 }
 
+@Entity(
+    tableName = "contact_export_templates",
+    indices = [Index(value = ["isDefault"])]
+)
+data class ContactExportTemplateEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val namePattern: String,
+    val companyPattern: String,
+    val notesPattern: String,
+    val phonePattern: String,
+    val isDefault: Boolean = false,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
 enum class UserRole(val arabicLabel: String) {
     OWNER("مالك العقارات"),
     MANAGER("مدير أملاك"),

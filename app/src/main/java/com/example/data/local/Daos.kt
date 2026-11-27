@@ -306,6 +306,45 @@ interface CommunicationTemplateDao {
 }
 
 @Dao
+interface ContactExportTemplateDao {
+    @Query("SELECT * FROM contact_export_templates ORDER BY isDefault DESC, updatedAtMillis DESC, id DESC")
+    fun getAllTemplates(): Flow<List<ContactExportTemplateEntity>>
+
+    @Query("SELECT * FROM contact_export_templates ORDER BY isDefault DESC, updatedAtMillis DESC, id DESC")
+    suspend fun getAllTemplatesOnce(): List<ContactExportTemplateEntity>
+
+    @Query("SELECT * FROM contact_export_templates WHERE id = :id LIMIT 1")
+    suspend fun getTemplateById(id: Long): ContactExportTemplateEntity?
+
+    @Query("SELECT * FROM contact_export_templates WHERE isDefault = 1 ORDER BY updatedAtMillis DESC, id DESC LIMIT 1")
+    suspend fun getDefaultTemplateOnce(): ContactExportTemplateEntity?
+
+    @Query("SELECT COUNT(*) FROM contact_export_templates")
+    suspend fun getTemplateCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTemplate(template: ContactExportTemplateEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTemplates(templates: List<ContactExportTemplateEntity>)
+
+    @Update
+    suspend fun updateTemplate(template: ContactExportTemplateEntity)
+
+    @Query("UPDATE contact_export_templates SET isDefault = 0 WHERE isDefault != 0")
+    suspend fun clearAllDefaultFlags()
+
+    @Query("UPDATE contact_export_templates SET isDefault = 1, updatedAtMillis = :updatedAtMillis WHERE id = :id")
+    suspend fun setDefaultById(id: Long, updatedAtMillis: Long)
+
+    @Query("DELETE FROM contact_export_templates WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM contact_export_templates")
+    suspend fun deleteAll()
+}
+
+@Dao
 interface UserAccountDao {
     @Query("SELECT * FROM user_accounts ORDER BY isCurrent DESC, createdAt DESC")
     fun getAllUsers(): Flow<List<UserAccountEntity>>

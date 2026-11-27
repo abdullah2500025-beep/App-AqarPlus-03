@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContactPhone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
@@ -196,7 +197,9 @@ fun TenantDetailScreen(
     onAddLegalActionEvent: (LegalActionEventEntity, Boolean) -> Unit = { _, _ -> },
     onDeleteLegalAction: (LegalActionEntity) -> Unit = {},
     onDeleteLegalActionEvent: (LegalActionEventEntity) -> Unit = {},
-    onExportTenantLegalPdf: (TenantEntity, Boolean, Boolean) -> Unit = { _, _, _ -> }
+    onExportTenantLegalPdf: (TenantEntity, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onOpenContactExportTemplates: (() -> Unit)? = null,
+    onLaunchContactInsertIntent: ((Intent) -> Boolean)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -212,6 +215,7 @@ fun TenantDetailScreen(
     var showNotesDialog by remember { mutableStateOf(false) }
     var showSecondaryContactDialog by remember { mutableStateOf(false) }
     var showLegalFormDialog by remember { mutableStateOf(false) }
+    var showContactExportSheet by remember { mutableStateOf(false) }
     var editingLegalAction by remember { mutableStateOf<LegalActionEntity?>(null) }
     var timelineTargetAction by remember { mutableStateOf<LegalActionEntity?>(null) }
     var legalFilterMode by rememberSaveable { mutableStateOf(LegalFilterMode.ALL) }
@@ -443,7 +447,12 @@ fun TenantDetailScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = 16.dp,
+                end = 16.dp,
+                bottom = if (selectedSection == TenantDetailSection.PAYMENTS && selectedPaymentIds.isNotEmpty()) 96.dp else 16.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
         // 1. Compact Profile Hero Card
@@ -1724,13 +1733,6 @@ fun TenantDetailScreen(
         }
 
         if (selectedSection == TenantDetailSection.PAYMENTS) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
         // 4A. Main Section: Contract Payment Receipts (دفعات العقد)
         item {
             Row(
@@ -2135,91 +2137,6 @@ fun TenantDetailScreen(
                 }
             }
         }
-                }
-
-                // Floating Batch Selection Action Bar for Tenant Payments
-                val selectedListForBatch = remember(tenantPayments, selectedPaymentIds) {
-                    tenantPayments.filter { it.id in selectedPaymentIds && it.statusEnum != PaymentStatus.PAID }
-                }
-                val isBatchBarVisible = selectedListForBatch.isNotEmpty()
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
-                ) {
-                    AnimatedVisibility(
-                        visible = isBatchBarVisible,
-                        enter = slideInVertically { it } + fadeIn(),
-                        exit = slideOutVertically { it } + fadeOut()
-                    ) {
-                        val selectedTotal = remember(selectedListForBatch) { selectedListForBatch.sumOf { it.amount } }
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.surface,
-                            shadowElevation = 8.dp,
-                            border = BorderStroke(1.5.dp, colors.primaryAccent),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("tenant_payments_batch_bar")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { selectedPaymentIds = emptySet() },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("tenant_payments_clear_selection_button")
-                                ) {
-                                    Icon(Icons.Rounded.Close, contentDescription = tr("إلغاء التحديد", "Clear selection"), tint = colors.textMuted)
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (lang == "en") {
-                                            "Selected: ${selectedListForBatch.size} (${Formatters.formatAmount(selectedTotal, currency)})"
-                                        } else {
-                                            "المحدد: ${selectedListForBatch.size} (${Formatters.formatAmount(selectedTotal, currency)})"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.textMuted
-                                    )
-                                    Text(
-                                        text = Formatters.formatAmount(selectedTotal, currency),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = colors.primaryAccent
-                                    )
-                                }
-                                Button(
-                                    onClick = {
-                                        if (selectedListForBatch.isNotEmpty()) {
-                                            onBatchPayPayments(selectedListForBatch)
-                                            selectedPaymentIds = emptySet()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("tenant_payments_batch_collect_button")
-                                ) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = tr("تحصيل المحدد", "Collect Selected"),
-                                        color = colors.onPrimary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         if (selectedSection == TenantDetailSection.LEGAL_ACTIONS) {
@@ -2300,6 +2217,29 @@ fun TenantDetailScreen(
                             Text(tr("إخلاء الوحدة", "Vacate Unit"), color = colors.error)
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = { showContactExportSheet = true },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.primaryAccent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("tenant_export_to_contacts_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContactPhone,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = tr("تصدير إلى جهات الاتصال", "Export to Contacts"),
+                            color = colors.primaryAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -2307,6 +2247,90 @@ fun TenantDetailScreen(
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
+
+        if (selectedSection == TenantDetailSection.PAYMENTS) {
+            val selectedListForBatch = remember(tenantPayments, selectedPaymentIds) {
+                tenantPayments.filter { it.id in selectedPaymentIds && it.statusEnum != PaymentStatus.PAID }
+            }
+            val isBatchBarVisible = selectedListForBatch.isNotEmpty()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isBatchBarVisible,
+                    enter = slideInVertically { it } + fadeIn(),
+                    exit = slideOutVertically { it } + fadeOut()
+                ) {
+                    val selectedTotal = remember(selectedListForBatch) { selectedListForBatch.sumOf { it.amount } }
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = colors.surface,
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(1.5.dp, colors.primaryAccent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tenant_payments_batch_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(
+                                onClick = { selectedPaymentIds = emptySet() },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("tenant_payments_clear_selection_button")
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = tr("إلغاء التحديد", "Clear selection"), tint = colors.textMuted)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (lang == "en") {
+                                        "Selected: ${selectedListForBatch.size} (${Formatters.formatAmount(selectedTotal, currency)})"
+                                    } else {
+                                        "المحدد: ${selectedListForBatch.size} (${Formatters.formatAmount(selectedTotal, currency)})"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    text = Formatters.formatAmount(selectedTotal, currency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = colors.primaryAccent
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    if (selectedListForBatch.isNotEmpty()) {
+                                        onBatchPayPayments(selectedListForBatch)
+                                        selectedPaymentIds = emptySet()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("tenant_payments_batch_collect_button")
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = tr("تحصيل المحدد", "Collect Selected"),
+                                    color = colors.onPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showLegalFormDialog) {
@@ -2340,6 +2364,16 @@ fun TenantDetailScreen(
                 timelineTargetAction = null
                 onAddLegalActionEvent(newEvent, updateParent)
             }
+        )
+    }
+
+    if (showContactExportSheet) {
+        ContactExportPreviewSheet(
+            tenant = tenant,
+            uiState = uiState,
+            onDismiss = { showContactExportSheet = false },
+            onOpenManageTemplates = onOpenContactExportTemplates,
+            onLaunchInsertIntent = onLaunchContactInsertIntent
         )
     }
 

@@ -98,6 +98,7 @@ data class DashboardMetrics(
     val totalCollected: Double = 0.0,
     val totalPending: Double = 0.0,
     val totalOverdue: Double = 0.0,
+    val totalDebts: Double = 0.0,
     val monthlyCollected: Double = 0.0,
     val monthlyDueOrOverdue: Double = 0.0,
     val totalExpenses: Double = 0.0,
@@ -110,7 +111,8 @@ data class DashboardMetrics(
     val activeTenantsCount: Int = 0,
     val expiringSoonContractsCount: Int = 0,
     val expiredContractsCount: Int = 0,
-    val overduePaymentsCount: Int = 0
+    val overduePaymentsCount: Int = 0,
+    val unpaidDebtsCount: Int = 0
 )
 
 data class ExportedFileInfo(
@@ -454,13 +456,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             millis in monthStartMillis until nextMonthStartMillis
 
         val paid = payments.filter { it.statusEnum == PaymentStatus.PAID }
-        val pending = payments.filter { it.statusEnum == PaymentStatus.PENDING }
-        val overdue = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
+        val activeDebts = payments.filter { it.categoryEnum == PaymentCategory.DEBT && it.statusEnum != PaymentStatus.PAID }
+        val pending = payments.filter { it.statusEnum == PaymentStatus.PENDING && it.categoryEnum != PaymentCategory.DEBT }
+        val overdue = payments.filter { it.statusEnum == PaymentStatus.OVERDUE && it.categoryEnum != PaymentCategory.DEBT }
 
         val monthlyCollected = paid
             .filter { isSameMonth(it.paidDateMillis ?: it.dueDateMillis) }
             .sumOf { it.amount }
-        val monthlyDueOrOverdue = (pending + overdue)
+        val monthlyDueOrOverdue = (pending + overdue + activeDebts)
             .filter { isSameMonth(it.dueDateMillis) || it.statusEnum == PaymentStatus.OVERDUE }
             .sumOf { it.amount }
 
@@ -474,6 +477,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val totalCollected = paid.sumOf { it.amount }
         val totalPending = pending.sumOf { it.amount }
         val totalOverdue = overdue.sumOf { it.amount }
+        val totalDebts = activeDebts.sumOf { it.amount }
 
         val now = System.currentTimeMillis()
         val thirtyDaysMillis = 30L * 86_400_000L
@@ -495,19 +499,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             totalCollected = totalCollected,
             totalPending = totalPending,
             totalOverdue = totalOverdue,
+            totalDebts = totalDebts,
             monthlyCollected = monthlyCollected,
             monthlyDueOrOverdue = monthlyDueOrOverdue,
             totalExpenses = totalExpenses,
             monthlyExpenses = monthlyExpenses,
             pendingExpenses = pendingExpenses,
             netProfit = totalCollected - paidExpenses,
-            expectedTotalCollections = totalPending + totalOverdue,
+            expectedTotalCollections = totalPending + totalOverdue + totalDebts,
             totalBrokerageFees = payments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount },
             totalCancellationFees = payments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount },
             activeTenantsCount = activeTenants.size,
             expiringSoonContractsCount = expiringSoonCount,
             expiredContractsCount = expiredCount,
-            overduePaymentsCount = overdue.size
+            overduePaymentsCount = overdue.size,
+            unpaidDebtsCount = activeDebts.size
         )
 
         val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(

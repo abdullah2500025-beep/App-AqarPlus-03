@@ -1464,7 +1464,7 @@ fun QuickAddActionSheet(
 }
 
 @Composable
-private fun QuickActionIconBadge(
+fun QuickActionIconBadge(
     icon: ImageVector,
     accentTint: Color
 ) {

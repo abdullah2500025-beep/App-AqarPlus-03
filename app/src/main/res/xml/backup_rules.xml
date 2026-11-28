@@ -6,8 +6,11 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="ms_todo_oauth_prefs.xml" />
+    <exclude domain="file" path="datastore/emerald_estate_settings.preferences_pb" />
+    <exclude domain="file" path="documents/" />
+    <exclude domain="file" path="smart_form_attachments/" />
+    <exclude domain="file" path="ms_todo_attachments/" />
+    <exclude domain="file" path="restored_backup_files/" />
+    <exclude domain="file" path="thumbnails/" />
 </full-backup-content>

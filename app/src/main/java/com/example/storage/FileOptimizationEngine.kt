@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.data.local.AppDatabase
 import com.example.data.local.CompanySettings
+import com.example.data.local.DelimitedPathCodec
 import com.example.data.local.ManagedFileEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -115,20 +116,53 @@ object FileOptimizationEngine {
         }
     }
 
+    private val INGEST_MUTEX = kotlinx.coroutines.sync.Mutex()
+
+    fun thumbnailFileForSource(context: Context, sourceFile: File): File {
+        val thumbDir = File(context.cacheDir, THUMB_DIR_NAME).apply { mkdirs() }
+        val canonical = runCatching { sourceFile.canonicalPath }.getOrDefault(sourceFile.absolutePath)
+        val keyHash = sha256Hex(canonical.toByteArray(Charsets.UTF_8)).take(24)
+        return File(thumbDir, "$keyHash.jpg")
+    }
+
     fun generateThumbnailForFile(
         context: Context,
         sourceFile: File,
         sha256: String,
-        category: FileCategory = classifyFile(sourceFile.name)
+        category: FileCategory = classifyFile(sourceFile.name),
+        forceRefresh: Boolean = false
     ): File? {
-        if (category != FileCategory.IMAGE || !sourceFile.exists() || !sourceFile.isFile) return null
+        if (category != FileCategory.IMAGE || !sourceFile.exists() || !sourceFile.isFile || sourceFile.length() == 0L) {
+            return null
+        }
         return runCatching {
-            val thumbDir = File(context.cacheDir, THUMB_DIR_NAME).apply { mkdirs() }
-            val thumbFile = File(thumbDir, "${sha256.take(24).ifBlank { sourceFile.nameWithoutExtension }}.jpg")
-            if (thumbFile.exists() && thumbFile.length() > 0L) return@runCatching thumbFile
+            val thumbFile = thumbnailFileForSource(context, sourceFile)
+            if (!forceRefresh &&
+                thumbFile.exists() &&
+                thumbFile.length() > 0L &&
+                thumbFile.lastModified() >= sourceFile.lastModified()
+            ) {
+                return@runCatching thumbFile
+            }
 
+            val rawBytes = LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(sourceFile)
+                ?: return@runCatching null
+            if (rawBytes.isEmpty()) return@runCatching null
+
+            generateThumbnailFromBytes(context, sourceFile, rawBytes, thumbFile)
+        }.getOrNull()
+    }
+
+    private fun generateThumbnailFromBytes(
+        context: Context,
+        sourceFile: File,
+        rawBytes: ByteArray,
+        thumbFile: File = thumbnailFileForSource(context, sourceFile)
+    ): File? {
+        if (rawBytes.isEmpty() || !hasValidImageSignature(rawBytes)) return null
+        return runCatching {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(sourceFile.absolutePath, boundsOpts)
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@runCatching null
 
             var sampleSize = 1
@@ -140,7 +174,8 @@ object FileOptimizationEngine {
             }
 
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val bitmap = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts) ?: return@runCatching null
+            val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return@runCatching null
+            val tmpThumb = File(thumbFile.parentFile, ".${thumbFile.name}.${System.nanoTime()}.tmp")
             try {
                 val scale = minOf(
                     THUMB_DIMENSION.toFloat() / bitmap.width.coerceAtLeast(1),
@@ -155,14 +190,20 @@ object FileOptimizationEngine {
                     bitmap
                 }
                 try {
-                    FileOutputStream(thumbFile).use { out ->
+                    FileOutputStream(tmpThumb).use { out ->
                         scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                        out.flush()
                     }
                 } finally {
                     if (scaled !== bitmap) scaled.recycle()
                 }
+                if (tmpThumb.exists() && tmpThumb.length() > 0L) {
+                    if (thumbFile.exists()) thumbFile.delete()
+                    tmpThumb.renameTo(thumbFile)
+                }
             } finally {
                 bitmap.recycle()
+                if (tmpThumb.exists()) runCatching { tmpThumb.delete() }
             }
             if (thumbFile.exists() && thumbFile.length() > 0L) thumbFile else null
         }.getOrNull()
@@ -186,15 +227,14 @@ object FileOptimizationEngine {
             path
         }
         val sourceFile = File(normalized)
-        if (!sourceFile.exists() || !sourceFile.isFile) return null
+        if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() == 0L) return null
         if (preferThumbnail) {
-            val thumbDir = File(context.cacheDir, THUMB_DIR_NAME)
-            val candidateByName = File(thumbDir, "${sourceFile.nameWithoutExtension}.jpg")
-            if (candidateByName.exists() && candidateByName.length() > 0L) {
-                return candidateByName
+            val unifiedThumb = thumbnailFileForSource(context, sourceFile)
+            if (unifiedThumb.exists() && unifiedThumb.length() > 0L && unifiedThumb.lastModified() >= sourceFile.lastModified()) {
+                return unifiedThumb
             }
         }
-        return sourceFile
+        return LocalFileCryptoEngine.materializeReadableFile(context, sourceFile)
     }
 
     suspend fun ingestUri(
@@ -232,81 +272,115 @@ object FileOptimizationEngine {
             val originalSha = sha256Hex(rawBytes)
             val managedDao = db.managedFileDao()
 
-            // Deduplicate only if identical content with matching category & extension already exists on disk
-            val existing = managedDao.getBySha256(originalSha)
-            if (existing != null &&
-                existing.fileCategory == category.name &&
-                File(existing.filePath).extension.equals(ext, ignoreCase = true) &&
-                File(existing.filePath).let { it.exists() && it.length() > 0L }
-            ) {
-                val updated = existing.copy(
-                    duplicateHitCount = existing.duplicateHitCount + 1,
-                    deduplicatedSavedBytes = existing.deduplicatedSavedBytes + rawBytes.size.toLong(),
-                    updatedAtMillis = System.currentTimeMillis()
-                )
-                managedDao.upsertManagedFile(updated)
-                return@runCatching IngestedFileResult(
-                    filePath = existing.filePath,
-                    thumbnailPath = existing.thumbnailPath,
-                    mimeType = existing.mimeType.ifBlank { rawMime },
-                    originalSha256 = existing.originalSha256,
-                    currentSha256 = existing.currentSha256,
-                    originalSizeBytes = existing.originalSizeBytes,
-                    optimizedSizeBytes = existing.optimizedSizeBytes,
-                    isOptimized = existing.isOptimized,
-                    wasDeduplicated = true
-                )
-            }
-
-            val targetDir = File(context.filesDir, subDirName).apply { mkdirs() }
-            val safePrefix = prefix.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "file" }
-            val seq = FILE_SEQ.incrementAndGet()
-            val targetFile = File(targetDir, "${safePrefix}_${System.currentTimeMillis()}_${seq}_${originalSha.take(8)}.$ext")
-
-            var finalBytes = rawBytes
-            var optimized = false
-            if (autoOptimize && category == FileCategory.IMAGE && rawMime != "image/gif") {
-                val compressed = compressImageBytes(rawBytes, preferJpeg = !ext.equals("png", ignoreCase = true))
-                if (compressed != null && compressed.size < rawBytes.size) {
-                    finalBytes = compressed
-                    optimized = true
+            // Synchronize dedup check + write + upsert so rapid concurrent multi-picks stay consistent
+            INGEST_MUTEX.lock()
+            try {
+                // Deduplicate only if identical content with matching category & extension already exists on disk
+                val existing = managedDao.getBySha256(originalSha)
+                if (existing != null &&
+                    existing.fileCategory == category.name &&
+                    File(existing.filePath).extension.equals(ext, ignoreCase = true) &&
+                    File(existing.filePath).let { it.exists() && it.length() > 0L }
+                ) {
+                    val existingFile = File(existing.filePath)
+                    val refreshedThumb = if (category == FileCategory.IMAGE && existing.thumbnailPath.isBlank()) {
+                        generateThumbnailForFile(context, existingFile, existing.currentSha256, category)?.absolutePath.orEmpty()
+                    } else {
+                        existing.thumbnailPath
+                    }
+                    val updated = existing.copy(
+                        thumbnailPath = refreshedThumb,
+                        duplicateHitCount = existing.duplicateHitCount + 1,
+                        deduplicatedSavedBytes = existing.deduplicatedSavedBytes + rawBytes.size.toLong(),
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    managedDao.upsertManagedFile(updated)
+                    return@runCatching IngestedFileResult(
+                        filePath = existing.filePath,
+                        thumbnailPath = refreshedThumb,
+                        mimeType = existing.mimeType.ifBlank { rawMime },
+                        originalSha256 = existing.originalSha256,
+                        currentSha256 = existing.currentSha256,
+                        originalSizeBytes = existing.originalSizeBytes,
+                        optimizedSizeBytes = existing.optimizedSizeBytes,
+                        isOptimized = existing.isOptimized,
+                        wasDeduplicated = true
+                    )
                 }
-            }
 
-            FileOutputStream(targetFile).use { it.write(finalBytes) }
-            val currentSha = sha256Hex(finalBytes)
-            val thumbFile = generateThumbnailForFile(context, targetFile, currentSha, category)
-            val now = System.currentTimeMillis()
+                val targetDir = File(context.filesDir, subDirName).apply { mkdirs() }
+                val safePrefix = prefix.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "file" }
+                val seq = FILE_SEQ.incrementAndGet()
+                val targetFile = File(targetDir, "${safePrefix}_${System.currentTimeMillis()}_${seq}_${originalSha.take(8)}.$ext")
 
-            managedDao.upsertManagedFile(
-                ManagedFileEntity(
+                var finalPlainBytes = rawBytes
+                var optimized = false
+                if (autoOptimize && category == FileCategory.IMAGE && rawMime != "image/gif") {
+                    val compressed = compressImageBytes(rawBytes, preferJpeg = !ext.equals("png", ignoreCase = true))
+                    if (compressed != null && compressed.size < rawBytes.size) {
+                        finalPlainBytes = compressed
+                        optimized = true
+                    }
+                }
+
+                val encryptedOnDisk = if (compressBeforeEncrypt) {
+                    val sealed = LocalFileCryptoEngine.encryptAndWriteAtomically(
+                        targetFile = targetFile,
+                        plaintext = finalPlainBytes,
+                        compressBeforeEncrypt = true
+                    )
+                    if (!sealed || !LocalFileCryptoEngine.isEncryptedFile(targetFile)) {
+                        runCatching { targetFile.delete() }
+                        return@runCatching null
+                    }
+                    true
+                } else {
+                    FileOutputStream(targetFile).use {
+                        it.write(finalPlainBytes)
+                        it.flush()
+                    }
+                    false
+                }
+
+                val currentSha = sha256Hex(finalPlainBytes)
+                val thumbFile = if (category == FileCategory.IMAGE) {
+                    generateThumbnailFromBytes(context, targetFile, finalPlainBytes)
+                } else null
+                val now = System.currentTimeMillis()
+                val diskBytes = targetFile.length()
+
+                managedDao.upsertManagedFile(
+                    ManagedFileEntity(
+                        filePath = targetFile.absolutePath,
+                        thumbnailPath = thumbFile?.absolutePath.orEmpty(),
+                        originalSha256 = originalSha,
+                        currentSha256 = currentSha,
+                        mimeType = rawMime,
+                        fileCategory = category.name,
+                        originalSizeBytes = rawBytes.size.toLong(),
+                        optimizedSizeBytes = diskBytes,
+                        isOptimized = optimized,
+                        isCompressedBeforeEncrypt = compressBeforeEncrypt,
+                        isEncryptedAtRest = encryptedOnDisk,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
+                )
+
+                IngestedFileResult(
                     filePath = targetFile.absolutePath,
                     thumbnailPath = thumbFile?.absolutePath.orEmpty(),
+                    mimeType = rawMime,
                     originalSha256 = originalSha,
                     currentSha256 = currentSha,
-                    mimeType = rawMime,
-                    fileCategory = category.name,
                     originalSizeBytes = rawBytes.size.toLong(),
-                    optimizedSizeBytes = finalBytes.size.toLong(),
+                    optimizedSizeBytes = diskBytes,
                     isOptimized = optimized,
-                    isCompressedBeforeEncrypt = compressBeforeEncrypt,
-                    isEncryptedAtRest = false,
-                    createdAtMillis = now,
-                    updatedAtMillis = now
+                    wasDeduplicated = false
                 )
-            )
-
-            IngestedFileResult(
-                filePath = targetFile.absolutePath,
-                thumbnailPath = thumbFile?.absolutePath.orEmpty(),
-                mimeType = rawMime,
-                originalSha256 = originalSha,
-                currentSha256 = currentSha,
-                originalSizeBytes = rawBytes.size.toLong(),
-                optimizedSizeBytes = finalBytes.size.toLong(),
-                isOptimized = optimized,
-                wasDeduplicated = false
-            )
+            } finally {
+                INGEST_MUTEX.unlock()
+            }
         }.getOrNull()
     }
 
@@ -366,32 +440,61 @@ object FileOptimizationEngine {
             val file = File(entry.filePath)
             if (!file.exists() || !file.isFile) continue
             val category = classifyFile(file.name, entry.mimeType)
-            if (category != FileCategory.IMAGE || entry.isOptimized) continue
+            val needsImageOpt = category == FileCategory.IMAGE && !entry.isOptimized
+            val needsEncrypt = settings.compressBeforeEncryptLocal && !LocalFileCryptoEngine.isEncryptedFile(file)
+            if (!needsImageOpt && !needsEncrypt) continue
 
-            val beforeBytes = file.readBytes()
+            val beforeDiskBytes = file.readBytes()
             val backupFile = File(file.parentFile, "${file.name}.bak_opt")
             try {
-                backupFile.writeBytes(beforeBytes)
-                val compressed = compressImageBytes(beforeBytes, preferJpeg = !file.extension.equals("png", ignoreCase = true))
-                if (compressed != null && compressed.size < beforeBytes.size) {
-                    file.writeBytes(compressed)
-                    val newSha = sha256Hex(compressed)
-                    val saved = (beforeBytes.size - compressed.size).toLong()
-                    bytesSaved += saved
-                    optimizedCount++
-                    val thumb = generateThumbnailForFile(context, file, newSha, category)
-                    managedDao.upsertManagedFile(
-                        entry.copy(
-                            thumbnailPath = thumb?.absolutePath ?: entry.thumbnailPath,
-                            currentSha256 = newSha,
-                            optimizedSizeBytes = compressed.size.toLong(),
-                            isOptimized = true,
-                            isCompressedBeforeEncrypt = settings.compressBeforeEncryptLocal,
-                            lastError = "",
-                            updatedAtMillis = System.currentTimeMillis()
-                        )
-                    )
+                backupFile.writeBytes(beforeDiskBytes)
+                val plainBytes = LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(file)
+                    ?: throw IllegalStateException("Unable to read source file for optimization")
+
+                var nextPlain = plainBytes
+                var didOpt = entry.isOptimized
+                if (needsImageOpt) {
+                    val compressed = compressImageBytes(plainBytes, preferJpeg = !file.extension.equals("png", ignoreCase = true))
+                    if (compressed != null && compressed.size < plainBytes.size) {
+                        nextPlain = compressed
+                        didOpt = true
+                    }
                 }
+
+                val keepOrEnableEncrypt = entry.isEncryptedAtRest || settings.compressBeforeEncryptLocal
+                val isNowEncrypted = if (keepOrEnableEncrypt) {
+                    val ok = LocalFileCryptoEngine.encryptAndWriteAtomically(
+                        targetFile = file,
+                        plaintext = nextPlain,
+                        compressBeforeEncrypt = true
+                    )
+                    if (!ok) throw IllegalStateException("AES-GCM encryption failed during optimization")
+                    true
+                } else {
+                    file.writeBytes(nextPlain)
+                    false
+                }
+
+                val newDiskSize = file.length()
+                val newSha = sha256Hex(nextPlain)
+                val saved = (beforeDiskBytes.size.toLong() - newDiskSize).coerceAtLeast(0L)
+                bytesSaved += saved
+                if (didOpt && !entry.isOptimized) optimizedCount++
+                val thumb = if (category == FileCategory.IMAGE) {
+                    generateThumbnailFromBytes(context, file, nextPlain)
+                } else null
+                managedDao.upsertManagedFile(
+                    entry.copy(
+                        thumbnailPath = thumb?.absolutePath ?: entry.thumbnailPath,
+                        currentSha256 = newSha,
+                        optimizedSizeBytes = newDiskSize,
+                        isOptimized = didOpt,
+                        isCompressedBeforeEncrypt = settings.compressBeforeEncryptLocal || entry.isCompressedBeforeEncrypt,
+                        isEncryptedAtRest = isNowEncrypted && LocalFileCryptoEngine.isEncryptedFile(file),
+                        lastError = "",
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
                 backupFile.delete()
             } catch (t: Throwable) {
                 failedCount++
@@ -467,6 +570,7 @@ object FileOptimizationEngine {
                 managedDao.getByFilePath(path)?.let {
                     if (it.thumbnailPath.isNotBlank()) runCatching { File(it.thumbnailPath).delete() }
                 }
+                runCatching { thumbnailFileForSource(context, f).delete() }
             }
         }
         deleted
@@ -497,7 +601,13 @@ object FileOptimizationEngine {
         val f = File(path)
         val canonical = runCatching { f.canonicalPath }.getOrDefault(path)
         if (path in referenced || canonical in referenced) return@withContext false
-        if (f.exists() && f.isFile) f.delete() else false
+        if (f.exists() && f.isFile && f.delete()) {
+            db.managedFileDao().getByFilePath(path)?.let {
+                if (it.thumbnailPath.isNotBlank()) runCatching { File(it.thumbnailPath).delete() }
+            }
+            runCatching { thumbnailFileForSource(context, f).delete() }
+            true
+        } else false
     }
 
     private suspend fun collectReferencedFilePaths(
@@ -514,8 +624,7 @@ object FileOptimizationEngine {
         }
         fun addJoined(joined: String) {
             if (joined.isBlank()) return
-            joined.split(";;", "||", "|", ",").forEach { token ->
-                val clean = token.substringBefore('|').trim()
+            DelimitedPathCodec.extractAllPaths(joined).forEach { clean ->
                 if (clean.startsWith("/")) addPath(clean)
             }
         }
@@ -557,7 +666,51 @@ object FileOptimizationEngine {
         return refs
     }
 
+    private fun hasValidImageSignature(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        // JPEG: FF D8 FF
+        if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) return true
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() && bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() && bytes[7] == 0x0A.toByte()
+        ) return true
+        // GIF87a / GIF89a
+        if (bytes.size >= 6 &&
+            bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == '8'.code.toByte() &&
+            (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+            bytes[5] == 'a'.code.toByte()
+        ) return true
+        // WEBP: RIFF....WEBP
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) return true
+        // BMP: BM
+        if (bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte()) return true
+        // TIFF: II*\0 or MM\0*
+        if ((bytes[0] == 0x49.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x2A.toByte() && bytes[3] == 0x00.toByte()) ||
+            (bytes[0] == 0x4D.toByte() && bytes[1] == 0x4D.toByte() && bytes[2] == 0x00.toByte() && bytes[3] == 0x2A.toByte())
+        ) return true
+        // HEIC / HEIF / AVIF (ISOBMFF 'ftyp' box at offset 4)
+        if (bytes.size >= 12 &&
+            bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+            bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()
+        ) return true
+        // ICO / CUR
+        if (bytes[0] == 0x00.toByte() && bytes[1] == 0x00.toByte() &&
+            (bytes[2] == 0x01.toByte() || bytes[2] == 0x02.toByte()) && bytes[3] == 0x00.toByte()
+        ) return true
+        return false
+    }
+
     private fun compressImageBytes(bytes: ByteArray, preferJpeg: Boolean): ByteArray? {
+        if (!hasValidImageSignature(bytes)) return null
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)

@@ -151,6 +151,7 @@ fun PaymentConfirmationSheet(
     tenantEntity: TenantEntity? = null,
     propertyEntity: PropertyEntity? = null,
     unitEntity: UnitEntity? = null,
+    linkedUnits: List<UnitEntity> = emptyList(),
     linkedInstallment: ScheduledInstallmentEntity? = null,
     remainingBalanceAmount: Double = 0.0,
     activeEmployeeName: String = "",
@@ -173,6 +174,9 @@ fun PaymentConfirmationSheet(
     var stage by remember { mutableStateOf(PaymentConfirmationStage.FORM) }
     var isSubmitting by remember { mutableStateOf(false) }
     var confirmedReceipt by remember { mutableStateOf<PaymentEntity?>(null) }
+    var confirmedSourcePayments by remember { mutableStateOf<List<PaymentEntity>>(emptyList()) }
+    var confirmedExtraItems by remember { mutableStateOf<List<ExtraPaymentLineItem>>(emptyList()) }
+    var confirmedRemainingBalance by remember { mutableStateOf<Double?>(null) }
 
     var showExtraComposer by remember { mutableStateOf(false) }
     var extraTitleInput by remember { mutableStateOf("") }
@@ -745,14 +749,22 @@ fun PaymentConfirmationSheet(
                                     }
                                     isSubmitting = true
                                     SoundEffects.playPaymentSound(context)
+                                    val submittedSources = payments.toList()
+                                    val submittedExtras = extraItems.toList()
+                                    val submittedRemaining = (remainingBalanceAmount + remainingDebt).let {
+                                        kotlin.math.round(it * 100.0) / 100.0
+                                    }
                                     onConfirm(
-                                        payments,
-                                        extraItems.toList(),
+                                        submittedSources,
+                                        submittedExtras,
                                         isPartial,
                                         effectivePaid,
                                         selectedMethod,
                                         notesInput.trim()
                                     ) { issuedReceipt ->
+                                        confirmedSourcePayments = submittedSources
+                                        confirmedExtraItems = submittedExtras
+                                        confirmedRemainingBalance = submittedRemaining
                                         confirmedReceipt = issuedReceipt
                                         isSubmitting = false
                                         stage = PaymentConfirmationStage.SUCCESS_ANIMATION
@@ -811,9 +823,12 @@ fun PaymentConfirmationSheet(
                         tenantEntity = tenantEntity,
                         propertyEntity = propertyEntity,
                         unitEntity = unitEntity,
+                        linkedUnits = linkedUnits,
                         linkedInstallment = linkedInstallment,
-                        remainingBalanceAmount = remainingBalanceAmount,
+                        remainingBalanceAmount = confirmedRemainingBalance ?: remainingBalanceAmount,
                         activeEmployeeName = activeEmployeeName,
+                        sourcePayments = confirmedSourcePayments,
+                        extraItems = confirmedExtraItems,
                         onSendSms = {
                             val unitDisplay = receipt.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {
                                 val formatted = formatUnitDisplayNumber(it, lang)
@@ -1098,9 +1113,12 @@ private fun ConfirmedReceiptPreviewContent(
     tenantEntity: TenantEntity? = null,
     propertyEntity: PropertyEntity? = null,
     unitEntity: UnitEntity? = null,
+    linkedUnits: List<UnitEntity> = emptyList(),
     linkedInstallment: ScheduledInstallmentEntity? = null,
     remainingBalanceAmount: Double = 0.0,
     activeEmployeeName: String = "",
+    sourcePayments: List<PaymentEntity> = emptyList(),
+    extraItems: List<ExtraPaymentLineItem> = emptyList(),
     onSendSms: () -> Unit,
     onShareWithTenant: (ReceiptTemplateType, DocumentLanguage, Boolean) -> Unit,
     onDownload: (ReceiptTemplateType, DocumentLanguage, Boolean) -> Unit,
@@ -1143,9 +1161,12 @@ private fun ConfirmedReceiptPreviewContent(
         effectiveTenant,
         propertyEntity,
         unitEntity,
+        linkedUnits,
         linkedInstallment,
         remainingBalanceAmount,
         activeEmployeeName,
+        sourcePayments,
+        extraItems,
         selectedTemplate,
         selectedDocLang
     ) {
@@ -1156,9 +1177,12 @@ private fun ConfirmedReceiptPreviewContent(
             tenant = effectiveTenant,
             property = propertyEntity,
             unit = unitEntity,
+            linkedUnits = linkedUnits,
             linkedInstallment = linkedInstallment,
             remainingBalanceAmount = remainingBalanceAmount,
             activeEmployeeName = activeEmployeeName,
+            sourcePayments = sourcePayments,
+            extraItems = extraItems,
             templateOverride = selectedTemplate,
             languageOverride = selectedDocLang
         )

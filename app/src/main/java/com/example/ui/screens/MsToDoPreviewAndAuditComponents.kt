@@ -1412,11 +1412,16 @@ internal fun ExistingAuditDialog(
 @Composable
 internal fun DeveloperDiagnosticsDialog(
     diagnostics: List<MsToDoDiagnosticEntry>,
+    customClientIdInput: String = "",
+    isClientConfigured: Boolean = false,
+    isUsingEnvironmentClientId: Boolean = false,
+    onUpdateClientId: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
     val isEn = lang == "en"
+    var draftClientId by remember(customClientIdInput) { mutableStateOf(customClientIdInput) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1429,29 +1434,105 @@ internal fun DeveloperDiagnosticsDialog(
             )
         },
         text = {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().height(280.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (diagnostics.isEmpty()) {
-                    item {
-                        Text(tr("لا توجد أحداث مسجلة بعد.", "No events logged yet."), color = colors.textMuted)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.canvasBg,
+                    border = BorderStroke(1.dp, colors.border)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                customClientIdInput.isNotBlank() -> tr(
+                                    "معرّف تطبيق المطور (Custom Client ID) مفعّل يدوياً",
+                                    "Custom Client ID override active"
+                                )
+                                isUsingEnvironmentClientId -> tr(
+                                    "معرّف التطبيق مضبوط من إعدادات البناء (BuildConfig)",
+                                    "Client ID configured from build environment"
+                                )
+                                isClientConfigured -> tr(
+                                    "معرّف التطبيق مضبوط وجاهز للاتصال",
+                                    "Client ID configured"
+                                )
+                                else -> tr(
+                                    "معرّف التطبيق غير مضبوط — يمكن إدخال Client ID للمطور هنا",
+                                    "Client ID not configured — enter developer Client ID below"
+                                )
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isClientConfigured) colors.primaryAccent else colors.textMuted
+                        )
+                        EmeraldTextField(
+                            value = draftClientId,
+                            onValueChange = { draftClientId = it },
+                            label = tr("معرّف العميل (Client ID)", "Client ID"),
+                            placeholder = "00000000-0000-0000-0000-000000000000",
+                            imeAction = ImeAction.Done,
+                            testTag = "ms_todo_dev_client_id_input"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    draftClientId = ""
+                                    onUpdateClientId("")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ms_todo_dev_client_id_clear_button")
+                            ) {
+                                Text(tr("مسح", "Clear"))
+                            }
+                            Button(
+                                onClick = { onUpdateClientId(draftClientId.trim()) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ms_todo_dev_client_id_save_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primaryAccent)
+                            ) {
+                                Text(tr("حفظ", "Save"))
+                            }
+                        }
                     }
-                } else {
-                    items(diagnostics) { entry ->
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = ltr("[${entry.level}] ${entry.code}"),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (entry.level == "ERROR") colors.error else colors.primaryAccent
-                            )
-                            Text(
-                                text = if (isEn) entry.summaryEn else entry.summaryAr,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textPrimary
-                            )
-                            HorizontalDivider(color = colors.border)
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (diagnostics.isEmpty()) {
+                        item {
+                            Text(tr("لا توجد أحداث مسجلة بعد.", "No events logged yet."), color = colors.textMuted)
+                        }
+                    } else {
+                        items(diagnostics) { entry ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = ltr("[${entry.level}] ${entry.code}"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (entry.level == "ERROR") colors.error else colors.primaryAccent
+                                )
+                                Text(
+                                    text = if (isEn) entry.summaryEn else entry.summaryAr,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary
+                                )
+                                HorizontalDivider(color = colors.border)
+                            }
                         }
                     }
                 }

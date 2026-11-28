@@ -3,6 +3,7 @@ package com.example.migration.mstodo
 import android.content.Context
 import androidx.room.withTransaction
 import com.example.data.local.AppDatabase
+import com.example.data.local.DelimitedPathCodec
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
@@ -1403,13 +1404,11 @@ class MicrosoftToDoImportRepository(
                         t.copy(contractDocumentPath = attachment.localPath, contractDocumentMime = attachment.mimeType)
                     } else t
                 DraftAttachmentCategory.GENERAL -> {
-                    val entry = "${attachment.localPath}|${attachment.mimeType}"
-                    val alreadyLinked = t.extraDocumentsJoined.split(";;").any {
-                        it.startsWith(attachment.localPath)
-                    }
+                    val existingDocs = t.extraDocuments
+                    val alreadyLinked = existingDocs.any { it.first == attachment.localPath }
                     if (alreadyLinked) t else {
-                        val joined = listOf(t.extraDocumentsJoined, entry).filter { it.isNotBlank() }.joinToString(";;")
-                        t.copy(extraDocumentsJoined = joined)
+                        val merged = existingDocs + (attachment.localPath to attachment.mimeType)
+                        t.copy(extraDocumentsJoined = DelimitedPathCodec.encodePathMimePairs(merged))
                     }
                 }
             }

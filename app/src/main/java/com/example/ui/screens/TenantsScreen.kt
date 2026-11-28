@@ -92,7 +92,6 @@ import com.example.ui.MainUiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PropertyAvatar
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.components.emeraldFilterChipBorder

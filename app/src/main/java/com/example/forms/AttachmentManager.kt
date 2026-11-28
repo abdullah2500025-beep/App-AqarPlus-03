@@ -5,9 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.data.local.AppDatabase
+import com.example.data.local.SettingsDataStore
 import com.example.storage.FileOptimizationEngine
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -96,14 +96,6 @@ object AttachmentHelper {
         }
     }
 
-    fun copyUriToInternalAttachments(
-        context: Context,
-        uri: Uri,
-        prefix: String = "attachment"
-    ): FormAttachment? = runBlocking(Dispatchers.IO) {
-        copyUriToInternalAttachmentsAsync(context, uri, prefix)
-    }
-
     suspend fun copyUriToInternalAttachmentsAsync(
         context: Context,
         uri: Uri,
@@ -122,14 +114,15 @@ object AttachmentHelper {
                     }
                 }
             }
+            val prefs = runCatching { SettingsDataStore(context).settingsFlow.first() }.getOrNull()
             val ingested = FileOptimizationEngine.ingestUri(
                 context = context,
                 db = AppDatabase.getInstance(context),
                 uri = uri,
                 prefix = prefix,
                 subDirName = "smart_form_attachments",
-                autoOptimize = true,
-                compressBeforeEncrypt = false
+                autoOptimize = prefs?.autoOptimizeMediaOnImport ?: true,
+                compressBeforeEncrypt = prefs?.compressBeforeEncryptLocal ?: false
             ) ?: return null
             FormAttachment(
                 id = UUID.randomUUID().toString(),

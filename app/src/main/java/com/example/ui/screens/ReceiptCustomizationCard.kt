@@ -383,7 +383,13 @@ fun ReceiptAndReportCustomizationCard(
 
             CustomizationSwitchRow(tr("إظهار شعار الشركة", "Show Company Logo"), showLogo) { showLogo = it }
             CustomizationSwitchRow(tr("إظهار السجل التجاري والرقم الضريبي", "Show CR & VAT Numbers"), showTaxInfo) { showTaxInfo = it }
-            CustomizationSwitchRow(tr("إظهار تفصيل الضريبة (قبل/قيمة/إجمالي)", "Show VAT Breakdown"), showVatBreakdown) { showVatBreakdown = it }
+            val vatToggleLabel = if (settings.taxRatePercent > 0.0) {
+                val rateStr = if (settings.taxRatePercent % 1.0 == 0.0) settings.taxRatePercent.toInt().toString() else settings.taxRatePercent.toString()
+                tr("إظهار تفصيل الضريبة ($rateStr%)", "Show VAT Breakdown ($rateStr%)")
+            } else {
+                tr("إظهار تفصيل الضريبة (الافتراضي 0% - غير مفعلة)", "Show VAT Breakdown (Default 0% - Off)")
+            }
+            CustomizationSwitchRow(vatToggleLabel, showVatBreakdown) { showVatBreakdown = it }
             CustomizationSwitchRow(tr("إظهار رمز التحقق QR بالايصال", "Show Offline Verification QR"), showQrCode) { showQrCode = it }
             CustomizationSwitchRow(tr("إظهار المبلغ مكتوباً بالحروف (التفقيط)", "Show Amount in Words"), showAmountInWords) { showAmountInWords = it }
             CustomizationSwitchRow(tr("إظهار رقم الدفعة المرتبطة (مثال 2 من 4)", "Show Linked Payment # (e.g. 2 of 4)"), showInstallmentNumber) { showInstallmentNumber = it }

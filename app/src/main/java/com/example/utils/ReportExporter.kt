@@ -41,10 +41,10 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
+import com.example.data.local.ExtraPaymentLineItem
 import com.example.data.local.UnitStatus
 import com.example.domain.payments.PaymentSequenceInfo
 import com.example.domain.receipts.DocumentLanguage
-import com.example.domain.receipts.ReceiptCanvasRenderer
 import com.example.domain.receipts.ReceiptDocumentBuilder
 import com.example.domain.receipts.ReceiptTemplateType
 import com.example.localization.localizedLabel
@@ -789,9 +789,12 @@ object ReportExporter {
         tenant: TenantEntity? = null,
         property: PropertyEntity? = null,
         unit: UnitEntity? = null,
+        linkedUnits: List<UnitEntity> = emptyList(),
         linkedInstallment: ScheduledInstallmentEntity? = null,
         remainingBalanceAmount: Double = 0.0,
         activeEmployeeName: String = "",
+        sourcePayments: List<PaymentEntity> = emptyList(),
+        extraItems: List<ExtraPaymentLineItem> = emptyList(),
         templateOverride: ReceiptTemplateType? = null,
         languageOverride: DocumentLanguage? = null
     ): File = withContext(Dispatchers.IO) {
@@ -812,9 +815,12 @@ object ReportExporter {
             tenant = effectiveTenant,
             property = property,
             unit = unit,
+            linkedUnits = linkedUnits,
             linkedInstallment = linkedInstallment,
             remainingBalanceAmount = remainingBalanceAmount,
             activeEmployeeName = activeEmployeeName,
+            sourcePayments = sourcePayments,
+            extraItems = extraItems,
             templateOverride = templateOverride,
             languageOverride = languageOverride
         )
@@ -837,9 +843,12 @@ object ReportExporter {
         tenant: TenantEntity? = null,
         property: PropertyEntity? = null,
         unit: UnitEntity? = null,
+        linkedUnits: List<UnitEntity> = emptyList(),
         linkedInstallment: ScheduledInstallmentEntity? = null,
         remainingBalanceAmount: Double = 0.0,
         activeEmployeeName: String = "",
+        sourcePayments: List<PaymentEntity> = emptyList(),
+        extraItems: List<ExtraPaymentLineItem> = emptyList(),
         templateOverride: ReceiptTemplateType? = null,
         languageOverride: DocumentLanguage? = null,
         asJpeg: Boolean = false
@@ -861,9 +870,12 @@ object ReportExporter {
             tenant = effectiveTenant,
             property = property,
             unit = unit,
+            linkedUnits = linkedUnits,
             linkedInstallment = linkedInstallment,
             remainingBalanceAmount = remainingBalanceAmount,
             activeEmployeeName = activeEmployeeName,
+            sourcePayments = sourcePayments,
+            extraItems = extraItems,
             templateOverride = templateOverride,
             languageOverride = languageOverride
         )
@@ -1603,17 +1615,18 @@ object ReportExporter {
     }
 
     fun openFile(context: Context, file: File, mimeType: String): Boolean {
-        if (!file.exists() || file.length() == 0L) return false
+        val readableFile = com.example.storage.LocalFileCryptoEngine.materializeReadableFile(context, file)
+            ?: return false
         return try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readableFile)
             val resolvedMime = mimeType.ifBlank { "*/*" }
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, resolvedMime)
-                clipData = ClipData.newRawUri(file.name, uri)
+                clipData = ClipData.newRawUri(readableFile.name, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             prepareStartIntent(context, viewIntent)
-            val chooser = Intent.createChooser(viewIntent, file.name).apply {
+            val chooser = Intent.createChooser(viewIntent, readableFile.name).apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -1625,15 +1638,16 @@ object ReportExporter {
     }
 
     fun shareFile(context: Context, file: File, mimeType: String, title: String): Boolean {
-        if (!file.exists() || file.length() == 0L) return false
+        val readableFile = com.example.storage.LocalFileCryptoEngine.materializeReadableFile(context, file)
+            ?: return false
         return try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readableFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = mimeType.ifBlank { "*/*" }
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, title)
                 putExtra(Intent.EXTRA_TEXT, title)
-                clipData = ClipData.newRawUri(file.name, uri)
+                clipData = ClipData.newRawUri(readableFile.name, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             prepareStartIntent(context, intent)
@@ -1656,18 +1670,21 @@ object ReportExporter {
         body: String,
         recipientEmail: String = ""
     ): Boolean {
+        val readableFile = file?.let {
+            com.example.storage.LocalFileCryptoEngine.materializeReadableFile(context, it)
+        }
         return try {
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = if (file != null && file.exists()) mimeType else "text/plain"
+                type = if (readableFile != null && readableFile.exists()) mimeType else "text/plain"
                 if (recipientEmail.isNotBlank()) {
                     putExtra(Intent.EXTRA_EMAIL, arrayOf(recipientEmail))
                 }
                 putExtra(Intent.EXTRA_SUBJECT, subject)
                 putExtra(Intent.EXTRA_TEXT, body)
-                if (file != null && file.exists()) {
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                if (readableFile != null && readableFile.exists()) {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readableFile)
                     putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri(file.name, uri)
+                    clipData = ClipData.newRawUri(readableFile.name, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             }
@@ -1687,15 +1704,16 @@ object ReportExporter {
     }
 
     fun shareToWhatsAppOrChooser(context: Context, file: File, mimeType: String, message: String): Boolean {
-        if (!file.exists() || file.length() == 0L) return false
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val readableFile = com.example.storage.LocalFileCryptoEngine.materializeReadableFile(context, file)
+            ?: return false
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", readableFile)
         for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
             val waIntent = Intent(Intent.ACTION_SEND).apply {
                 type = mimeType
                 setPackage(pkg)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_TEXT, message)
-                clipData = ClipData.newRawUri(file.name, uri)
+                clipData = ClipData.newRawUri(readableFile.name, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             prepareStartIntent(context, waIntent)
@@ -1705,7 +1723,7 @@ object ReportExporter {
             } catch (_: Exception) {
             }
         }
-        return shareFile(context, file, mimeType, message)
+        return shareFile(context, readableFile, mimeType, message)
     }
 
     data class FailedMediaAttachment(
@@ -1790,18 +1808,25 @@ object ReportExporter {
             )
         }
 
+        val readableSource = com.example.storage.LocalFileCryptoEngine.materializeReadableFile(context, sourceFile)
+            ?: return null to FailedMediaAttachment(
+                rawPath,
+                displayName,
+                if (isRtl) "تعذر فك تشفير الملف أو تجهيزه للمشاركة" else "Unable to decrypt or prepare file for sharing"
+            )
+
         val authority = "${context.packageName}.fileprovider"
         val shareableFile = try {
-            FileProvider.getUriForFile(context, authority, sourceFile)
-            sourceFile
+            FileProvider.getUriForFile(context, authority, readableSource)
+            readableSource
         } catch (_: IllegalArgumentException) {
             // Copy external app file into cacheDir/shared_media so FileProvider serves a valid content:// URI
             val sharedDir = File(context.cacheDir, "shared_media").apply { if (!exists()) mkdirs() }
-            val ext = sourceFile.extension.ifBlank { if (OfferMediaHelper.isVideoPath(sourceFile.name)) "mp4" else "jpg" }
+            val ext = readableSource.extension.ifBlank { if (OfferMediaHelper.isVideoPath(readableSource.name)) "mp4" else "jpg" }
             val seq = shareMediaSeq.incrementAndGet()
-            val copied = File(sharedDir, "media_${System.currentTimeMillis()}_${seq}_${sourceFile.nameWithoutExtension.take(16)}.$ext")
+            val copied = File(sharedDir, "media_${System.currentTimeMillis()}_${seq}_${readableSource.nameWithoutExtension.take(16)}.$ext")
             val copySuccess = runCatching {
-                sourceFile.inputStream().use { input ->
+                readableSource.inputStream().use { input ->
                     copied.outputStream().use { output -> input.copyTo(output) }
                 }
                 copied.exists() && copied.length() > 0L
@@ -2226,11 +2251,12 @@ object ReportExporter {
 
     private fun loadBitmap(path: String): Bitmap? {
         if (path.isBlank()) return null
-        val file = File(path)
-        if (!file.exists()) return null
+        val bytes = com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(File(path))
+            ?: return null
+        if (bytes.isEmpty()) return null
         return runCatching {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
             val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
             var sampleSize = 1
             while (maxDim / sampleSize > 512) {
@@ -2240,7 +2266,7 @@ object ReportExporter {
                 inSampleSize = sampleSize.coerceAtLeast(1)
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
         }.getOrNull()
     }
 

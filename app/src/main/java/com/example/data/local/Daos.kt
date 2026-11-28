@@ -178,6 +178,9 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses ORDER BY dateMillis DESC, createdAt DESC")
     suspend fun getAllExpensesOnce(): List<ExpenseEntity>
 
+    @Query("SELECT * FROM expenses WHERE id = :expenseId LIMIT 1")
+    suspend fun getExpenseById(expenseId: Long): ExpenseEntity?
+
     @Query("SELECT * FROM expenses WHERE sourceSystem = :sourceSystem AND sourceKey = :sourceKey LIMIT 1")
     suspend fun getBySourceKey(sourceSystem: String, sourceKey: String): ExpenseEntity?
 

@@ -6,6 +6,7 @@ import com.example.data.local.CompanySettings
 import com.example.data.local.CustomScheduleItemEntity
 import com.example.data.local.DEFAULT_APP_FONT_SCALE
 import com.example.data.local.DashboardQuickShortcut
+import com.example.data.local.DelimitedPathCodec
 import com.example.data.local.normalizeAppFontScale
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.FormDraftEntity
@@ -901,7 +902,13 @@ object BackupManager {
 
     fun decodeFromJson(jsonText: String): BackupSnapshot {
         val root = JSONObject(jsonText)
+        if (!root.has("schemaVersion") && !root.has("properties") && !root.has("tenants") && !root.has("settings")) {
+            throw IllegalStateException("Invalid backup JSON: missing required core schema fields")
+        }
         val parsedSchemaVersion = root.optInt("schemaVersion", 1)
+        if (parsedSchemaVersion < 1) {
+            throw IllegalStateException("Invalid backup schemaVersion: $parsedSchemaVersion")
+        }
         val settingsObj = root.optJSONObject("settings") ?: JSONObject()
         val settings = CompanySettings(
             officeName = settingsObj.optString("officeName", "Aqar Plus | عقار بلس"),
@@ -914,7 +921,7 @@ object BackupManager {
             currencySymbol = settingsObj.optString("currencySymbol", "ر.س"),
             crNumber = settingsObj.optString("crNumber", ""),
             vatNumber = settingsObj.optString("vatNumber", ""),
-            taxRatePercent = settingsObj.optDouble("taxRatePercent", 15.0),
+            taxRatePercent = settingsObj.optDouble("taxRatePercent", 0.0),
             receiptFooterNote = settingsObj.optString("receiptFooterNote", "شكراً لتعاملكم معنا"),
             themeKey = settingsObj.optString("themeKey", "EMERALD_ESTATE"),
             themeMode = settingsObj.optString("themeMode", "LIGHT"),
@@ -924,7 +931,7 @@ object BackupManager {
             numberFormatMode = settingsObj.optString("numberFormatMode", "LATIN"),
             leadRecipientPhone = settingsObj.optString("leadRecipientPhone", ""),
             leadGroupLink = settingsObj.optString("leadGroupLink", ""),
-            receiptTemplateStyle = settingsObj.optString("receiptTemplateStyle", "CLASSIC_EMERALD"),
+            receiptTemplateStyle = settingsObj.optString("receiptTemplateStyle", "MODERN_FINANCIAL"),
             receiptShowLogo = settingsObj.optBoolean("receiptShowLogo", true),
             receiptShowTaxInfo = settingsObj.optBoolean("receiptShowTaxInfo", true),
             receiptShowTenantPhone = settingsObj.optBoolean("receiptShowTenantPhone", true),
@@ -963,7 +970,7 @@ object BackupManager {
             receiptShowPaymentMethod = settingsObj.optBoolean("receiptShowPaymentMethod", true),
             receiptShowIssuedBy = settingsObj.optBoolean("receiptShowIssuedBy", true),
             receiptShowRemainingBalance = settingsObj.optBoolean("receiptShowRemainingBalance", true),
-            receiptShowVatBreakdown = settingsObj.optBoolean("receiptShowVatBreakdown", true),
+            receiptShowVatBreakdown = settingsObj.optBoolean("receiptShowVatBreakdown", false),
             receiptElementOrderJoined = settingsObj.optString(
                 "receiptElementOrderJoined",
                 CompanySettings.DEFAULT_RECEIPT_ELEMENT_ORDER
@@ -1780,7 +1787,8 @@ object BackupManager {
         val sha256: String,
         val sizeBytes: Long,
         val crc32: Long,
-        val useStored: Boolean
+        val useStored: Boolean,
+        val decryptedBytes: ByteArray? = null
     )
 
     private data class PreparedPackPlan(
@@ -1804,6 +1812,13 @@ object BackupManager {
             norm.contains("/restore_staging/")
     }
 
+    private fun computeSha256CrcAndSizeFromBytes(bytes: ByteArray): Triple<String, Long, Long> {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val crc = CRC32().apply { update(bytes) }
+        val sha = digest.joinToString("") { "%02x".format(it) }
+        return Triple(sha, crc.value, bytes.size.toLong())
+    }
+
     private fun computeSha256CrcAndSize(file: File): Triple<String, Long, Long> {
         val digest = MessageDigest.getInstance("SHA-256")
         val crc = CRC32()
@@ -1824,7 +1839,10 @@ object BackupManager {
 
     private fun computeFileSha256(file: File): String = computeSha256CrcAndSize(file).first
 
-    private fun preparePackPlan(snapshot: BackupSnapshot): PreparedPackPlan {
+    private fun preparePackPlan(
+        snapshot: BackupSnapshot,
+        strictDecryptEncryptedFiles: Boolean = false
+    ): PreparedPackPlan {
         val tokenByCanonicalPath = linkedMapOf<String, String>()
         val tokenBySha256 = linkedMapOf<String, String>()
         val packedEntries = mutableListOf<PackedFileEntry>()
@@ -1879,7 +1897,21 @@ object BackupManager {
                 return existingToken
             }
 
-            val (sha256, crc32, sizeBytes) = computeSha256CrcAndSize(file)
+            val isLocalEncrypted = com.example.storage.LocalFileCryptoEngine.isEncryptedFile(file)
+            val portableBytes = if (isLocalEncrypted) {
+                val plain = com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(file)
+                if (plain == null && strictDecryptEncryptedFiles) {
+                    throw IllegalStateException("Unable to decrypt local file for portable backup: ${file.name}")
+                }
+                plain
+            } else {
+                null
+            }
+            val (sha256, crc32, sizeBytes) = if (portableBytes != null) {
+                computeSha256CrcAndSizeFromBytes(portableBytes)
+            } else {
+                computeSha256CrcAndSize(file)
+            }
             rawMediaBytes += sizeBytes
             tokenBySha256[sha256]?.let { dedupToken ->
                 tokenByCanonicalPath[canonicalKey] = dedupToken
@@ -1908,7 +1940,8 @@ object BackupManager {
                     sha256 = sha256,
                     sizeBytes = sizeBytes,
                     crc32 = crc32,
-                    useStored = isPreCompressedFile(file)
+                    useStored = isPreCompressedFile(file),
+                    decryptedBytes = portableBytes
                 )
             )
             return token
@@ -2232,7 +2265,7 @@ object BackupManager {
         snapshot: BackupSnapshot,
         isEncrypted: Boolean
     ): BackupArchiveExportResult {
-        val plan = preparePackPlan(snapshot)
+        val plan = preparePackPlan(snapshot, strictDecryptEncryptedFiles = true)
         val jsonBytes = encodeToJson(plan.rewrittenSnapshot).toByteArray(Charsets.UTF_8)
         val countingOut = CountingOutputStream(BufferedOutputStream(outputStream, IO_BUFFER_SIZE))
         val manifestFiles = JSONArray()
@@ -2261,11 +2294,16 @@ object BackupManager {
                     }
                     zip.putNextEntry(deflatedEntry)
                 }
-                BufferedInputStream(FileInputStream(entry.sourceFile), IO_BUFFER_SIZE).use { input ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        zip.write(buffer, 0, read)
+                val plainBytes = entry.decryptedBytes
+                if (plainBytes != null) {
+                    zip.write(plainBytes)
+                } else {
+                    BufferedInputStream(FileInputStream(entry.sourceFile), IO_BUFFER_SIZE).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            zip.write(buffer, 0, read)
+                        }
                     }
                 }
                 zip.closeEntry()
@@ -2490,6 +2528,27 @@ object BackupManager {
             }
 
             val decoded = decodeFromJson(rawJson)
+            if (decoded.settings.compressBeforeEncryptLocal) {
+                restoredByZipEntry.forEach { (zipEntry, restoredFile) ->
+                    if (!restoredFile.exists() || !restoredFile.isFile || !restoredFile.canRead()) {
+                        throw IllegalStateException("Restored file is missing or unreadable: $zipEntry")
+                    }
+                    if (com.example.storage.LocalFileCryptoEngine.isEncryptedFile(restoredFile)) {
+                        com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(restoredFile)
+                            ?: throw IllegalStateException("Restored encrypted file failed verification: $zipEntry")
+                    } else {
+                        val rawPlain = restoredFile.readBytes()
+                        val encrypted = com.example.storage.LocalFileCryptoEngine.encryptAndWriteAtomically(
+                            targetFile = restoredFile,
+                            plaintext = rawPlain,
+                            compressBeforeEncrypt = true
+                        )
+                        if (!encrypted || !com.example.storage.LocalFileCryptoEngine.isEncryptedFile(restoredFile)) {
+                            throw IllegalStateException("Failed to encrypt restored file locally: $zipEntry")
+                        }
+                    }
+                }
+            }
             return rewriteSnapshotPaths(decoded) { raw, _ ->
                 tokenToLocalPath[raw.trim()] ?: raw
             }
@@ -2532,33 +2591,21 @@ object BackupManager {
         transform: (rawPath: String, category: String) -> String
     ): BackupSnapshot {
         fun rewritePipeJoined(joined: String, category: String): String {
-            if (joined.isBlank()) return joined
-            return joined.split("|")
-                .filter { it.isNotBlank() }
-                .joinToString("|") { transform(it, category) }
+            return DelimitedPathCodec.rewritePaths(joined, pipeSingleSeparator = true) { path ->
+                transform(path, category)
+            }
         }
 
         fun rewriteDoubleSemiPaths(joined: String, category: String): String {
-            if (joined.isBlank()) return joined
-            return joined.split(";;")
-                .filter { it.isNotBlank() }
-                .joinToString(";;") { transform(it, category) }
+            return DelimitedPathCodec.rewritePaths(joined, pipeSingleSeparator = false) { path ->
+                transform(path, category)
+            }
         }
 
         fun rewriteDoubleSemiPathMime(joined: String, category: String): String {
-            if (joined.isBlank()) return joined
-            return joined.split(";;")
-                .filter { it.isNotBlank() }
-                .joinToString(";;") { entry ->
-                    val idx = entry.indexOf('|')
-                    if (idx > 0) {
-                        val p = entry.substring(0, idx)
-                        val m = entry.substring(idx + 1)
-                        "${transform(p, category)}|$m"
-                    } else {
-                        transform(entry, category)
-                    }
-                }
+            return DelimitedPathCodec.rewritePathMimePairs(joined) { path ->
+                transform(path, category)
+            }
         }
 
         fun rewriteDraftAttachmentsJson(json: String): String {

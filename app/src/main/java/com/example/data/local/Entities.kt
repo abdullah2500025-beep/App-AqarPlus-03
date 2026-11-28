@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import org.json.JSONArray
 
 enum class PropertyType(val arabicLabel: String) {
     APARTMENT_BUILDING("عمارة سكنية"),
@@ -510,6 +511,127 @@ object UnitNumberingHelper {
     }
 }
 
+object DelimitedPathCodec {
+    private const val PREFIX_LIST = "aqlist1:"
+    private const val PREFIX_PAIRS = "aqdoc1:"
+
+    private fun needsEscaping(value: String): Boolean =
+        value.contains('|') ||
+            value.contains(';') ||
+            value.contains('\n') ||
+            value.contains('\r') ||
+            value.startsWith(PREFIX_LIST) ||
+            value.startsWith(PREFIX_PAIRS)
+
+    fun isEncoded(raw: String): Boolean =
+        raw.startsWith(PREFIX_LIST) || raw.startsWith(PREFIX_PAIRS)
+
+    fun encodePaths(paths: List<String>, pipeSingleSeparator: Boolean = false): String {
+        val cleaned = paths.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleaned.isEmpty()) return ""
+        val legacySep = if (pipeSingleSeparator) "|" else ";;"
+        if (cleaned.none(::needsEscaping)) {
+            return cleaned.joinToString(legacySep)
+        }
+        val arr = JSONArray()
+        cleaned.forEach { arr.put(it) }
+        return PREFIX_LIST + arr.toString()
+    }
+
+    fun decodePaths(raw: String, pipeSingleSeparator: Boolean = false): List<String> {
+        if (raw.isBlank()) return emptyList()
+        if (raw.startsWith(PREFIX_LIST)) {
+            return runCatching {
+                val arr = JSONArray(raw.removePrefix(PREFIX_LIST))
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i, "").trim()
+                        if (item.isNotBlank()) add(item)
+                    }
+                }.distinct()
+            }.getOrElse { emptyList() }
+        }
+        val sep = if (pipeSingleSeparator) "|" else ";;"
+        return raw.split(sep).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    }
+
+    fun encodePathMimePairs(pairs: List<Pair<String, String>>): String {
+        val cleaned = pairs
+            .mapNotNull { (rawPath, rawMime) ->
+                val p = rawPath.trim()
+                if (p.isBlank()) null else p to rawMime.trim().ifBlank { "*/*" }
+            }
+            .distinctBy { it.first }
+        if (cleaned.isEmpty()) return ""
+        if (cleaned.none { needsEscaping(it.first) || needsEscaping(it.second) }) {
+            return cleaned.joinToString(";;") { "${it.first}|${it.second}" }
+        }
+        val arr = JSONArray()
+        cleaned.forEach { (p, m) ->
+            arr.put(JSONArray().put(p).put(m))
+        }
+        return PREFIX_PAIRS + arr.toString()
+    }
+
+    fun decodePathMimePairs(raw: String): List<Pair<String, String>> {
+        if (raw.isBlank()) return emptyList()
+        if (raw.startsWith(PREFIX_PAIRS)) {
+            return runCatching {
+                val arr = JSONArray(raw.removePrefix(PREFIX_PAIRS))
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val entry = arr.optJSONArray(i) ?: continue
+                        val p = entry.optString(0, "").trim()
+                        val m = entry.optString(1, "").trim().ifBlank { "*/*" }
+                        if (p.isNotBlank()) add(p to m)
+                    }
+                }.distinctBy { it.first }
+            }.getOrElse { emptyList() }
+        }
+        return raw.split(";;")
+            .filter { it.isNotBlank() }
+            .mapNotNull { entry ->
+                val idx = entry.indexOf('|')
+                val p = (if (idx > 0) entry.substring(0, idx) else entry).trim()
+                val m = if (idx > 0) entry.substring(idx + 1).trim().ifBlank { "*/*" } else "*/*"
+                if (p.isNotBlank()) p to m else null
+            }
+            .distinctBy { it.first }
+    }
+
+    fun rewritePaths(
+        raw: String,
+        pipeSingleSeparator: Boolean = false,
+        transform: (String) -> String
+    ): String {
+        if (raw.isBlank()) return raw
+        val decoded = decodePaths(raw, pipeSingleSeparator)
+        if (decoded.isEmpty()) return ""
+        return encodePaths(decoded.map(transform), pipeSingleSeparator)
+    }
+
+    fun rewritePathMimePairs(
+        raw: String,
+        transform: (String) -> String
+    ): String {
+        if (raw.isBlank()) return raw
+        val decoded = decodePathMimePairs(raw)
+        if (decoded.isEmpty()) return ""
+        return encodePathMimePairs(decoded.map { (path, mime) -> transform(path) to mime })
+    }
+
+    fun extractAllPaths(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return when {
+            raw.startsWith(PREFIX_LIST) -> decodePaths(raw)
+            raw.startsWith(PREFIX_PAIRS) -> decodePathMimePairs(raw).map { it.first }
+            else -> raw.split(";;", "||", "|", ",")
+                .map { it.substringBefore('|').trim() }
+                .filter { it.isNotBlank() }
+        }
+    }
+}
+
 @Entity(
     tableName = "tenants",
     foreignKeys = [
@@ -587,23 +709,28 @@ data class TenantEntity(
             .distinct()
 
     val extraPhones: List<String>
-        get() {
-            val fromJoined = additionalPhonesJoined.split("||").map { it.trim() }.filter { it.isNotBlank() }
-            val merged = if (secondaryPhone.isNotBlank() && secondaryPhone.trim() !in fromJoined) {
-                listOf(secondaryPhone.trim()) + fromJoined
-            } else {
-                fromJoined
-            }
-            return merged.distinctBy { LeadAndTenantDedupHelper.normalizePhoneKey(it).ifBlank { it } }
-        }
+        get() = LeadAndTenantDedupHelper.decodeExtraPhones(additionalPhonesJoined, secondaryPhone)
 
     val allPhones: List<String>
         get() = (listOf(primaryPhone.trim()) + extraPhones)
             .filter { it.isNotBlank() }
             .distinctBy { LeadAndTenantDedupHelper.normalizePhoneKey(it).ifBlank { it } }
 
+    fun withAdditionalPhone(rawPhone: String): TenantEntity {
+        val cleaned = rawPhone.trim()
+        val merged = if (cleaned.isNotBlank()) {
+            LeadAndTenantDedupHelper.mergeExtraPhones(listOf(cleaned) + extraPhones)
+        } else {
+            LeadAndTenantDedupHelper.mergeExtraPhones(extraPhones)
+        }
+        return copy(
+            secondaryPhone = merged.firstOrNull().orEmpty(),
+            additionalPhonesJoined = LeadAndTenantDedupHelper.encodeExtraPhones(merged)
+        )
+    }
+
     val allIdDocumentPaths: List<String>
-        get() = (listOf(idDocumentPath.trim()) + idDocumentPathsJoined.split(";;").map { it.trim() })
+        get() = (listOf(idDocumentPath.trim()) + DelimitedPathCodec.decodePaths(idDocumentPathsJoined))
             .filter { it.isNotBlank() }
             .distinct()
 
@@ -613,42 +740,19 @@ data class TenantEntity(
             if (contractDocumentPath.isNotBlank()) {
                 list.add(contractDocumentPath.trim() to contractDocumentMime.ifBlank { "*/*" })
             }
-            contractDocumentPathsJoined
-                .split(";;")
-                .filter { it.isNotBlank() }
-                .forEach { entry ->
-                    val idx = entry.indexOf('|')
-                    val p = (if (idx > 0) entry.substring(0, idx) else entry).trim()
-                    val m = if (idx > 0) entry.substring(idx + 1).ifBlank { "*/*" } else "*/*"
-                    if (p.isNotBlank() && list.none { it.first == p }) {
-                        list.add(p to m)
-                    }
+            DelimitedPathCodec.decodePathMimePairs(contractDocumentPathsJoined).forEach { (p, m) ->
+                if (list.none { it.first == p }) {
+                    list.add(p to m)
                 }
+            }
             return list
         }
 
     val commercialRegistrationDocuments: List<Pair<String, String>>
-        get() = commercialRegistrationPathsJoined
-            .split(";;")
-            .filter { it.isNotBlank() }
-            .mapNotNull { entry ->
-                val idx = entry.indexOf('|')
-                val p = (if (idx > 0) entry.substring(0, idx) else entry).trim()
-                val m = if (idx > 0) entry.substring(idx + 1).ifBlank { "*/*" } else "*/*"
-                if (p.isNotBlank()) p to m else null
-            }
-            .distinctBy { it.first }
+        get() = DelimitedPathCodec.decodePathMimePairs(commercialRegistrationPathsJoined)
 
     val extraDocuments: List<Pair<String, String>>
-        get() = extraDocumentsJoined
-            .split(";;")
-            .filter { it.isNotBlank() }
-            .mapNotNull { entry ->
-                val idx = entry.indexOf('|')
-                if (idx > 0) entry.substring(0, idx) to entry.substring(idx + 1)
-                else if (entry.isNotBlank()) entry to "*/*"
-                else null
-            }
+        get() = DelimitedPathCodec.decodePathMimePairs(extraDocumentsJoined)
 
     fun allPropertyIds(unitsById: Map<Long, UnitEntity>): Set<Long> {
         val ids = linkedSetOf<Long>()
@@ -799,14 +903,14 @@ data class MarketingOfferEntity(
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val photoPaths: List<String>
-        get() = photoPathsJoined.split("|").filter { it.isNotBlank() }
+        get() = DelimitedPathCodec.decodePaths(photoPathsJoined, pipeSingleSeparator = true)
 
     val videoPaths: List<String>
-        get() = videoPath.split("|").filter { it.isNotBlank() }
+        get() = DelimitedPathCodec.decodePaths(videoPath, pipeSingleSeparator = true)
 
     val orderedMediaPaths: List<String>
         get() {
-            val explicit = orderedMediaPathsJoined.split("|").filter { it.isNotBlank() }
+            val explicit = DelimitedPathCodec.decodePaths(orderedMediaPathsJoined, pipeSingleSeparator = true)
             if (explicit.isNotEmpty()) return explicit
             val combined = ArrayList<String>(photoPaths.size + videoPaths.size)
             photoPaths.forEach { if (it !in combined) combined.add(it) }
@@ -1000,8 +1104,41 @@ data class MarketingLeadEntity(
     val desiredUnitIds: List<Long>
         get() = desiredUnitIdsJoined.split(",").mapNotNull { it.trim().toLongOrNull() }
 
+    val tenantTypeEnum: TenantType
+        get() = if (desiredUnitIdsJoined.split(",").any { it.trim() == COMPANY_TYPE_MARKER }) {
+            TenantType.COMPANY
+        } else {
+            TenantType.INDIVIDUAL
+        }
+
+    val isCompany: Boolean
+        get() = tenantTypeEnum == TenantType.COMPANY
+
+    val extraPhones: List<String>
+        get() = LeadAndTenantDedupHelper.decodeExtraPhones(secondaryPhone)
+
+    val allPhones: List<String>
+        get() = (listOf(primaryPhone.trim()) + extraPhones)
+            .filter { it.isNotBlank() }
+            .distinctBy { LeadAndTenantDedupHelper.normalizePhoneKey(it).ifBlank { it } }
+
     val isApproved: Boolean
         get() = statusEnum == LeadStatus.APPROVED || convertedTenantId != null
+
+    companion object {
+        private const val COMPANY_TYPE_MARKER = "TYPE:COMPANY"
+
+        fun encodeDesiredUnitsAndType(
+            unitIds: List<Long>,
+            tenantType: TenantType = TenantType.INDIVIDUAL
+        ): String {
+            val tokens = unitIds.distinct().map { it.toString() }.toMutableList()
+            if (tenantType == TenantType.COMPANY) {
+                tokens.add(COMPANY_TYPE_MARKER)
+            }
+            return tokens.joinToString(",")
+        }
+    }
 }
 
 object LeadAndTenantDedupHelper {
@@ -1029,6 +1166,25 @@ object LeadAndTenantDedupHelper {
             digits.length == 9 && digits.startsWith("5") -> "0$digits"
             else -> digits
         }
+    }
+
+    fun mergeExtraPhones(phones: List<String>): List<String> =
+        phones
+            .flatMap { it.split("||") }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { normalizePhoneKey(it).ifBlank { it } }
+
+    fun encodeExtraPhones(phones: List<String>): String =
+        mergeExtraPhones(phones).joinToString("||")
+
+    fun decodeExtraPhones(rawJoined: String, legacySecondary: String = ""): List<String> =
+        mergeExtraPhones(listOf(legacySecondary, rawJoined))
+
+    fun isValidCommercialRegNumber(raw: String): Boolean {
+        val trimmed = normalizeDigits(raw).trim()
+        if (trimmed.isBlank()) return true
+        return trimmed.all { it.isDigit() } && trimmed.length == 10
     }
 
     fun normalizeNationalIdKey(nationalId: String): String {
@@ -1068,17 +1224,20 @@ object LeadAndTenantDedupHelper {
         nationalIdNumber: String = "",
         existingLeads: List<MarketingLeadEntity>,
         excludeLeadId: Long = 0L,
-        languageCode: String = "ar"
+        languageCode: String = "ar",
+        additionalPhones: List<String> = emptyList()
     ): Pair<MarketingLeadEntity, String>? {
         val isEn = languageCode == "en"
-        val phoneKeys = listOf(normalizePhoneKey(primaryPhone), normalizePhoneKey(secondaryPhone))
+        val phoneKeys = (listOf(primaryPhone) + mergeExtraPhones(listOf(secondaryPhone) + additionalPhones))
+            .map { normalizePhoneKey(it) }
             .filter { it.isNotBlank() }
             .toSet()
         val idKey = normalizeNationalIdKey(nationalIdNumber)
 
         for (other in existingLeads) {
             if (other.id == excludeLeadId) continue
-            val otherPhones = listOf(normalizePhoneKey(other.primaryPhone), normalizePhoneKey(other.secondaryPhone))
+            val otherPhones = other.allPhones
+                .map { normalizePhoneKey(it) }
                 .filter { it.isNotBlank() }
                 .toSet()
             if (phoneKeys.isNotEmpty() && phoneKeys.any { it in otherPhones }) {
@@ -1112,7 +1271,7 @@ object LeadAndTenantDedupHelper {
         additionalPhones: List<String> = emptyList()
     ): Pair<TenantEntity, String>? {
         val isEn = languageCode == "en"
-        val phoneKeys = (listOf(primaryPhone, secondaryPhone) + additionalPhones)
+        val phoneKeys = (listOf(primaryPhone) + mergeExtraPhones(listOf(secondaryPhone) + additionalPhones))
             .map { normalizePhoneKey(it) }
             .filter { it.isNotBlank() }
             .toSet()
@@ -1725,16 +1884,7 @@ data class LegalActionEntity(
             .distinct()
 
     val attachmentsList: List<Pair<String, String>>
-        get() = attachmentsJoined
-            .split(";;")
-            .mapNotNull { entry ->
-                val trimmed = entry.trim()
-                if (trimmed.isBlank()) return@mapNotNull null
-                val parts = trimmed.split("|")
-                val path = parts.getOrNull(0)?.trim().orEmpty()
-                if (path.isBlank()) null
-                else path to (parts.getOrNull(1)?.trim().orEmpty().ifBlank { "*/*" })
-            }
+        get() = DelimitedPathCodec.decodePathMimePairs(attachmentsJoined)
 }
 
 @Entity(
@@ -1774,16 +1924,7 @@ data class LegalActionEventEntity(
         get() = LegalActionStatus.entries.find { it.name == stageStatus } ?: LegalActionStatus.OPEN
 
     val attachmentsList: List<Pair<String, String>>
-        get() = attachmentsJoined
-            .split(";;")
-            .mapNotNull { entry ->
-                val trimmed = entry.trim()
-                if (trimmed.isBlank()) return@mapNotNull null
-                val parts = trimmed.split("|")
-                val path = parts.getOrNull(0)?.trim().orEmpty()
-                if (path.isBlank()) null
-                else path to (parts.getOrNull(1)?.trim().orEmpty().ifBlank { "*/*" })
-            }
+        get() = DelimitedPathCodec.decodePathMimePairs(attachmentsJoined)
 }
 
 data class LegalLinkedDuesSummary(

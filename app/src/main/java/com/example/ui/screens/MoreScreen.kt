@@ -78,7 +78,6 @@ import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.LocalRouteActive
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.localization.lLang
 import com.example.localization.localizedSubtitle
@@ -158,6 +157,7 @@ fun MoreScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .clickable(onClick = onOpenCompanyInfo)
+                    .testTag("more_company_banner")
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -169,12 +169,17 @@ fun MoreScreen(
                         border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier.size(64.dp, 54.dp)
                     ) {
-                        val logoFile = remember(settings.logoPath) {
-                            settings.logoPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                        val logoContext = androidx.compose.ui.platform.LocalContext.current
+                        val logoModel = remember(settings.logoPath) {
+                            com.example.storage.FileOptimizationEngine.resolveDisplayImageModel(
+                                logoContext,
+                                settings.logoPath,
+                                preferThumbnail = false
+                            )
                         }
-                        if (logoFile != null) {
+                        if (logoModel != null) {
                             AsyncImage(
-                                model = logoFile,
+                                model = logoModel,
                                 contentDescription = tr("شعار الشركة", "Company Logo"),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -349,7 +354,7 @@ fun MoreScreen(
                 icon = Icons.Rounded.DashboardCustomize,
                 title = tr("تخصيص الوصول السريع بالرئيسية", "Customize Home Quick Actions"),
                 subtitle = lLang(lang, "اختر 4 اختصارات للعرض في الرئيسية: $shortcutNames", "Choose 4 shortcuts for the Home screen: $shortcutNames"),
-                badgeText = lLang(lang, "${savedShortcuts.size} من 6", "${savedShortcuts.size} of 6"),
+                badgeText = "${savedShortcuts.size} / 4",
                 accentTint = colors.secondaryAccent,
                 testTag = "more_customize_quick_shortcuts",
                 onClick = {

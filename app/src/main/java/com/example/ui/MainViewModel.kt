@@ -62,7 +62,9 @@ import com.example.domain.payments.PaymentSequenceResolver
 import com.example.domain.payments.PortfolioCollectionMetrics
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.receipts.DocumentLanguage
+import com.example.domain.receipts.ReceiptContextResolver
 import com.example.domain.receipts.ReceiptTemplateType
+import com.example.domain.receipts.ResolvedReceiptContext
 import com.example.domain.reports.ReportPeriodFilter
 import com.example.domain.reports.ReportsAnalyticsEngine
 import com.example.forms.DraftApprovalResult
@@ -546,8 +548,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingExpenses = pendingExpenses,
             netProfit = totalCollected - paidExpenses,
             expectedTotalCollections = totalPending + totalOverdue,
-            totalBrokerageFees = payments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount },
-            totalCancellationFees = payments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount },
+            totalBrokerageFees = paid.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount },
+            totalCancellationFees = paid.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount },
             activeTenantsCount = activeTenants.size,
             expiringSoonContractsCount = expiringSoonCount,
             expiredContractsCount = expiredCount,
@@ -1027,32 +1029,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onCompleted: (() -> Unit)? = null
     ) {
         viewModelScope.launch {
-            val result = repository.revertPaymentTransaction(
-                payment = payment,
-                reason = reason,
-                languageCode = lang()
-            )
-            triggerNotificationResync(
-                cancelPrefixes = listOf(
-                    "pay_upcoming_${payment.id}_",
-                    "pay_due_${payment.id}_",
-                    "pay_overdue_${payment.id}_"
-                ),
-                triggerSource = "revert_payment"
-            )
-            val toast = if (result.wasPaid) {
-                m(
-                    "تم التراجع عن السند ${payment.receiptNumber} وإرجاعه من المالية والحسابات",
-                    "Receipt ${payment.receiptNumber} reversed from financials and accounting"
+            try {
+                val result = repository.revertPaymentTransaction(
+                    payment = payment,
+                    reason = reason,
+                    languageCode = lang()
                 )
-            } else {
-                m(
-                    "تم إلغاء السند ${payment.receiptNumber}",
-                    "Receipt ${payment.receiptNumber} cancelled"
+                triggerNotificationResync(
+                    cancelPrefixes = buildList {
+                        add("pay_upcoming_${payment.id}_")
+                        add("pay_due_${payment.id}_")
+                        add("pay_overdue_${payment.id}_")
+                        result.cleanedRemainderDebtId?.let { debtId ->
+                            add("pay_upcoming_${debtId}_")
+                            add("pay_due_${debtId}_")
+                            add("pay_overdue_${debtId}_")
+                        }
+                    },
+                    triggerSource = "revert_payment"
                 )
+                val toast = when {
+                    result.alreadyProcessed -> m(
+                        "تمت معالجة السند ${payment.receiptNumber} مسبقاً",
+                        "Receipt ${payment.receiptNumber} has already been processed"
+                    )
+                    result.wasPaid -> m(
+                        "تم التراجع عن السند ${payment.receiptNumber} وإرجاعه من المالية والحسابات",
+                        "Receipt ${payment.receiptNumber} reversed from financials and accounting"
+                    )
+                    else -> m(
+                        "تم إلغاء السند ${payment.receiptNumber}",
+                        "Receipt ${payment.receiptNumber} cancelled"
+                    )
+                }
+                _toastMessage.emit(toast)
+            } catch (e: Exception) {
+                _toastMessage.emit(
+                    m(
+                        "تعذر التراجع عن السند: ${e.message ?: "خطأ غير متوقع"}",
+                        "Failed to reverse receipt: ${e.message ?: "unexpected error"}"
+                    )
+                )
+            } finally {
+                onCompleted?.invoke()
             }
-            _toastMessage.emit(toast)
-            onCompleted?.invoke()
         }
     }
 
@@ -1975,6 +1995,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun copyDocumentUrisOrdered(
+        uris: List<Uri>,
+        prefix: String,
+        onCopiedBatch: (List<Pair<String, String>>) -> Unit
+    ) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val batch = repository.copyDocumentUrisOrdered(uris, prefix)
+            if (batch.isNotEmpty()) {
+                onCopiedBatch(batch)
+                val msg = if (batch.size == 1) {
+                    m("تم إرفاق الملف بنجاح", "File attached successfully")
+                } else {
+                    m("تم إرفاق ${batch.size} ملفات بالترتيب بنجاح", "Attached ${batch.size} files in order")
+                }
+                _toastMessage.emit(msg)
+            } else {
+                _toastMessage.emit(m("فشل إرفاق الملفات: تعذر قراءتها أو فارغة", "Failed to attach files: unreadable or empty"))
+            }
+        }
+    }
+
+    fun appendTenantDocuments(
+        tenantId: Long,
+        field: PropertyRepository.TenantDocumentField,
+        uris: List<Uri>
+    ) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val batch = repository.appendTenantDocuments(tenantId, field, uris)
+            if (batch.isNotEmpty()) {
+                val msg = if (batch.size == 1) {
+                    m("تم إرفاق الملف بنجاح", "File attached successfully")
+                } else {
+                    m("تم إرفاق ${batch.size} ملفات بالترتيب بنجاح", "Attached ${batch.size} files in order")
+                }
+                _toastMessage.emit(msg)
+            } else {
+                _toastMessage.emit(m("فشل إرفاق الملفات: تعذر قراءتها أو فارغة", "Failed to attach files: unreadable or empty"))
+            }
+        }
+    }
+
     fun copyOrderedMediaUris(
         uris: List<Uri>,
         prefix: String,
@@ -2815,50 +2878,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private data class ResolvedSingleReceiptContext(
-        val tenant: TenantEntity?,
-        val tenantPhone: String,
-        val property: PropertyEntity?,
-        val unit: UnitEntity?,
-        val sequenceInfo: PaymentSequenceInfo?,
-        val linkedInstallment: ScheduledInstallmentEntity?,
-        val remainingBalanceAmount: Double,
-        val activeEmployeeName: String
-    )
-
     private fun resolveSingleReceiptContext(
         state: MainUiState,
         payment: PaymentEntity
-    ): ResolvedSingleReceiptContext {
-        val tenant = payment.tenantId?.let { tid -> state.tenants.find { it.id == tid } }
-        val property = payment.propertyId?.let { pid -> state.properties.find { it.id == pid } }
-        val unit = payment.unitId?.let { uid -> state.units.find { it.id == uid } }
-        val sequenceInfo = state.paymentSequenceResolution.sequenceForPayment(payment.id)
-        val linkedInstallment = payment.installmentId?.let { iid ->
-            state.scheduledInstallments.find { it.id == iid }
-        }
-        val remainingDebt = if (payment.installmentId != null) {
-            state.payments
-                .filter { it.installmentId == payment.installmentId && it.statusEnum != PaymentStatus.PAID }
-                .sumOf { it.amount }
-        } else 0.0
-        val employee = state.userAccounts
-            .firstOrNull { it.isCurrent }
-            ?.fullName
-            ?.trim()
-            .orEmpty()
-            .ifBlank { state.settings.ownerName.trim() }
-        return ResolvedSingleReceiptContext(
-            tenant = tenant,
-            tenantPhone = tenant?.primaryPhone.orEmpty(),
-            property = property,
-            unit = unit,
-            sequenceInfo = sequenceInfo,
-            linkedInstallment = linkedInstallment,
-            remainingBalanceAmount = remainingDebt,
-            activeEmployeeName = employee
-        )
-    }
+    ): ResolvedReceiptContext = ReceiptContextResolver.resolve(
+        payment = payment,
+        tenants = state.tenants,
+        properties = state.properties,
+        units = state.units,
+        payments = state.payments,
+        scheduledInstallments = state.scheduledInstallments,
+        sequenceResolution = state.paymentSequenceResolution,
+        userAccounts = state.userAccounts,
+        ownerName = state.settings.ownerName
+    )
 
     fun exportComprehensivePdf(
         filter: ReportPeriodFilter = ReportPeriodFilter(),
@@ -3040,6 +3073,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tenant = ctx.tenant,
                     property = ctx.property,
                     unit = ctx.unit,
+                    linkedUnits = ctx.linkedUnits,
                     linkedInstallment = ctx.linkedInstallment,
                     remainingBalanceAmount = ctx.remainingBalanceAmount,
                     activeEmployeeName = ctx.activeEmployeeName,
@@ -3105,6 +3139,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tenant = ctx.tenant,
                     property = ctx.property,
                     unit = ctx.unit,
+                    linkedUnits = ctx.linkedUnits,
                     linkedInstallment = ctx.linkedInstallment,
                     remainingBalanceAmount = ctx.remainingBalanceAmount,
                     activeEmployeeName = ctx.activeEmployeeName,
@@ -3170,6 +3205,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         tenant = ctx.tenant,
                         property = ctx.property,
                         unit = ctx.unit,
+                        linkedUnits = ctx.linkedUnits,
                         linkedInstallment = ctx.linkedInstallment,
                         remainingBalanceAmount = ctx.remainingBalanceAmount,
                         activeEmployeeName = ctx.activeEmployeeName,
@@ -3187,6 +3223,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         tenant = ctx.tenant,
                         property = ctx.property,
                         unit = ctx.unit,
+                        linkedUnits = ctx.linkedUnits,
                         linkedInstallment = ctx.linkedInstallment,
                         remainingBalanceAmount = ctx.remainingBalanceAmount,
                         activeEmployeeName = ctx.activeEmployeeName,
@@ -3259,6 +3296,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         tenant = ctx.tenant,
                         property = ctx.property,
                         unit = ctx.unit,
+                        linkedUnits = ctx.linkedUnits,
                         linkedInstallment = ctx.linkedInstallment,
                         remainingBalanceAmount = ctx.remainingBalanceAmount,
                         activeEmployeeName = ctx.activeEmployeeName,
@@ -3276,6 +3314,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         tenant = ctx.tenant,
                         property = ctx.property,
                         unit = ctx.unit,
+                        linkedUnits = ctx.linkedUnits,
                         linkedInstallment = ctx.linkedInstallment,
                         remainingBalanceAmount = ctx.remainingBalanceAmount,
                         activeEmployeeName = ctx.activeEmployeeName,

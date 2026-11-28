@@ -96,7 +96,6 @@ import com.example.ui.components.DetailTopBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.components.emeraldFilterChipBorder

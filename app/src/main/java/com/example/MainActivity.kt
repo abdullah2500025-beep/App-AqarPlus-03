@@ -947,6 +947,8 @@ private fun EmeraldEstateApp(
                                 tenantId = tenantId,
                                 uiState = uiState,
                                 onCopyDocumentUri = viewModel::copyDocumentUri,
+                                onAppendTenantDocuments = viewModel::appendTenantDocuments,
+                                onCopyDocumentUrisOrdered = viewModel::copyDocumentUrisOrdered,
                                 onUpdateTenant = { updated -> viewModel.saveTenant(updated, emptyList(), false) },
                                 onEditTenant = { tenant ->
                                     editingTenant = tenant
@@ -1063,6 +1065,7 @@ private fun EmeraldEstateApp(
                                 isRouteActive = true,
                                 onSaveFullReceiptCustomization = viewModel::saveFullReceiptCustomization,
                                 onRestoreDefaultReceiptSettings = viewModel::restoreDefaultReceiptSettings,
+                                onSaveReceiptAndReportPrefs = viewModel::updateReceiptAndReportPreferences,
                                 storageStats = storageStats,
                                 onRefreshStorageStats = { viewModel.refreshStorageOptimizationStats(includeOrphanScan = true) },
                                 onOptimizeExistingFiles = viewModel::optimizeExistingFilesNow,
@@ -1437,6 +1440,7 @@ private fun EmeraldEstateApp(
             properties = uiState.properties,
             units = uiState.units,
             onCopyDocumentUri = viewModel::copyDocumentUri,
+            onCopyDocumentUrisOrdered = viewModel::copyDocumentUrisOrdered,
             onDismiss = {
                 showTenantForm = false
                 editingTenant = null
@@ -1512,17 +1516,26 @@ private fun EmeraldEstateApp(
 
     if (pendingPaymentsForConfirmation.isNotEmpty()) {
         val firstPending = pendingPaymentsForConfirmation.firstOrNull()
+        val pendingIds = pendingPaymentsForConfirmation.map { it.id }.toSet()
         val targetTenant = firstPending?.tenantId?.let { tid -> uiState.tenants.find { it.id == tid } }
         val targetTenantPhone = targetTenant?.primaryPhone.orEmpty()
         val targetProperty = firstPending?.propertyId?.let { pid -> uiState.properties.find { it.id == pid } }
         val targetUnit = firstPending?.unitId?.let { uid -> uiState.units.find { it.id == uid } }
+        val targetLinkedUnits = (pendingPaymentsForConfirmation.mapNotNull { it.unitId } +
+            targetTenant?.allUnitIds.orEmpty())
+            .distinct()
+            .mapNotNull { uid -> uiState.units.find { it.id == uid } }
         val targetSeqInfo = firstPending?.let { uiState.paymentSequenceResolution.sequenceForPayment(it.id) }
         val targetLinkedInstallment = firstPending?.installmentId?.let { iid ->
             uiState.scheduledInstallments.find { it.id == iid }
         }
         val targetRemainingBalance = firstPending?.installmentId?.let { iid ->
             uiState.payments
-                .filter { it.installmentId == iid && it.statusEnum != PaymentStatus.PAID }
+                .filter {
+                    it.installmentId == iid &&
+                        it.statusEnum != PaymentStatus.PAID &&
+                        it.id !in pendingIds
+                }
                 .sumOf { it.amount }
         } ?: 0.0
         val activeEmployee = uiState.userAccounts
@@ -1563,6 +1576,7 @@ private fun EmeraldEstateApp(
             tenantEntity = targetTenant,
             propertyEntity = targetProperty,
             unitEntity = targetUnit,
+            linkedUnits = targetLinkedUnits,
             linkedInstallment = targetLinkedInstallment,
             remainingBalanceAmount = targetRemainingBalance,
             activeEmployeeName = activeEmployee,

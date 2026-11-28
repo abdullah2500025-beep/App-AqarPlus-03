@@ -1946,7 +1946,7 @@ fun PropertyFormSheet(
     val colors = AppColors.current
     val context = LocalContext.current
 
-    val effectiveIsEdit = existing != null || (initialDraft?.targetRecordId != null)
+    val effectiveIsEdit = existing != null
 
     val schema = remember(existing?.id, existingUnitsCount, initialDraft?.targetRecordId) {
         PropertyFormSchemaFactory.createSchema(

@@ -85,13 +85,13 @@ import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyCardColor
 import com.example.data.local.TenantEntity
 import com.example.domain.receipts.DocumentLanguage
+import com.example.domain.receipts.ReceiptContextResolver
 import com.example.domain.receipts.ReceiptTemplateType
 import com.example.ui.MainUiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
 import com.example.ui.components.PropertyAvatar
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.emeraldFilterChipBorder
 import com.example.ui.components.emeraldFilterChipColors
@@ -1261,21 +1261,29 @@ fun ExpectedCollectionsScreen(
     }
 
     receiptPreview?.let { payment ->
-        val tenant = payment.tenantId?.let { tid -> uiState.tenants.find { it.id == tid } }
-        val prop = payment.propertyId?.let { pid -> uiState.properties.find { it.id == pid } }
-        val unit = payment.unitId?.let { uid -> uiState.units.find { it.id == uid } }
-        val seqInfo = uiState.paymentSequenceResolution.sequenceForPayment(payment.id)
-        val linkedInst = payment.installmentId?.let { iid -> uiState.scheduledInstallments.find { it.id == iid } }
+        val ctx = ReceiptContextResolver.resolve(
+            payment = payment,
+            tenants = uiState.tenants,
+            properties = uiState.properties,
+            units = uiState.units,
+            payments = uiState.payments,
+            scheduledInstallments = uiState.scheduledInstallments,
+            sequenceResolution = uiState.paymentSequenceResolution,
+            userAccounts = uiState.userAccounts,
+            ownerName = uiState.settings.ownerName
+        )
         ReceiptPreviewSheet(
             payment = payment,
-            tenantPhone = tenant?.primaryPhone ?: "",
+            tenantPhone = ctx.tenantPhone,
             settings = uiState.settings,
-            tenant = tenant,
-            property = prop,
-            unit = unit,
-            sequenceInfo = seqInfo,
-            linkedInstallment = linkedInst,
-            activeEmployeeName = uiState.userAccounts.firstOrNull { it.isCurrent }?.fullName.orEmpty(),
+            tenant = ctx.tenant,
+            property = ctx.property,
+            unit = ctx.unit,
+            linkedUnits = ctx.linkedUnits,
+            sequenceInfo = ctx.sequenceInfo,
+            linkedInstallment = ctx.linkedInstallment,
+            remainingBalanceAmount = ctx.remainingBalanceAmount,
+            activeEmployeeName = ctx.activeEmployeeName,
             onDismiss = { receiptPreview = null },
             onSharePdf = { viaWa, tpl, docLang ->
                 receiptPreview = null

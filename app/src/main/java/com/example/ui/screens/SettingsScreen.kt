@@ -110,7 +110,6 @@ import com.example.ui.components.CurrencyDisplayHelper
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.LocalRouteActive
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.SaudiRiyalBadgePill
 import com.example.ui.components.StatusPill
 import com.example.ui.components.emeraldFilterChipBorder
@@ -130,7 +129,6 @@ import com.example.ui.theme.SaudiRiyalFontFamily
 import com.example.ui.theme.SaudiRiyalFontSupport
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.fontFamilyForOption
-import com.example.ui.theme.paletteForPreset
 import com.example.ui.theme.typographyForAppFont
 import com.example.utils.Formatters
 import kotlin.math.abs
@@ -173,6 +171,17 @@ fun SettingsScreen(
     isRouteActive: Boolean = true,
     onSaveFullReceiptCustomization: ((CompanySettings) -> Unit)? = null,
     onRestoreDefaultReceiptSettings: (() -> Unit)? = null,
+    onSaveReceiptAndReportPrefs: ((
+        receiptTemplateStyle: String,
+        receiptShowLogo: Boolean,
+        receiptShowTaxInfo: Boolean,
+        receiptShowTenantPhone: Boolean,
+        receiptShowUnitDetails: Boolean,
+        receiptShowNotes: Boolean,
+        reportShowSummaryCards: Boolean,
+        reportShowExpensesSection: Boolean,
+        reportShowContractsSection: Boolean
+    ) -> Unit)? = null,
     storageStats: com.example.storage.StorageOptimizationStats = com.example.storage.StorageOptimizationStats(),
     onRefreshStorageStats: () -> Unit = {},
     onOptimizeExistingFiles: () -> Unit = {},
@@ -1363,7 +1372,7 @@ fun SettingsScreen(
                     AnimatedVisibility(visible = expandReceiptStudio) {
                         ReceiptAndReportCustomizationCard(
                             settings = settings,
-                            onSaveReceiptAndReportPrefs = { _, _, _, _, _, _, _, _, _ -> },
+                            onSaveReceiptAndReportPrefs = onSaveReceiptAndReportPrefs ?: { _, _, _, _, _, _, _, _, _ -> },
                             onSaveFullCustomization = onSaveFullReceiptCustomization,
                             onRestoreDefaults = onRestoreDefaultReceiptSettings
                         )
@@ -1805,148 +1814,6 @@ fun SettingsScreen(
                 TextButton(onClick = { showClearConfirm = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
-    }
-}
-
-@Composable
-private fun StorageMetricTile(
-    label: String,
-    value: String,
-    subValue: String,
-    highlightAccent: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    val colors = AppColors.current
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (highlightAccent) colors.primaryAccent.copy(alpha = 0.08f) else colors.canvasBg,
-        border = BorderStroke(1.dp, if (highlightAccent) colors.primaryAccent.copy(alpha = 0.35f) else colors.border),
-        modifier = modifier
-    ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (highlightAccent) colors.primaryAccent else colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(subValue, style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun ThemePresetCard(
-    preset: AppThemePreset,
-    isDarkPreview: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val activeColors = AppColors.current
-    val lang = LocalAppLanguage.current
-    val preview = paletteForPreset(preset, isDarkPreview)
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) activeColors.primaryAccent.copy(alpha = 0.1f) else activeColors.canvasBg,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) activeColors.primaryAccent else activeColors.border),
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .testTag("settings_theme_${preset.name}")
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(preview.canvasBg)
-                    .border(1.dp, preview.border, RoundedCornerShape(10.dp))
-                    .padding(6.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(22.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(preview.heroGradientStart)
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(18.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(preview.surface)
-                                .border(0.75.dp, preview.border, RoundedCornerShape(4.dp))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .padding(horizontal = 4.dp)
-                                    .width(14.dp)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(preview.primaryAccent)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(18.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(preview.surface)
-                                .border(0.75.dp, preview.border, RoundedCornerShape(4.dp))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .padding(horizontal = 4.dp)
-                                    .width(14.dp)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(preview.secondaryAccent)
-                            )
-                        }
-                    }
-                }
-                if (selected) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = tr("مفعل", "Active"),
-                        tint = preview.onHero,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(3.dp)
-                            .size(16.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = preset.localizedName(lang),
-                style = MaterialTheme.typography.labelLarge,
-                color = activeColors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = preset.localizedSubtitle(lang),
-                style = MaterialTheme.typography.labelSmall,
-                color = activeColors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 

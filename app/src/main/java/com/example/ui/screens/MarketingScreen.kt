@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.BrokenImage
+import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -95,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.CustomScheduleDraft
+import com.example.data.local.DelimitedPathCodec
 import com.example.data.local.LeadAndTenantDedupHelper
 import com.example.data.local.LeadApprovalResult
 import com.example.data.local.LeadSaveResult
@@ -106,6 +108,7 @@ import com.example.data.local.OfferMediaHelper
 import com.example.data.local.PaymentCycle
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
+import com.example.data.local.TenantType
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
 import com.example.forms.PropertySmartSelectionField
@@ -120,7 +123,6 @@ import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.components.emeraldFilterChipBorder
@@ -1108,9 +1110,9 @@ fun MarketingOfferFormSheet(
                             unitNumberSnapshot = selectedUnit?.unitNumber ?: "",
                             rentAmount = rentText.toDoubleOrNull() ?: 0.0,
                             offerMessage = message.trim(),
-                            photoPathsJoined = photosOnly.joinToString("|"),
-                            videoPath = videosOnly.joinToString("|"),
-                            orderedMediaPathsJoined = orderedList.joinToString("|")
+                            photoPathsJoined = DelimitedPathCodec.encodePaths(photosOnly, pipeSingleSeparator = true),
+                            videoPath = DelimitedPathCodec.encodePaths(videosOnly, pipeSingleSeparator = true),
+                            orderedMediaPathsJoined = DelimitedPathCodec.encodePaths(orderedList, pipeSingleSeparator = true)
                         )
                     )
                 },
@@ -1191,9 +1193,10 @@ private fun NewLeadSubmissionTab(
         base.filter { it.statusEnum.isLeasable }
     }
 
+    var tenantType by rememberSaveable { mutableStateOf(TenantType.INDIVIDUAL) }
     var leadName by rememberSaveable { mutableStateOf("") }
     var primaryPhone by rememberSaveable { mutableStateOf("") }
-    var secondaryPhone by rememberSaveable { mutableStateOf("") }
+    val extraPhones = remember { mutableStateListOf("") }
     var nationalIdNumber by rememberSaveable { mutableStateOf("") }
     var idDocPath by rememberSaveable { mutableStateOf("") }
     var birthDateMillis by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -1208,19 +1211,22 @@ private fun NewLeadSubmissionTab(
     var notes by rememberSaveable { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    val liveDupLead = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.marketingLeads, lang) {
+    val cleanedExtraPhones = extraPhones.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    val liveDupLead = remember(primaryPhone, cleanedExtraPhones, nationalIdNumber, uiState.marketingLeads, lang) {
         LeadAndTenantDedupHelper.findDuplicateLead(
             primaryPhone = primaryPhone,
-            secondaryPhone = secondaryPhone,
+            secondaryPhone = cleanedExtraPhones.firstOrNull().orEmpty(),
+            additionalPhones = cleanedExtraPhones,
             nationalIdNumber = nationalIdNumber,
             existingLeads = uiState.marketingLeads,
             languageCode = lang
         )
     }
-    val liveDupTenant = remember(primaryPhone, secondaryPhone, nationalIdNumber, uiState.tenants, lang) {
+    val liveDupTenant = remember(primaryPhone, cleanedExtraPhones, nationalIdNumber, uiState.tenants, lang) {
         LeadAndTenantDedupHelper.findDuplicateTenant(
             primaryPhone = primaryPhone,
-            secondaryPhone = secondaryPhone,
+            secondaryPhone = cleanedExtraPhones.firstOrNull().orEmpty(),
+            additionalPhones = cleanedExtraPhones,
             nationalIdNumber = nationalIdNumber,
             existingTenants = uiState.tenants,
             languageCode = lang
@@ -1232,10 +1238,11 @@ private fun NewLeadSubmissionTab(
         val unitObj = propertyUnits.find { it.id == primaryUnitId } ?: uiState.units.find { it.id == primaryUnitId }
         val propObj = selectedProperty ?: unitObj?.let { u -> uiState.properties.find { it.id == u.propertyId } }
         val proposedRent = rentAmountText.toDoubleOrNull() ?: unitObj?.rentAmount ?: 0.0
+        val extraList = extraPhones.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         return MarketingLeadEntity(
             fullName = leadName.trim(),
             primaryPhone = primaryPhone.trim(),
-            secondaryPhone = secondaryPhone.trim(),
+            secondaryPhone = LeadAndTenantDedupHelper.encodeExtraPhones(extraList),
             nationalIdNumber = nationalIdNumber.trim(),
             birthDateMillis = birthDateMillis,
             idDocumentPath = idDocPath,
@@ -1243,7 +1250,7 @@ private fun NewLeadSubmissionTab(
             propertyNameSnapshot = propObj?.name ?: "",
             unitId = unitObj?.id,
             unitNumberSnapshot = unitObj?.unitNumber ?: "",
-            desiredUnitIdsJoined = selectedUnitIds.joinToString(","),
+            desiredUnitIdsJoined = MarketingLeadEntity.encodeDesiredUnitsAndType(selectedUnitIds.toList(), tenantType),
             proposedRentAmount = proposedRent,
             paymentCycle = paymentCycle.name,
             customScheduleNote = customScheduleNote.trim(),
@@ -1256,9 +1263,11 @@ private fun NewLeadSubmissionTab(
     }
 
     fun resetForm() {
+        tenantType = TenantType.INDIVIDUAL
         leadName = ""
         primaryPhone = ""
-        secondaryPhone = ""
+        extraPhones.clear()
+        extraPhones.add("")
         nationalIdNumber = ""
         idDocPath = ""
         birthDateMillis = null
@@ -1289,13 +1298,18 @@ private fun NewLeadSubmissionTab(
         } else {
             chosenUnits.joinToString(lLang(lang, "، ", ", ")) { it.unitNumber }
         }
+        val extraList = extraPhones.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (lang == "en") {
             return buildString {
                 appendLine("*New Prospective Tenant Lead*")
+                appendLine("• Type: ${tenantType.localizedLabel(lang)}")
                 appendLine("• Name: ${leadName.ifBlank { "-" }}")
                 appendLine("• Primary Phone: ${primaryPhone.ifBlank { "-" }}")
-                if (secondaryPhone.isNotBlank()) appendLine("• Secondary Phone: $secondaryPhone")
-                if (nationalIdNumber.isNotBlank()) appendLine("• National ID: $nationalIdNumber")
+                if (extraList.isNotEmpty()) appendLine("• Additional Phone(s): ${extraList.joinToString(" • ")}")
+                if (nationalIdNumber.isNotBlank()) {
+                    val idLbl = if (tenantType == TenantType.COMPANY) "CR / Unified No." else "National ID"
+                    appendLine("• $idLbl: $nationalIdNumber")
+                }
                 birthDateMillis?.let { appendLine("• Date of Birth: ${Formatters.formatDate(it)}") }
                 appendLine("• Property: ${selectedProperty?.name ?: "-"}")
                 appendLine("• Unit(s): $unitsStr")
@@ -1310,10 +1324,14 @@ private fun NewLeadSubmissionTab(
         }
         return buildString {
             appendLine("*بيانات مهتم جديد بالاستئجار*")
+            appendLine("• النوع: ${tenantType.localizedLabel(lang)}")
             appendLine("• الاسم: ${leadName.ifBlank { "-" }}")
             appendLine("• الجوال الأساسي: ${primaryPhone.ifBlank { "-" }}")
-            if (secondaryPhone.isNotBlank()) appendLine("• جوال إضافي: $secondaryPhone")
-            if (nationalIdNumber.isNotBlank()) appendLine("• رقم الهوية: $nationalIdNumber")
+            if (extraList.isNotEmpty()) appendLine("• أرقام إضافية: ${extraList.joinToString(" • ")}")
+            if (nationalIdNumber.isNotBlank()) {
+                val idLbl = if (tenantType == TenantType.COMPANY) "السجل التجاري / الموحد" else "رقم الهوية"
+                appendLine("• $idLbl: $nationalIdNumber")
+            }
             birthDateMillis?.let { appendLine("• تاريخ الميلاد: ${Formatters.formatDate(it)}") }
             appendLine("• العمارة / العقار: ${selectedProperty?.name ?: "-"}")
             appendLine("• الوحدة / الوحدات: $unitsStr")
@@ -1446,20 +1464,77 @@ private fun NewLeadSubmissionTab(
                         }
                     }
 
+                    // Tenant type selector (Individual vs Company)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TenantType.entries.forEach { typeOption ->
+                            val isSelected = tenantType == typeOption
+                            val icon = if (typeOption == TenantType.COMPANY) Icons.Rounded.Business else Icons.Rounded.Person
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) colors.primaryAccent.copy(alpha = 0.14f) else colors.canvasBg,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) colors.primaryAccent else colors.border
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { tenantType = typeOption; errorMsg = null }
+                                    .testTag("lead_new_type_${typeOption.name}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (isSelected) colors.primaryAccent else colors.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = typeOption.localizedLabel(lang),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) colors.primaryAccent else colors.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     EmeraldTextField(
                         value = leadName,
                         onValueChange = { leadName = it; errorMsg = null },
-                        label = tr("اسم المهتم الكامل", "Full Lead Name"),
-                        placeholder = tr("الاسم الثلاثي أو الرباعي", "Full name"),
+                        label = if (tenantType == TenantType.COMPANY) {
+                            tr("اسم الشركة / المؤسسة", "Company / Entity Name")
+                        } else {
+                            tr("اسم المهتم الكامل", "Full Lead Name")
+                        },
+                        placeholder = if (tenantType == TenantType.COMPANY) {
+                            tr("مثال: شركة الآفاق التجارية", "e.g. Horizon Trading Co.")
+                        } else {
+                            tr("الاسم الثلاثي أو الرباعي", "Full name")
+                        },
                         required = true,
-                        leadingIcon = Icons.Rounded.Person,
+                        leadingIcon = if (tenantType == TenantType.COMPANY) Icons.Rounded.Business else Icons.Rounded.Person,
                         imeAction = ImeAction.Next,
                         focusRequester = leadNameFocus,
                         nextFocusRequester = primaryPhoneFocus,
                         testTag = "lead_name_input"
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         EmeraldTextField(
                             value = primaryPhone,
                             onValueChange = { primaryPhone = it; errorMsg = null },
@@ -1474,26 +1549,76 @@ private fun NewLeadSubmissionTab(
                             modifier = Modifier.weight(1f),
                             testTag = "lead_primary_phone_input"
                         )
-                        EmeraldTextField(
-                            value = secondaryPhone,
-                            onValueChange = { secondaryPhone = it },
-                            label = tr("الرقم الثانوي (اختياري)", "Secondary Phone (Optional)"),
-                            placeholder = "05XXXXXXXX",
-                            keyboardType = KeyboardType.Phone,
-                            leadingIcon = Icons.Rounded.PhoneInTalk,
-                            imeAction = ImeAction.Next,
-                            focusRequester = secondaryPhoneFocus,
-                            nextFocusRequester = nationalIdFocus,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.primaryAccent.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            IconButton(
+                                onClick = { extraPhones.add("") },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("lead_new_add_phone_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = tr("إضافة رقم جوال آخر", "Add another phone"),
+                                    tint = colors.primaryAccent
+                                )
+                            }
+                        }
+                    }
+
+                    extraPhones.forEachIndexed { idx, extraPhoneVal ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            EmeraldTextField(
+                                value = extraPhoneVal,
+                                onValueChange = { extraPhones[idx] = it; errorMsg = null },
+                                label = if (lang == "en") "Additional Phone #${idx + 1}" else "جوال إضافي #${idx + 1}",
+                                placeholder = "05XXXXXXXX",
+                                keyboardType = KeyboardType.Phone,
+                                leadingIcon = Icons.Rounded.PhoneInTalk,
+                                imeAction = ImeAction.Next,
+                                focusRequester = if (idx == 0) secondaryPhoneFocus else null,
+                                nextFocusRequester = nationalIdFocus,
+                                modifier = Modifier.weight(1f),
+                                testTag = "lead_new_extra_phone_input_$idx"
+                            )
+                            if (extraPhones.size > 1 || extraPhoneVal.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        if (extraPhones.size > 1) extraPhones.removeAt(idx)
+                                        else extraPhones[0] = ""
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("lead_new_remove_phone_$idx")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = tr("حذف الرقم", "Remove phone"),
+                                        tint = colors.error
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
                         EmeraldTextField(
                             value = nationalIdNumber,
-                            onValueChange = { nationalIdNumber = it },
-                            label = tr("رقم الهوية", "National ID Number"),
-                            placeholder = "10XXXXXXXX",
+                            onValueChange = { nationalIdNumber = it; errorMsg = null },
+                            label = if (tenantType == TenantType.COMPANY) {
+                                tr("السجل التجاري / الرقم الموحد", "CR / Unified Number")
+                            } else {
+                                tr("رقم الهوية", "National ID Number")
+                            },
+                            placeholder = if (tenantType == TenantType.COMPANY) "70XXXXXXXX" else "10XXXXXXXX",
                             keyboardType = KeyboardType.Number,
                             leadingIcon = Icons.Rounded.Badge,
                             imeAction = ImeAction.Next,
@@ -1647,6 +1772,13 @@ private fun NewLeadSubmissionTab(
                                 errorMsg = lLang(lang, "يرجى إدخال اسم المهتم ورقم الجوال الأساسي", "Please enter the lead's name and primary phone")
                                 return@Button
                             }
+                            if (tenantType == TenantType.COMPANY &&
+                                nationalIdNumber.isNotBlank() &&
+                                !LeadAndTenantDedupHelper.isValidCommercialRegNumber(nationalIdNumber)
+                            ) {
+                                errorMsg = lLang(lang, "رقم السجل التجاري / الرقم الموحد يجب أن يكون 10 أرقام", "Commercial registration / unified number must be 10 digits")
+                                return@Button
+                            }
                             if (liveDupLead != null) {
                                 errorMsg = liveDupLead.second
                                 return@Button
@@ -1730,6 +1862,13 @@ private fun NewLeadSubmissionTab(
                             onClick = {
                                 if (leadName.isBlank() || primaryPhone.isBlank()) {
                                     errorMsg = lLang(lang, "يرجى إدخال اسم المهتم ورقم الجوال لتحويله لمستأجر", "Please enter the lead's name and phone to convert")
+                                    return@OutlinedButton
+                                }
+                                if (tenantType == TenantType.COMPANY &&
+                                    nationalIdNumber.isNotBlank() &&
+                                    !LeadAndTenantDedupHelper.isValidCommercialRegNumber(nationalIdNumber)
+                                ) {
+                                    errorMsg = lLang(lang, "رقم السجل التجاري / الرقم الموحد يجب أن يكون 10 أرقام", "Commercial registration / unified number must be 10 digits")
                                     return@OutlinedButton
                                 }
                                 if (liveDupLead != null) {

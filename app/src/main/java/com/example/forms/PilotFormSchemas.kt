@@ -189,9 +189,12 @@ object ExpenseFormSchemaFactory {
     ): FormDataSnapshot {
         val initialUnit = existing?.unitId?.let { uid -> units.find { it.id == uid } }
             ?: preselectedUnitId?.let { uid -> units.find { it.id == uid } }
-        val initialProperty = (existing?.propertyId ?: initialUnit?.propertyId)?.let { pid ->
-            properties.find { it.id == pid }
-        } ?: properties.firstOrNull()
+        val explicitPropId = existing?.propertyId ?: initialUnit?.propertyId
+        val initialProperty = when {
+            explicitPropId != null -> properties.find { it.id == explicitPropId }
+            existing != null -> null // Preserve explicit Portfolio General (null propertyId) on existing expenses
+            else -> properties.firstOrNull()
+        }
 
         return FormDataManager.createInitialSnapshot(
             KEY_TITLE to (existing?.title ?: ""),
@@ -230,7 +233,16 @@ object ExpenseFormSchemaFactory {
             dateMillis = snapshot.longOrNull(KEY_DATE_MILLIS) ?: System.currentTimeMillis(),
             vendorName = snapshot.trimmedString(KEY_VENDOR),
             status = snapshot.string(KEY_STATUS, ExpenseStatus.PAID.name),
-            notes = snapshot.trimmedString(KEY_NOTES)
+            notes = snapshot.trimmedString(KEY_NOTES),
+            createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+            sourceSystem = existing?.sourceSystem ?: "",
+            sourceListId = existing?.sourceListId ?: "",
+            sourceTaskId = existing?.sourceTaskId ?: "",
+            sourceKey = existing?.sourceKey,
+            sourceContentHash = existing?.sourceContentHash ?: "",
+            lastSyncedAtMillis = existing?.lastSyncedAtMillis,
+            isManuallyEdited = (existing?.isManuallyEdited == true) ||
+                (existing?.sourceSystem == "MICROSOFT_TODO")
         )
     }
 }
@@ -497,17 +509,27 @@ object PropertyFormSchemaFactory {
     }
 
     fun normalizeRestoredSnapshot(snapshot: FormDataSnapshot): FormDataSnapshot {
+        val updated = LinkedHashMap(snapshot.values)
+        var changed = false
+
         val currentCity = snapshot.trimmedString(KEY_CITY)
         val currentDistrict = snapshot.trimmedString(KEY_DISTRICT)
         val legacyLocation = snapshot.trimmedString(KEY_LOCATION)
-        if (currentCity.isNotBlank() || currentDistrict.isNotBlank() || legacyLocation.isBlank()) {
-            return snapshot
+        if (currentCity.isBlank() && currentDistrict.isBlank() && legacyLocation.isNotBlank()) {
+            val (splitCity, splitDistrict) = PropertyEntity.splitLocation(legacyLocation)
+            updated[KEY_CITY] = splitCity
+            updated[KEY_DISTRICT] = splitDistrict
+            changed = true
         }
-        val (splitCity, splitDistrict) = PropertyEntity.splitLocation(legacyLocation)
-        val updated = LinkedHashMap(snapshot.values)
-        updated[KEY_CITY] = splitCity
-        updated[KEY_DISTRICT] = splitDistrict
-        return snapshot.copy(values = updated)
+
+        val currentImagePath = snapshot.string(KEY_IMAGE_PATH).trim()
+        val firstAttachmentPath = snapshot.attachments[KEY_IMAGE_PATH]?.firstOrNull()?.uriOrPath?.trim().orEmpty()
+        if (currentImagePath.isBlank() && firstAttachmentPath.isNotBlank()) {
+            updated[KEY_IMAGE_PATH] = firstAttachmentPath
+            changed = true
+        }
+
+        return if (changed) snapshot.copy(values = updated) else snapshot
     }
 
     data class PropertySubmission(

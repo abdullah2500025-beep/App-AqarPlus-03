@@ -86,7 +86,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.example.BuildConfig
 import com.example.R
+import com.example.data.local.AppDatabase
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.UserRole
 import com.example.ui.MainUiState
@@ -95,7 +97,6 @@ import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
 import com.example.localization.lLang
@@ -482,7 +483,7 @@ fun AboutSupportScreen(
                         val devDisplay = if (lang == "en") "Abdullah Abdulhamid" else DEVELOPER_NAME
                         Column {
                             Text("Aqar Plus | عقار بلس", style = MaterialTheme.typography.titleLarge, color = colors.onHero)
-                            Text(tr("الإصدار 1.4.0  •  تطوير: $DEVELOPER_NAME", "Version 1.4.0  •  By: $devDisplay"), style = MaterialTheme.typography.bodyMedium, color = colors.onHero.copy(alpha = 0.85f))
+                            Text(tr("الإصدار ${BuildConfig.VERSION_NAME}  •  تطوير: $DEVELOPER_NAME", "Version ${BuildConfig.VERSION_NAME}  •  By: $devDisplay"), style = MaterialTheme.typography.bodyMedium, color = colors.onHero.copy(alpha = 0.85f))
                         }
                     }
 
@@ -822,7 +823,7 @@ fun AboutSupportScreen(
                     appendLine("\nDeveloper: Abdullah Abdulhamid")
                     appendLine("Phone: $DEVELOPER_PHONE")
                     appendLine("Email: $DEVELOPER_EMAIL")
-                    append("Current Version: 1.4.0")
+                    append("Current Version: ${BuildConfig.VERSION_NAME}")
                 }
                 "PRIVACY" -> "Privacy & Diagnostics" to buildString {
                     appendLine("• Local Privacy: All properties, tenants, and document records stay on your device without uploading to external servers, except when you explicitly connect Microsoft To Do or share backups.")
@@ -831,7 +832,7 @@ fun AboutSupportScreen(
                     appendLine("- Tenants: ${uiState.tenants.size} | Receipts: ${uiState.payments.size}")
                     appendLine("- Expenses & Maintenance: ${uiState.expenses.size} | Accounts: ${uiState.userAccounts.size}")
                     appendLine("- Last Backup: ${if (uiState.settings.lastBackupMillis > 0L) Formatters.formatDate(uiState.settings.lastBackupMillis) else "None yet"}")
-                    append("- Database Engine: Room v11")
+                    append("- Database Engine: Room v${AppDatabase.CURRENT_DB_VERSION}")
                 }
                 "POLICY" -> "Usage Policy" to buildString {
                     appendLine("1. This app is designed to organize real estate operations, rent collection, leases, and maintenance.")
@@ -851,7 +852,7 @@ fun AboutSupportScreen(
                     appendLine("\nالمطور: $DEVELOPER_NAME")
                     appendLine("الهاتف: $DEVELOPER_PHONE")
                     appendLine("البريد: $DEVELOPER_EMAIL")
-                    append("الإصدار الحالي: 1.4.0")
+                    append("الإصدار الحالي: ${BuildConfig.VERSION_NAME}")
                 }
                 "PRIVACY" -> "الخصوصية والتشخيص" to buildString {
                     appendLine("• الخصوصية المحلية: يتم تخزين جميع بيانات العقارات والمستأجرين والمرفقات محلياً على جهازك فقط دون رفعها لخوادم خارجية، وتتم مشاركة الملفات أو النسخ الاحتياطي فقط عند طلبك الصريح.")
@@ -860,7 +861,7 @@ fun AboutSupportScreen(
                     appendLine("- المستأجرون: ${uiState.tenants.size} | السندات: ${uiState.payments.size}")
                     appendLine("- المصاريف والصيانات: ${uiState.expenses.size} | الحسابات: ${uiState.userAccounts.size}")
                     appendLine("- آخر نسخة احتياطية: ${if (uiState.settings.lastBackupMillis > 0L) Formatters.formatDate(uiState.settings.lastBackupMillis) else "لا توجد بعد"}")
-                    append("- إصدار قاعدة البيانات: Room v11")
+                    append("- إصدار قاعدة البيانات: Room v${AppDatabase.CURRENT_DB_VERSION}")
                 }
                 "POLICY" -> "سياسة الاستخدام" to buildString {
                     appendLine("1. يُستخدم التطبيق لإدارة الممتلكات العقارية ومتابعة التحصيل والعقود والصيانة بطريقة منظمة.")

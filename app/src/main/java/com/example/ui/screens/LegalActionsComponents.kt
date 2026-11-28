@@ -87,6 +87,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.local.DelimitedPathCodec
 import com.example.data.local.LegalActionEntity
 import com.example.data.local.LegalActionEventEntity
 import com.example.data.local.LegalActionStatus
@@ -1088,7 +1089,8 @@ fun LegalActionFormDialog(
     currency: String,
     onCopyDocumentUri: (Uri, String, (String, String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (LegalActionEntity) -> Unit
+    onSave: (LegalActionEntity) -> Unit,
+    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -1132,15 +1134,31 @@ fun LegalActionFormDialog(
     var showPeriodStartPicker by remember { mutableStateOf(false) }
     var showPeriodEndPicker by remember { mutableStateOf(false) }
 
+    val latestAttachments by androidx.compose.runtime.rememberUpdatedState(attachments)
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        uris.forEach { uri ->
-            onCopyDocumentUri(uri, "legal_docs") { path, mime ->
-                if (path.isNotBlank() && attachments.none { it.first == path }) {
-                    attachments = attachments + (path to mime)
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (onCopyDocumentUrisOrdered != null) {
+            onCopyDocumentUrisOrdered(uris, "legal_docs") { batch ->
+                if (batch.isNotEmpty()) {
+                    attachments = (latestAttachments + batch).distinctBy { it.first }
                 }
             }
+        } else {
+            val acc = MutableList<Pair<String, String>?>(uris.size) { null }
+            fun step(index: Int) {
+                if (index >= uris.size) {
+                    val done = acc.filterNotNull()
+                    if (done.isNotEmpty()) attachments = (latestAttachments + done).distinctBy { it.first }
+                    return
+                }
+                onCopyDocumentUri(uris[index], "legal_docs") { path, mime ->
+                    if (path.isNotBlank()) acc[index] = path to mime
+                    step(index + 1)
+                }
+            }
+            step(0)
         }
     }
 
@@ -1506,7 +1524,7 @@ fun LegalActionFormDialog(
                         nextFollowUpDateMillis = followUpDateMillis,
                         closedAtMillis = if (status.isClosedState) (initialAction?.closedAtMillis ?: System.currentTimeMillis()) else null,
                         notes = notes.trim(),
-                        attachmentsJoined = attachments.joinToString(";;") { "${it.first}|${it.second}" },
+                        attachmentsJoined = DelimitedPathCodec.encodePathMimePairs(attachments),
                         createdAt = initialAction?.createdAt ?: System.currentTimeMillis()
                     )
                     onSave(savedEntity)
@@ -1574,7 +1592,8 @@ fun LegalTimelineEventDialog(
     action: LegalActionEntity,
     onCopyDocumentUri: (Uri, String, (String, String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
-    onSaveEvent: (LegalActionEventEntity, Boolean) -> Unit
+    onSaveEvent: (LegalActionEventEntity, Boolean) -> Unit,
+    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -1591,15 +1610,31 @@ fun LegalTimelineEventDialog(
     var showDatePicker by remember { mutableStateOf(false) }
     var showFollowUpPicker by remember { mutableStateOf(false) }
 
+    val latestEventAttachments by androidx.compose.runtime.rememberUpdatedState(attachments)
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        uris.forEach { uri ->
-            onCopyDocumentUri(uri, "legal_event_docs") { path, mime ->
-                if (path.isNotBlank() && attachments.none { it.first == path }) {
-                    attachments = attachments + (path to mime)
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (onCopyDocumentUrisOrdered != null) {
+            onCopyDocumentUrisOrdered(uris, "legal_event_docs") { batch ->
+                if (batch.isNotEmpty()) {
+                    attachments = (latestEventAttachments + batch).distinctBy { it.first }
                 }
             }
+        } else {
+            val acc = MutableList<Pair<String, String>?>(uris.size) { null }
+            fun step(index: Int) {
+                if (index >= uris.size) {
+                    val done = acc.filterNotNull()
+                    if (done.isNotEmpty()) attachments = (latestEventAttachments + done).distinctBy { it.first }
+                    return
+                }
+                onCopyDocumentUri(uris[index], "legal_event_docs") { path, mime ->
+                    if (path.isNotBlank()) acc[index] = path to mime
+                    step(index + 1)
+                }
+            }
+            step(0)
         }
     }
 
@@ -1722,7 +1757,7 @@ fun LegalTimelineEventDialog(
                         eventDateMillis = eventDateMillis,
                         nextFollowUpDateMillis = nextFollowUpMillis,
                         notes = notes.trim(),
-                        attachmentsJoined = attachments.joinToString(";;") { "${it.first}|${it.second}" }
+                        attachmentsJoined = DelimitedPathCodec.encodePathMimePairs(attachments)
                     )
                     onSaveEvent(eventEntity, updateParent)
                 },

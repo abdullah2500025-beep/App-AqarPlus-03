@@ -57,7 +57,7 @@ fun ExpenseFormSheet(
         initialDraft?.let { DraftManager.restoreDraft(it, context) }
     }
 
-    val effectiveIsEdit = existing != null || (initialDraft?.targetRecordId != null)
+    val effectiveIsEdit = existing != null
 
     val engine = remember(existing?.id, preselectedUnitId, defaultCategory, initialDraft?.id, initialDraft?.draftUuid) {
         val initialSnap = restoredDraft?.snapshot ?: ExpenseFormSchemaFactory.initialSnapshot(

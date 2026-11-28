@@ -1,5 +1,6 @@
 package com.example.domain.reports
 
+import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.LegalActionEntity
@@ -8,6 +9,7 @@ import com.example.data.local.LegalActionType
 import com.example.data.local.PaymentCategory
 import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentMethod
 import com.example.data.local.PaymentScheduleEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
@@ -15,16 +17,16 @@ import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.data.local.buildActiveTenantByUnitMap
 import com.example.domain.payments.PaymentSequenceResolution
 import com.example.domain.receipts.DocumentFormattingContext
 import com.example.domain.receipts.DocumentLanguage
-import com.example.localization.localizedLabel
-import com.example.utils.Formatters
 import java.text.DateFormatSymbols
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 enum class ReportPeriodPreset(
     private val labelAr: String,
@@ -100,19 +102,27 @@ data class ReportPeriodFilter(
         return true
     }
 
-    fun describePeriod(formatting: DocumentFormattingContext): String {
-        val lang = formatting.primaryLangCode
+    fun describePeriod(
+        formatting: DocumentFormattingContext,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val curYear = cal.get(Calendar.YEAR)
         return when (preset) {
-            ReportPeriodPreset.ALL_RECORDS -> if (lang == "en") "All Records" else "كافة السجلات"
-            ReportPeriodPreset.THIS_MONTH -> if (lang == "en") "This Month" else "هذا الشهر"
-            ReportPeriodPreset.LAST_30_DAYS -> if (lang == "en") "Last 30 Days" else "آخر 30 يوماً"
-            ReportPeriodPreset.THIS_QUARTER -> if (lang == "en") "This Quarter" else "هذا الربع"
-            ReportPeriodPreset.THIS_YEAR -> if (lang == "en") "Year ${Calendar.getInstance().get(Calendar.YEAR)}" else "عام ${Calendar.getInstance().get(Calendar.YEAR)}"
-            ReportPeriodPreset.SPECIFIC_YEAR -> "$year"
-            ReportPeriodPreset.SPECIFIC_MONTH -> "${monthDisplayName(monthOneBased, formatting.language)} $year"
+            ReportPeriodPreset.ALL_RECORDS -> formatting.label("كافة السجلات", "All Records")
+            ReportPeriodPreset.THIS_MONTH -> formatting.label("هذا الشهر", "This Month")
+            ReportPeriodPreset.LAST_30_DAYS -> formatting.label("آخر 30 يوماً", "Last 30 Days")
+            ReportPeriodPreset.THIS_QUARTER -> formatting.label("هذا الربع", "This Quarter")
+            ReportPeriodPreset.THIS_YEAR -> formatting.label(
+                "عام ${formatting.formatInt(curYear)}",
+                "Year ${formatting.formatInt(curYear)}"
+            )
+            ReportPeriodPreset.SPECIFIC_YEAR -> formatting.formatInt(year)
+            ReportPeriodPreset.SPECIFIC_MONTH ->
+                "${monthDisplayName(monthOneBased, formatting.language)} ${formatting.formatInt(year)}"
             ReportPeriodPreset.CUSTOM_RANGE -> {
-                val fromStr = customStartMillis?.let { Formatters.formatDate(it) } ?: "…"
-                val toStr = customEndMillis?.let { Formatters.formatDate(it) } ?: "…"
+                val fromStr = customStartMillis?.let { formatting.formatDate(it) } ?: "…"
+                val toStr = customEndMillis?.let { formatting.formatDate(it) } ?: "…"
                 "$fromStr - $toStr"
             }
         }
@@ -172,12 +182,54 @@ data class ReportPeriodFilter(
     }
 }
 
+enum class AgingBucket(
+    val arLabel: String,
+    val enLabel: String
+) {
+    NOT_DUE_YET("غير مستحقة بعد", "Not Due Yet"),
+    DAYS_0_30("1 - 30 يوم", "1-30 Days"),
+    DAYS_31_60("31 - 60 يوم", "31-60 Days"),
+    DAYS_61_90("61 - 90 يوم", "61-90 Days"),
+    DAYS_90_PLUS("أكثر من 90 يوم", "90+ Days");
+
+    fun label(formatting: DocumentFormattingContext): String = formatting.label(arLabel, enLabel)
+}
+
+data class AgingBucketRow(
+    val bucket: AgingBucket,
+    val amount: Double,
+    val paymentsCount: Int,
+    val ratio: Double
+)
+
+data class MethodBreakdownItem(
+    val method: PaymentMethod,
+    val collectedAmount: Double,
+    val count: Int,
+    val ratio: Double
+)
+
+data class ExpenseBreakdownItem(
+    val category: ExpenseCategory,
+    val totalAmount: Double,
+    val count: Int,
+    val ratio: Double
+)
+
+data class UnitStatusBreakdownItem(
+    val status: UnitStatus,
+    val count: Int,
+    val ratio: Double
+)
+
 data class AnalyticsKpis(
     val collectedTotal: Double = 0.0,
     val expensesTotal: Double = 0.0,
     val paidExpensesTotal: Double = 0.0,
     val pendingExpensesTotal: Double = 0.0,
     val netProfit: Double = 0.0,
+    val pendingTotal: Double = 0.0,
+    val overdueTotal: Double = 0.0,
     val expectedTotal: Double = 0.0,
     val debtPendingOrOverdueTotal: Double = 0.0,
     val brokerageFeesTotal: Double = 0.0,
@@ -185,59 +237,96 @@ data class AnalyticsKpis(
     val collectionRate: Double = 0.0,
     val netMarginRatio: Double = 0.0,
     val averageUnitRent: Double = 0.0,
+    val occupancyRate: Double = 0.0,
     val paidPaymentsCount: Int = 0,
     val paymentsCount: Int = 0,
+    val totalProperties: Int = 0,
     val totalUnitsCount: Int = 0,
     val occupiedUnitsCount: Int = 0,
     val vacantUnitsCount: Int = 0,
-    val maintenanceUnitsCount: Int = 0
-)
+    val maintenanceUnitsCount: Int = 0,
+    val notEligibleUnits: Int = 0,
+    val activeContractsCount: Int = 0,
+    val expiringSoonContractsCount: Int = 0
+) {
+    val totalUnits: Int get() = totalUnitsCount
+    val occupiedUnits: Int get() = occupiedUnitsCount
+    val vacantUnits: Int get() = vacantUnitsCount
+    val maintenanceUnits: Int get() = maintenanceUnitsCount
+    val leasableUnits: Int get() = (totalUnitsCount - notEligibleUnits).coerceAtLeast(0)
+}
 
 data class ReconciliationAudit(
     val isReconciled: Boolean = true,
     val kpiCollected: Double = 0.0,
     val kpiPaidExpenses: Double = 0.0,
-    val kpiNetProfit: Double = 0.0
+    val kpiNetProfit: Double = 0.0,
+    val unallocatedCollected: Double = 0.0
 )
 
 data class MonthlyCashflowPoint(
     val year: Int,
     val monthOneBased: Int,
     val label: String,
-    val collected: Double,
-    val expenses: Double
-)
+    val collectedAmount: Double,
+    val pendingAndOverdueAmount: Double,
+    val expensesAmount: Double,
+    val paidExpensesAmount: Double,
+    val netAmount: Double,
+    val receiptsCount: Int,
+    val expensesCount: Int
+) {
+    val collected: Double get() = collectedAmount
+    val expenses: Double get() = expensesAmount
+}
 
-data class BreakdownSlice(
-    val key: String,
-    val labelAr: String,
-    val labelEn: String,
-    val amount: Double,
-    val count: Int
+data class AnnualCashflowPoint(
+    val year: Int,
+    val receiptsCount: Int,
+    val expensesCount: Int,
+    val collectedAmount: Double,
+    val pendingAndOverdueAmount: Double,
+    val expensesAmount: Double,
+    val paidExpensesAmount: Double,
+    val netAmount: Double
 )
 
 data class PropertyPerformanceRow(
     val property: PropertyEntity,
     val totalUnits: Int,
     val occupiedUnits: Int,
+    val leasableUnits: Int,
+    val vacantUnits: Int,
     val occupancyRate: Double,
     val collectedAmount: Double,
-    val totalExpensesAmount: Double
+    val pendingAmount: Double,
+    val overdueAmount: Double,
+    val totalExpensesAmount: Double,
+    val paidExpensesAmount: Double,
+    val netIncome: Double
 )
 
-data class OverdueAgingBucket(
-    val key: String,
-    val labelAr: String,
-    val labelEn: String,
-    val amount: Double,
-    val count: Int
+data class UnitPerformanceRow(
+    val unit: UnitEntity,
+    val propertyName: String,
+    val activeTenantName: String,
+    val collectedAmount: Double,
+    val pendingOrOverdueAmount: Double,
+    val expensesAmount: Double,
+    val netIncome: Double
 )
 
 data class InstallmentPlanSummary(
     val schedule: PaymentScheduleEntity,
     val tenantName: String,
+    val propertyName: String,
+    val unitNumber: String,
     val totalInstallments: Int,
     val paidCount: Int,
+    val partialCount: Int,
+    val overdueCount: Int,
+    val scheduledOrDueTodayCount: Int,
+    val expectedTotal: Double,
     val collectedTotal: Double,
     val remainingTotal: Double,
     val completionRatio: Double
@@ -250,6 +339,7 @@ data class TenantBalanceRow(
     val paidInstallmentsCount: Int,
     val totalInstallmentsCount: Int,
     val totalCollected: Double,
+    val totalPending: Double,
     val unpaidBalance: Double,
     val totalOverdue: Double
 )
@@ -262,23 +352,32 @@ data class LegalSummarySnapshot(
     val activeClaimedTotal: Double = 0.0
 )
 
-data class AnalyticsSnapshot(
+data class ReportsAnalyticsSnapshot(
+    val generatedAtMillis: Long,
     val filter: ReportPeriodFilter,
     val kpis: AnalyticsKpis,
     val reconciliation: ReconciliationAudit,
     val monthlySeries: List<MonthlyCashflowPoint>,
-    val paymentMethodBreakdown: List<BreakdownSlice>,
-    val expenseCategoryBreakdown: List<BreakdownSlice>,
+    val annualSeries: List<AnnualCashflowPoint>,
+    val paymentMethodBreakdown: List<MethodBreakdownItem>,
+    val expenseCategoryBreakdown: List<ExpenseBreakdownItem>,
+    val unitStatusBreakdown: List<UnitStatusBreakdownItem>,
     val propertyPerformances: List<PropertyPerformanceRow>,
-    val agingBuckets: List<OverdueAgingBucket>,
+    val unitPerformances: List<UnitPerformanceRow>,
+    val agingBuckets: List<AgingBucketRow>,
     val installmentPlans: List<InstallmentPlanSummary>,
     val tenantBalances: List<TenantBalanceRow>,
     val legalSummary: LegalSummarySnapshot,
     val filteredPayments: List<PaymentEntity>,
-    val filteredExpenses: List<ExpenseEntity>
+    val filteredExpenses: List<ExpenseEntity>,
+    val filteredLegalActions: List<LegalActionEntity>
 )
 
+typealias AnalyticsSnapshot = ReportsAnalyticsSnapshot
+
 object ReportsAnalyticsEngine {
+
+    private const val DAY_MS = 86_400_000L
 
     fun build(
         properties: List<PropertyEntity>,
@@ -292,7 +391,7 @@ object ReportsAnalyticsEngine {
         legalActions: List<LegalActionEntity>,
         sequenceResolution: PaymentSequenceResolution,
         filter: ReportPeriodFilter = ReportPeriodFilter()
-    ): AnalyticsSnapshot {
+    ): ReportsAnalyticsSnapshot {
         val now = System.currentTimeMillis()
         val range = filter.resolveRangeMillis(now)
 
@@ -303,12 +402,19 @@ object ReportsAnalyticsEngine {
         val filteredExpenses = expenses.filter { e ->
             filter.contains(e.dateMillis, range)
         }
+        val filteredLegalActions = legalActions.filter { la ->
+            filter.contains(la.actionDateMillis, range)
+        }
 
         val paidPayments = filteredPayments.filter { it.statusEnum == PaymentStatus.PAID }
+        val pendingPayments = filteredPayments.filter { it.statusEnum == PaymentStatus.PENDING }
+        val overduePayments = filteredPayments.filter { it.statusEnum == PaymentStatus.OVERDUE }
+
         val collectedTotal = paidPayments.sumOf { it.amount }
-        val expectedTotal = filteredPayments
-            .filter { it.statusEnum == PaymentStatus.PENDING || it.statusEnum == PaymentStatus.OVERDUE }
-            .sumOf { it.amount }
+        val pendingTotal = pendingPayments.sumOf { it.amount }
+        val overdueTotal = overduePayments.sumOf { it.amount }
+        val expectedTotal = pendingTotal + overdueTotal
+
         val debtTotal = filteredPayments
             .filter { it.categoryEnum == PaymentCategory.DEBT && it.statusEnum != PaymentStatus.PAID }
             .sumOf { it.amount }
@@ -329,9 +435,18 @@ object ReportsAnalyticsEngine {
 
         val activeRents = units.filter { it.rentAmount > 0.0 }
         val avgRent = if (activeRents.isNotEmpty()) activeRents.map { it.rentAmount }.average() else 0.0
+
         val occupiedUnits = units.count { it.statusEnum == UnitStatus.OCCUPIED }
         val vacantUnits = units.count { it.statusEnum == UnitStatus.VACANT }
         val maintenanceUnits = units.count { it.statusEnum == UnitStatus.MAINTENANCE }
+        val notEligibleUnits = units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }
+        val leasableUnits = (units.size - notEligibleUnits).coerceAtLeast(0)
+        val occupancyRate = if (leasableUnits > 0) (occupiedUnits.toDouble() / leasableUnits.toDouble()).coerceIn(0.0, 1.0) else 0.0
+
+        val activeTenants = tenants.filter { it.isActive }
+        val expiringSoonContracts = activeTenants.count { tenant ->
+            tenant.leaseEndMillis in now..(now + 30L * DAY_MS)
+        }
 
         val kpis = AnalyticsKpis(
             collectedTotal = collectedTotal,
@@ -339,6 +454,8 @@ object ReportsAnalyticsEngine {
             paidExpensesTotal = paidExpenses,
             pendingExpensesTotal = pendingExpenses,
             netProfit = netProfit,
+            pendingTotal = pendingTotal,
+            overdueTotal = overdueTotal,
             expectedTotal = expectedTotal,
             debtPendingOrOverdueTotal = debtTotal,
             brokerageFeesTotal = brokerageTotal,
@@ -346,81 +463,153 @@ object ReportsAnalyticsEngine {
             collectionRate = collectionRate,
             netMarginRatio = netMarginRatio,
             averageUnitRent = avgRent,
+            occupancyRate = occupancyRate,
             paidPaymentsCount = paidPayments.size,
             paymentsCount = filteredPayments.size,
+            totalProperties = properties.size,
             totalUnitsCount = units.size,
             occupiedUnitsCount = occupiedUnits,
             vacantUnitsCount = vacantUnits,
-            maintenanceUnitsCount = maintenanceUnits
+            maintenanceUnitsCount = maintenanceUnits,
+            notEligibleUnits = notEligibleUnits,
+            activeContractsCount = activeTenants.size,
+            expiringSoonContractsCount = expiringSoonContracts
         )
 
         val propertyPerformances = properties.map { prop ->
             val propUnits = units.filter { it.propertyId == prop.id }
             val propOccupied = propUnits.count { it.statusEnum == UnitStatus.OCCUPIED }
-            val occRate = if (propUnits.isNotEmpty()) propOccupied.toDouble() / propUnits.size.toDouble() else 0.0
-            val propCollected = paidPayments.filter { it.propertyId == prop.id }.sumOf { it.amount }
-            val propExpenses = filteredExpenses.filter { it.propertyId == prop.id }.sumOf { it.amount }
+            val propVacant = propUnits.count { it.statusEnum == UnitStatus.VACANT }
+            val propLeasable = propUnits.count { it.statusEnum != UnitStatus.NOT_ELIGIBLE }
+            val occRate = if (propLeasable > 0) (propOccupied.toDouble() / propLeasable.toDouble()).coerceIn(0.0, 1.0) else 0.0
+
+            val propPayments = filteredPayments.filter { it.propertyId == prop.id }
+            val propCollected = propPayments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
+            val propPending = propPayments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
+            val propOverdue = propPayments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
+
+            val propExpenseList = filteredExpenses.filter { it.propertyId == prop.id }
+            val propExpenses = propExpenseList.sumOf { it.amount }
+            val propPaidExpenses = propExpenseList.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
+
             PropertyPerformanceRow(
                 property = prop,
                 totalUnits = propUnits.size,
                 occupiedUnits = propOccupied,
+                leasableUnits = propLeasable,
+                vacantUnits = propVacant,
                 occupancyRate = occRate,
                 collectedAmount = propCollected,
-                totalExpensesAmount = propExpenses
+                pendingAmount = propPending,
+                overdueAmount = propOverdue,
+                totalExpensesAmount = propExpenses,
+                paidExpensesAmount = propPaidExpenses,
+                netIncome = propCollected - propPaidExpenses
             )
-        }.sortedByDescending { it.collectedAmount }
-
-        val reconciliation = ReconciliationAudit(
-            isReconciled = kotlin.math.abs((collectedTotal - paidExpenses) - netProfit) < 0.01,
-            kpiCollected = collectedTotal,
-            kpiPaidExpenses = paidExpenses,
-            kpiNetProfit = netProfit
-        )
-
-        val monthlySeries = buildMonthlySeries(paidPayments, filteredExpenses, now)
-
-        val methodSlices = paidPayments.groupBy { it.methodEnum }
-            .map { (method, list) ->
-                BreakdownSlice(
-                    key = method.name,
-                    labelAr = method.localizedLabel("ar"),
-                    labelEn = method.localizedLabel("en"),
-                    amount = list.sumOf { it.amount },
-                    count = list.size
-                )
-            }
-            .sortedByDescending { it.amount }
-
-        val expenseSlices = filteredExpenses.groupBy { it.categoryEnum }
-            .map { (cat, list) ->
-                BreakdownSlice(
-                    key = cat.name,
-                    labelAr = cat.localizedLabel("ar"),
-                    labelEn = cat.localizedLabel("en"),
-                    amount = list.sumOf { it.amount },
-                    count = list.size
-                )
-            }
-            .sortedByDescending { it.amount }
-
-        val agingBuckets = buildAgingBuckets(filteredPayments, now)
+        }.sortedByDescending { it.netIncome }
 
         val tenantById = tenants.associateBy { it.id }
         val propById = properties.associateBy { it.id }
         val unitById = units.associateBy { it.id }
-        val instBySchedule = scheduledInstallments.groupBy { it.scheduleId }
+        val activeTenantByUnitId = buildActiveTenantByUnitMap(tenants)
+            .mapValues { (_, tenant) -> tenant.fullName }
 
+        val unitPerformances = units.map { unit ->
+            val unitPayments = filteredPayments.filter { it.unitId == unit.id }
+            val uCollected = unitPayments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
+            val uUnpaid = unitPayments.filter { it.statusEnum != PaymentStatus.PAID }.sumOf { it.amount }
+            val unitExps = filteredExpenses.filter { it.unitId == unit.id }
+            val uExpenses = unitExps.sumOf { it.amount }
+            val uPaidExpenses = unitExps.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
+            UnitPerformanceRow(
+                unit = unit,
+                propertyName = propById[unit.propertyId]?.name.orEmpty(),
+                activeTenantName = activeTenantByUnitId[unit.id].orEmpty(),
+                collectedAmount = uCollected,
+                pendingOrOverdueAmount = uUnpaid,
+                expensesAmount = uExpenses,
+                netIncome = uCollected - uPaidExpenses
+            )
+        }.sortedByDescending { it.collectedAmount }
+
+        val allocatedCollected = propertyPerformances.sumOf { it.collectedAmount }
+        val rawUnallocated = collectedTotal - allocatedCollected
+        val unallocatedCollected = if (abs(rawUnallocated) < 0.01) 0.0 else rawUnallocated
+        val reconciliation = ReconciliationAudit(
+            isReconciled = abs((collectedTotal - paidExpenses) - netProfit) < 0.01 && abs(unallocatedCollected) < 0.01,
+            kpiCollected = collectedTotal,
+            kpiPaidExpenses = paidExpenses,
+            kpiNetProfit = netProfit,
+            unallocatedCollected = unallocatedCollected
+        )
+
+        val monthlySeries = buildMonthlySeries(filteredPayments, filteredExpenses, now)
+        val annualSeries = buildAnnualSeries(filteredPayments, filteredExpenses)
+
+        val methodDenominator = collectedTotal.takeIf { it > 0.0 } ?: 1.0
+        val paymentMethodBreakdown = paidPayments.groupBy { it.methodEnum }
+            .map { (method, list) ->
+                val sum = list.sumOf { it.amount }
+                MethodBreakdownItem(
+                    method = method,
+                    collectedAmount = sum,
+                    count = list.size,
+                    ratio = (sum / methodDenominator).coerceIn(0.0, 1.0)
+                )
+            }
+            .sortedByDescending { it.collectedAmount }
+
+        val expenseDenominator = expensesTotal.takeIf { it > 0.0 } ?: 1.0
+        val expenseCategoryBreakdown = filteredExpenses.groupBy { it.categoryEnum }
+            .map { (cat, list) ->
+                val sum = list.sumOf { it.amount }
+                ExpenseBreakdownItem(
+                    category = cat,
+                    totalAmount = sum,
+                    count = list.size,
+                    ratio = (sum / expenseDenominator).coerceIn(0.0, 1.0)
+                )
+            }
+            .sortedByDescending { it.totalAmount }
+
+        val totalUnitCountDenom = units.size.toDouble().takeIf { it > 0.0 } ?: 1.0
+        val unitStatusBreakdown = UnitStatus.entries.mapNotNull { status ->
+            val count = units.count { it.statusEnum == status }
+            if (count == 0 && status == UnitStatus.NOT_ELIGIBLE) null
+            else UnitStatusBreakdownItem(
+                status = status,
+                count = count,
+                ratio = (count.toDouble() / totalUnitCountDenom).coerceIn(0.0, 1.0)
+            )
+        }
+
+        val agingBuckets = buildAgingBuckets(filteredPayments, now)
+
+        val instBySchedule = scheduledInstallments.groupBy { it.scheduleId }
         val installmentPlans = paymentSchedules.map { schedule ->
             val list = instBySchedule[schedule.id].orEmpty()
             val paidCount = list.count { it.status == "PAID" }
+            val partialCount = list.count { it.status == "PARTIAL" }
+            val overdueCount = list.count { it.status == "OVERDUE" }
+            val scheduledOrDueCount = list.count {
+                it.status == "SCHEDULED" || it.status == "DUE_TODAY"
+            }
+            val expected = list.sumOf { it.expectedHalalas } / 100.0
             val collected = list.sumOf { it.collectedHalalas } / 100.0
             val remaining = list.sumOf { (it.expectedHalalas - it.collectedHalalas).coerceAtLeast(0L) } / 100.0
             val ratio = if (list.isNotEmpty()) paidCount.toDouble() / list.size.toDouble() else 0.0
+            val tenant = schedule.tenantId?.let { tenantById[it] }
             InstallmentPlanSummary(
                 schedule = schedule,
-                tenantName = tenantById[schedule.tenantId]?.fullName ?: "",
+                tenantName = tenant?.fullName.orEmpty(),
+                propertyName = propById[schedule.propertyId]?.name ?: tenant?.propertyId?.let { propById[it]?.name }.orEmpty(),
+                unitNumber = unitById[schedule.unitId]?.unitNumber ?: tenant?.unitId?.let { unitById[it]?.unitNumber }.orEmpty(),
                 totalInstallments = list.size,
                 paidCount = paidCount,
+                partialCount = partialCount,
+                overdueCount = overdueCount,
+                scheduledOrDueTodayCount = scheduledOrDueCount,
+                expectedTotal = expected,
                 collectedTotal = collected,
                 remainingTotal = remaining,
                 completionRatio = ratio
@@ -432,8 +621,9 @@ object ReportsAnalyticsEngine {
             val tInst = scheduledInstallments.filter { it.tenantId == tenant.id }
             if (tPayments.isEmpty() && tInst.isEmpty() && !tenant.isActive) return@mapNotNull null
             val tCollected = tPayments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
-            val tUnpaid = tPayments.filter { it.statusEnum != PaymentStatus.PAID }.sumOf { it.amount }
+            val tPending = tPayments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
             val tOverdue = tPayments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
+            val tUnpaid = tPending + tOverdue
             val paidInstCount = tInst.count { it.status == "PAID" }
             TenantBalanceRow(
                 tenant = tenant,
@@ -442,104 +632,182 @@ object ReportsAnalyticsEngine {
                 paidInstallmentsCount = paidInstCount,
                 totalInstallmentsCount = tInst.size,
                 totalCollected = tCollected,
+                totalPending = tPending,
                 unpaidBalance = tUnpaid,
                 totalOverdue = tOverdue
             )
         }.sortedByDescending { it.unpaidBalance }
 
-        val activeLegal = legalActions.filter { !it.isClosed }
+        val activeLegal = filteredLegalActions.filter { !it.isClosed }
         val enforcementCount = activeLegal.count {
             it.actionType == LegalActionType.ENFORCEMENT_REQUEST.name ||
                 it.actionType == LegalActionType.EVICTION_PROCEDURE.name ||
                 it.status == LegalActionStatus.ENFORCEMENT_ACTIVE.name
         }
         val legalSummary = LegalSummarySnapshot(
-            totalProcedures = legalActions.size,
+            totalProcedures = filteredLegalActions.size,
             activeProcedures = activeLegal.size,
             enforcementOrEvictionCount = enforcementCount,
-            closedProcedures = legalActions.size - activeLegal.size,
+            closedProcedures = filteredLegalActions.size - activeLegal.size,
             activeClaimedTotal = activeLegal.sumOf { it.claimedAmount }
         )
 
-        return AnalyticsSnapshot(
+        return ReportsAnalyticsSnapshot(
+            generatedAtMillis = now,
             filter = filter,
             kpis = kpis,
             reconciliation = reconciliation,
             monthlySeries = monthlySeries,
-            paymentMethodBreakdown = methodSlices,
-            expenseCategoryBreakdown = expenseSlices,
+            annualSeries = annualSeries,
+            paymentMethodBreakdown = paymentMethodBreakdown,
+            expenseCategoryBreakdown = expenseCategoryBreakdown,
+            unitStatusBreakdown = unitStatusBreakdown,
             propertyPerformances = propertyPerformances,
+            unitPerformances = unitPerformances,
             agingBuckets = agingBuckets,
             installmentPlans = installmentPlans,
             tenantBalances = tenantBalances,
             legalSummary = legalSummary,
             filteredPayments = filteredPayments,
-            filteredExpenses = filteredExpenses
+            filteredExpenses = filteredExpenses,
+            filteredLegalActions = filteredLegalActions
         )
     }
 
     private fun buildMonthlySeries(
-        paidPayments: List<PaymentEntity>,
+        payments: List<PaymentEntity>,
         expenses: List<ExpenseEntity>,
         nowMillis: Long
     ): List<MonthlyCashflowPoint> {
-        val cal = Calendar.getInstance().apply {
-            timeInMillis = nowMillis
-            set(Calendar.DAY_OF_MONTH, 1)
-            add(Calendar.MONTH, -5)
-        }
-        val points = mutableListOf<MonthlyCashflowPoint>()
         val monthFmt = SimpleDateFormat("MMM", Locale.ENGLISH)
+        val cal = Calendar.getInstance()
+
+        val monthKeys = linkedSetOf<Pair<Int, Int>>()
+        // Always include the last 6 months ending at nowMillis
+        cal.timeInMillis = nowMillis
+        cal.set(Calendar.DAY_OF_MONTH, 1)
+        cal.add(Calendar.MONTH, -5)
         repeat(6) {
-            val y = cal.get(Calendar.YEAR)
-            val mZero = cal.get(Calendar.MONTH)
-            val start = (cal.clone() as Calendar).apply {
-                set(Calendar.DAY_OF_MONTH, 1)
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
+            monthKeys.add(cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1))
+            cal.add(Calendar.MONTH, 1)
+        }
+        // Also include any month present in filtered transactions
+        payments.forEach { p ->
+            cal.timeInMillis = p.paidDateMillis ?: p.dueDateMillis
+            monthKeys.add(cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1))
+        }
+        expenses.forEach { e ->
+            cal.timeInMillis = e.dateMillis
+            monthKeys.add(cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1))
+        }
+
+        val sortedKeys = monthKeys.sortedWith(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+        return sortedKeys.map { (year, monthOneBased) ->
+            val startCal = Calendar.getInstance().apply {
+                set(year, monthOneBased - 1, 1, 0, 0, 0)
                 set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            val end = (cal.clone() as Calendar).apply {
+            }
+            val endCal = (startCal.clone() as Calendar).apply {
                 set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
                 set(Calendar.HOUR_OF_DAY, 23)
                 set(Calendar.MINUTE, 59)
                 set(Calendar.SECOND, 59)
                 set(Calendar.MILLISECOND, 999)
-            }.timeInMillis
+            }
+            val start = startCal.timeInMillis
+            val end = endCal.timeInMillis
 
-            val collected = paidPayments.filter { (it.paidDateMillis ?: it.dueDateMillis) in start..end }.sumOf { it.amount }
-            val exp = expenses.filter { it.dateMillis in start..end }.sumOf { it.amount }
-            points.add(
-                MonthlyCashflowPoint(
-                    year = y,
-                    monthOneBased = mZero + 1,
-                    label = monthFmt.format(Date(start)),
-                    collected = collected,
-                    expenses = exp
-                )
+            val mPayments = payments.filter { (it.paidDateMillis ?: it.dueDateMillis) in start..end }
+            val mExpenses = expenses.filter { it.dateMillis in start..end }
+
+            val collected = mPayments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
+            val pendingAndOverdue = mPayments.filter { it.statusEnum != PaymentStatus.PAID }.sumOf { it.amount }
+            val expTotal = mExpenses.sumOf { it.amount }
+            val expPaid = mExpenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
+
+            MonthlyCashflowPoint(
+                year = year,
+                monthOneBased = monthOneBased,
+                label = monthFmt.format(Date(start)),
+                collectedAmount = collected,
+                pendingAndOverdueAmount = pendingAndOverdue,
+                expensesAmount = expTotal,
+                paidExpensesAmount = expPaid,
+                netAmount = collected - expPaid,
+                receiptsCount = mPayments.size,
+                expensesCount = mExpenses.size
             )
-            cal.add(Calendar.MONTH, 1)
         }
-        return points
     }
 
-    private fun buildAgingBuckets(payments: List<PaymentEntity>, nowMillis: Long): List<OverdueAgingBucket> {
-        val dayMs = 86_400_000L
-        val overdue = payments.filter {
-            it.statusEnum == PaymentStatus.OVERDUE ||
-                (it.statusEnum == PaymentStatus.PENDING && it.dueDateMillis < nowMillis)
+    private fun buildAnnualSeries(
+        payments: List<PaymentEntity>,
+        expenses: List<ExpenseEntity>
+    ): List<AnnualCashflowPoint> {
+        val cal = Calendar.getInstance()
+        val years = sortedSetOf<Int>()
+        payments.forEach { p ->
+            cal.timeInMillis = p.paidDateMillis ?: p.dueDateMillis
+            years.add(cal.get(Calendar.YEAR))
         }
-        val b0To30 = overdue.filter { (nowMillis - it.dueDateMillis) <= 30 * dayMs }
-        val b31To60 = overdue.filter { (nowMillis - it.dueDateMillis) in (30 * dayMs + 1)..(60 * dayMs) }
-        val b61To90 = overdue.filter { (nowMillis - it.dueDateMillis) in (60 * dayMs + 1)..(90 * dayMs) }
-        val b90Plus = overdue.filter { (nowMillis - it.dueDateMillis) > 90 * dayMs }
+        expenses.forEach { e ->
+            cal.timeInMillis = e.dateMillis
+            years.add(cal.get(Calendar.YEAR))
+        }
+        return years.map { year ->
+            val yPayments = payments.filter { p ->
+                cal.timeInMillis = p.paidDateMillis ?: p.dueDateMillis
+                cal.get(Calendar.YEAR) == year
+            }
+            val yExpenses = expenses.filter { e ->
+                cal.timeInMillis = e.dateMillis
+                cal.get(Calendar.YEAR) == year
+            }
+            val collected = yPayments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
+            val pendingAndOverdue = yPayments.filter { it.statusEnum != PaymentStatus.PAID }.sumOf { it.amount }
+            val expTotal = yExpenses.sumOf { it.amount }
+            val expPaid = yExpenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
+            AnnualCashflowPoint(
+                year = year,
+                receiptsCount = yPayments.size,
+                expensesCount = yExpenses.size,
+                collectedAmount = collected,
+                pendingAndOverdueAmount = pendingAndOverdue,
+                expensesAmount = expTotal,
+                paidExpensesAmount = expPaid,
+                netAmount = collected - expPaid
+            )
+        }
+    }
+
+    private fun buildAgingBuckets(payments: List<PaymentEntity>, nowMillis: Long): List<AgingBucketRow> {
+        val unpaid = payments.filter { it.statusEnum != PaymentStatus.PAID }
+        val totalUnpaid = unpaid.sumOf { it.amount }.takeIf { it > 0.0 } ?: 1.0
+
+        val notDue = unpaid.filter { it.dueDateMillis >= nowMillis && it.statusEnum != PaymentStatus.OVERDUE }
+        val pastDue = unpaid.filter { it.dueDateMillis < nowMillis || it.statusEnum == PaymentStatus.OVERDUE }
+
+        val b0To30 = pastDue.filter { ((nowMillis - it.dueDateMillis).coerceAtLeast(0L)) <= 30L * DAY_MS }
+        val b31To60 = pastDue.filter { (nowMillis - it.dueDateMillis) in (30L * DAY_MS + 1L)..(60L * DAY_MS) }
+        val b61To90 = pastDue.filter { (nowMillis - it.dueDateMillis) in (60L * DAY_MS + 1L)..(90L * DAY_MS) }
+        val b90Plus = pastDue.filter { (nowMillis - it.dueDateMillis) > 90L * DAY_MS }
+
+        fun row(bucket: AgingBucket, list: List<PaymentEntity>): AgingBucketRow {
+            val amount = list.sumOf { it.amount }
+            return AgingBucketRow(
+                bucket = bucket,
+                amount = amount,
+                paymentsCount = list.size,
+                ratio = (amount / totalUnpaid).coerceIn(0.0, 1.0)
+            )
+        }
 
         return listOf(
-            OverdueAgingBucket("0_30", "1 - 30 يوم", "1-30 Days", b0To30.sumOf { it.amount }, b0To30.size),
-            OverdueAgingBucket("31_60", "31 - 60 يوم", "31-60 Days", b31To60.sumOf { it.amount }, b31To60.size),
-            OverdueAgingBucket("61_90", "61 - 90 يوم", "61-90 Days", b61To90.sumOf { it.amount }, b61To90.size),
-            OverdueAgingBucket("90_PLUS", "أكثر من 90 يوم", "90+ Days", b90Plus.sumOf { it.amount }, b90Plus.size)
+            row(AgingBucket.NOT_DUE_YET, notDue),
+            row(AgingBucket.DAYS_0_30, b0To30),
+            row(AgingBucket.DAYS_31_60, b31To60),
+            row(AgingBucket.DAYS_61_90, b61To90),
+            row(AgingBucket.DAYS_90_PLUS, b90Plus)
         )
     }
 }

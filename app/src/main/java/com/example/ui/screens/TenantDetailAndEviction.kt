@@ -125,6 +125,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.local.DelimitedPathCodec
 import com.example.data.local.LegalActionEntity
 import com.example.data.local.LegalActionEventEntity
 import com.example.data.local.PaymentCycle
@@ -146,7 +147,6 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
 import com.example.ui.components.PropertyAvatar
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.components.emeraldFilterChipBorder
@@ -199,7 +199,9 @@ fun TenantDetailScreen(
     onDeleteLegalActionEvent: (LegalActionEventEntity) -> Unit = {},
     onExportTenantLegalPdf: (TenantEntity, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onOpenContactExportTemplates: (() -> Unit)? = null,
-    onLaunchContactInsertIntent: ((Intent) -> Boolean)? = null
+    onLaunchContactInsertIntent: ((Intent) -> Boolean)? = null,
+    onAppendTenantDocuments: ((Long, com.example.data.local.PropertyRepository.TenantDocumentField, List<Uri>) -> Unit)? = null,
+    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -328,17 +330,42 @@ fun TenantDetailScreen(
     val isExpired = !tenant.isActive || tenant.leaseEndMillis < now
     val isExpiringSoon = tenant.isActive && tenant.leaseEndMillis >= now && (tenant.leaseEndMillis - now) <= thirtyDays
 
+    val latestTenant by androidx.compose.runtime.rememberUpdatedState(tenant)
+
+    fun copySequentialFallback(
+        uris: List<Uri>,
+        prefix: String,
+        onAllCopied: (List<Pair<String, String>>) -> Unit
+    ) {
+        if (uris.isEmpty()) return
+        val results = MutableList<Pair<String, String>?>(uris.size) { null }
+        fun step(index: Int) {
+            if (index >= uris.size) {
+                onAllCopied(results.filterNotNull())
+                return
+            }
+            onCopyDocumentUri(uris[index], prefix) { path, mime ->
+                if (path.isNotBlank()) {
+                    results[index] = path to mime
+                }
+                step(index + 1)
+            }
+        }
+        step(0)
+    }
+
     val extraDocPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val currentDocs = tenant.extraDocuments.toMutableList()
-            uris.forEach { uri ->
-                onCopyDocumentUri(uri, "tenant_doc") { path, mime ->
-                    if (path.isNotBlank() && currentDocs.none { it.first == path }) {
-                        currentDocs.add(path to mime)
-                        val updatedList = currentDocs.joinToString(";;") { "${it.first}|${it.second}" }
-                        onUpdateTenant(tenant.copy(extraDocumentsJoined = updatedList))
+            if (onAppendTenantDocuments != null) {
+                onAppendTenantDocuments(latestTenant.id, com.example.data.local.PropertyRepository.TenantDocumentField.EXTRA, uris)
+            } else {
+                copySequentialFallback(uris, "tenant_doc") { batch ->
+                    if (batch.isNotEmpty()) {
+                        val t = latestTenant
+                        val merged = (t.extraDocuments + batch).distinctBy { it.first }
+                        onUpdateTenant(t.copy(extraDocumentsJoined = DelimitedPathCodec.encodePathMimePairs(merged)))
                     }
                 }
             }
@@ -349,15 +376,17 @@ fun TenantDetailScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val currentPaths = tenant.allIdDocumentPaths.toMutableList()
-            uris.forEach { uri ->
-                onCopyDocumentUri(uri, "tenant_id") { path, _ ->
-                    if (path.isNotBlank() && path !in currentPaths) {
-                        currentPaths.add(path)
+            if (onAppendTenantDocuments != null) {
+                onAppendTenantDocuments(latestTenant.id, com.example.data.local.PropertyRepository.TenantDocumentField.ID, uris)
+            } else {
+                copySequentialFallback(uris, "tenant_id") { batch ->
+                    if (batch.isNotEmpty()) {
+                        val t = latestTenant
+                        val merged = (t.allIdDocumentPaths + batch.map { it.first }).distinct()
                         onUpdateTenant(
-                            tenant.copy(
-                                idDocumentPath = currentPaths.firstOrNull().orEmpty(),
-                                idDocumentPathsJoined = currentPaths.joinToString(";;")
+                            t.copy(
+                                idDocumentPath = merged.firstOrNull().orEmpty(),
+                                idDocumentPathsJoined = DelimitedPathCodec.encodePaths(merged)
                             )
                         )
                     }
@@ -370,16 +399,18 @@ fun TenantDetailScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val currentDocs = tenant.allContractDocuments.toMutableList()
-            uris.forEach { uri ->
-                onCopyDocumentUri(uri, "tenant_contract") { path, mime ->
-                    if (path.isNotBlank() && currentDocs.none { it.first == path }) {
-                        currentDocs.add(path to mime)
+            if (onAppendTenantDocuments != null) {
+                onAppendTenantDocuments(latestTenant.id, com.example.data.local.PropertyRepository.TenantDocumentField.CONTRACT, uris)
+            } else {
+                copySequentialFallback(uris, "tenant_contract") { batch ->
+                    if (batch.isNotEmpty()) {
+                        val t = latestTenant
+                        val merged = (t.allContractDocuments + batch).distinctBy { it.first }
                         onUpdateTenant(
-                            tenant.copy(
-                                contractDocumentPath = currentDocs.firstOrNull()?.first.orEmpty(),
-                                contractDocumentMime = currentDocs.firstOrNull()?.second.orEmpty(),
-                                contractDocumentPathsJoined = currentDocs.joinToString(";;") { "${it.first}|${it.second}" }
+                            t.copy(
+                                contractDocumentPath = merged.firstOrNull()?.first.orEmpty(),
+                                contractDocumentMime = merged.firstOrNull()?.second.orEmpty(),
+                                contractDocumentPathsJoined = DelimitedPathCodec.encodePathMimePairs(merged)
                             )
                         )
                     }
@@ -392,14 +423,16 @@ fun TenantDetailScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val currentDocs = tenant.commercialRegistrationDocuments.toMutableList()
-            uris.forEach { uri ->
-                onCopyDocumentUri(uri, "tenant_commercial_reg") { path, mime ->
-                    if (path.isNotBlank() && currentDocs.none { it.first == path }) {
-                        currentDocs.add(path to mime)
+            if (onAppendTenantDocuments != null) {
+                onAppendTenantDocuments(latestTenant.id, com.example.data.local.PropertyRepository.TenantDocumentField.COMMERCIAL_REG, uris)
+            } else {
+                copySequentialFallback(uris, "tenant_commercial_reg") { batch ->
+                    if (batch.isNotEmpty()) {
+                        val t = latestTenant
+                        val merged = (t.commercialRegistrationDocuments + batch).distinctBy { it.first }
                         onUpdateTenant(
-                            tenant.copy(
-                                commercialRegistrationPathsJoined = currentDocs.joinToString(";;") { "${it.first}|${it.second}" }
+                            t.copy(
+                                commercialRegistrationPathsJoined = DelimitedPathCodec.encodePathMimePairs(merged)
                             )
                         )
                     }
@@ -1654,9 +1687,9 @@ fun TenantDetailScreen(
                                     }
                                     IconButton(
                                         onClick = {
-                                            val updated = tenant.extraDocuments
-                                                .filterIndexed { i, _ -> i != idx }
-                                                .joinToString(";;") { "${it.first}|${it.second}" }
+                                            val updated = DelimitedPathCodec.encodePathMimePairs(
+                                                tenant.extraDocuments.filterIndexed { i, _ -> i != idx }
+                                            )
                                             onUpdateTenant(tenant.copy(extraDocumentsJoined = updated))
                                         },
                                         modifier = Modifier.size(32.dp)
@@ -2343,6 +2376,7 @@ fun TenantDetailScreen(
             initialAction = editingLegalAction,
             currency = currency,
             onCopyDocumentUri = onCopyDocumentUri,
+            onCopyDocumentUrisOrdered = onCopyDocumentUrisOrdered,
             onDismiss = {
                 showLegalFormDialog = false
                 editingLegalAction = null
@@ -2359,6 +2393,7 @@ fun TenantDetailScreen(
         LegalTimelineEventDialog(
             action = targetAction,
             onCopyDocumentUri = onCopyDocumentUri,
+            onCopyDocumentUrisOrdered = onCopyDocumentUrisOrdered,
             onDismiss = { timelineTargetAction = null },
             onSaveEvent = { newEvent, updateParent ->
                 timelineTargetAction = null
@@ -2763,17 +2798,9 @@ fun TenantDetailScreen(
                         } else {
                             tenant.notes
                         }
-                        val updatedExtraPhones = (listOf(cleanedPhone) + tenant.extraPhones)
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .joinToString("||")
                         showSecondaryContactDialog = false
                         onUpdateTenant(
-                            tenant.copy(
-                                secondaryPhone = cleanedPhone,
-                                additionalPhonesJoined = updatedExtraPhones,
-                                notes = updatedNotes
-                            )
+                            tenant.withAdditionalPhone(cleanedPhone).copy(notes = updatedNotes)
                         )
                         if (cleanedName.isNotBlank() || cleanedPhone.isNotBlank()) {
                             onAddResponsiblePerson?.invoke(

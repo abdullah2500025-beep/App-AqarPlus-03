@@ -82,7 +82,6 @@ import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.LocalRouteActive
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.emeraldSwitchColors
 import com.example.localization.lLang
@@ -137,7 +136,12 @@ fun CompanyInfoScreen(
     var address by remember(settings.companyAddress) { mutableStateOf(settings.companyAddress) }
     var crNumber by remember(settings.crNumber) { mutableStateOf(settings.crNumber) }
     var vatNumber by remember(settings.vatNumber) { mutableStateOf(settings.vatNumber) }
-    var taxRateText by remember(settings.taxRatePercent) { mutableStateOf(settings.taxRatePercent.toString()) }
+    var taxRateText by remember(settings.taxRatePercent) {
+        mutableStateOf(
+            if (settings.taxRatePercent <= 0.0) "0"
+            else settings.taxRatePercent.toString().removeSuffix(".0")
+        )
+    }
     var footerNote by remember(settings.receiptFooterNote) { mutableStateOf(settings.receiptFooterNote) }
     var leadRecipientPhone by remember(settings.leadRecipientPhone) { mutableStateOf(settings.leadRecipientPhone) }
     var leadGroupLink by remember(settings.leadGroupLink) { mutableStateOf(settings.leadGroupLink) }
@@ -205,12 +209,17 @@ fun CompanyInfoScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            val logoFile = remember(settings.logoPath) {
-                                settings.logoPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                            val logoContext = androidx.compose.ui.platform.LocalContext.current
+                            val logoModel = remember(settings.logoPath) {
+                                com.example.storage.FileOptimizationEngine.resolveDisplayImageModel(
+                                    logoContext,
+                                    settings.logoPath,
+                                    preferThumbnail = false
+                                )
                             }
-                            if (logoFile != null) {
+                            if (logoModel != null) {
                                 AsyncImage(
-                                    model = logoFile,
+                                    model = logoModel,
                                     contentDescription = tr("شعار الشركة", "Company Logo"),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -376,7 +385,8 @@ fun CompanyInfoScreen(
                     EmeraldTextField(
                         value = taxRateText,
                         onValueChange = { taxRateText = it },
-                        label = tr("نسبة ضريبة القيمة المضافة (%)", "VAT Tax Rate (%)"),
+                        label = tr("نسبة ضريبة القيمة المضافة (%) — الافتراضي 0%", "VAT Tax Rate (%) — Default 0%"),
+                        placeholder = "0",
                         keyboardType = KeyboardType.Decimal,
                         leadingIcon = Icons.Rounded.Percent,
                         imeAction = ImeAction.Next,
@@ -413,7 +423,7 @@ fun CompanyInfoScreen(
                                 effectiveSymbol,
                                 crNumber,
                                 vatNumber,
-                                taxRateText.toDoubleOrNull() ?: 15.0,
+                                taxRateText.trim().replace(',', '.').toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0,
                                 footerNote
                             )
                         },
@@ -482,6 +492,59 @@ fun CompanyInfoScreen(
                             .testTag("save_lead_routing_button")
                     ) {
                         Text(tr("حفظ رقم المستلم ورابط الجروب", "Save Lead Routing Settings"), color = colors.onPrimary)
+                    }
+                }
+            }
+        }
+
+        item {
+            var expandReceiptStudio by remember { mutableStateOf(false) }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { expandReceiptStudio = !expandReceiptStudio }
+                            .testTag("company_receipt_studio_card"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.primaryAccent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Receipt, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(tr("تخصيص الإيصال والتقارير", "Receipt & Report Customization"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                                Text(tr("قوالب الإيصالات، لغة المستندات، QR والتذييل", "Receipt templates, document language, QR & footer"), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                            }
+                        }
+                        Text(
+                            text = if (expandReceiptStudio) tr("إخفاء", "Hide") else tr("تخصيص", "Customize"),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.primaryAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    androidx.compose.animation.AnimatedVisibility(visible = expandReceiptStudio) {
+                        ReceiptAndReportCustomizationCard(
+                            settings = settings,
+                            onSaveReceiptAndReportPrefs = onSaveReceiptAndReportPrefs,
+                            onSaveFullCustomization = onSaveFullReceiptCustomization,
+                            onRestoreDefaults = onRestoreDefaultReceiptSettings
+                        )
                     }
                 }
             }

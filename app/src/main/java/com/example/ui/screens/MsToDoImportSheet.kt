@@ -303,7 +303,7 @@ fun MsToDoImportDialogContent(
                             ConnectStageContent(
                                 state = state,
                                 onSignInClick = {
-                                    onSignInWithMicrosoft(context.findActivity(), "")
+                                    onSignInWithMicrosoft(context.findActivity(), state.customClientIdInput)
                                 },
                                 onFetchAndAnalyze = onFetchAndAnalyze,
                                 onResumeBatch = onResumeBatch,
@@ -362,6 +362,10 @@ fun MsToDoImportDialogContent(
     if (showDiagnosticsDialog) {
         DeveloperDiagnosticsDialog(
             diagnostics = state.diagnostics,
+            customClientIdInput = state.customClientIdInput,
+            isClientConfigured = state.isClientConfigured,
+            isUsingEnvironmentClientId = state.isUsingEnvironmentClientId,
+            onUpdateClientId = onUpdateClientId,
             onDismiss = { showDiagnosticsDialog = false }
         )
     }

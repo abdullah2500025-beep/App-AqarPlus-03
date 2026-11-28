@@ -99,6 +99,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.CustomScheduleDraft
 import com.example.data.local.CustomScheduleItemEntity
+import com.example.data.local.DelimitedPathCodec
+import com.example.data.local.LeadAndTenantDedupHelper
 import com.example.data.local.PaymentCycle
 import com.example.data.local.PersonUnitRoleEntity
 import com.example.data.local.PropertyEntity
@@ -200,7 +202,8 @@ fun TenantFormSheet(
     existingFirstDueDateMillis: Long? = null,
     onSaveWithFirstDue: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?) -> Unit)? = null,
     existingResponsiblePersons: List<PersonUnitRoleEntity> = emptyList(),
-    onSaveFull: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?, List<ResponsiblePersonDraft>) -> Unit)? = null
+    onSaveFull: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?, List<ResponsiblePersonDraft>) -> Unit)? = null,
+    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null
 ) {
     TenantFormScreen(
         existing = existing,
@@ -214,7 +217,8 @@ fun TenantFormSheet(
         existingFirstDueDateMillis = existingFirstDueDateMillis,
         onSaveWithFirstDue = onSaveWithFirstDue,
         existingResponsiblePersons = existingResponsiblePersons,
-        onSaveFull = onSaveFull
+        onSaveFull = onSaveFull,
+        onCopyDocumentUrisOrdered = onCopyDocumentUrisOrdered
     )
 }
 
@@ -232,7 +236,8 @@ fun TenantFormScreen(
     existingFirstDueDateMillis: Long? = null,
     onSaveWithFirstDue: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?) -> Unit)? = null,
     existingResponsiblePersons: List<PersonUnitRoleEntity> = emptyList(),
-    onSaveFull: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?, List<ResponsiblePersonDraft>) -> Unit)? = null
+    onSaveFull: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?, List<ResponsiblePersonDraft>) -> Unit)? = null,
+    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -389,14 +394,36 @@ fun TenantFormScreen(
         }
     }
 
+    fun copyOrderedBatch(
+        uris: List<Uri>,
+        prefix: String,
+        onCopied: (List<Pair<String, String>>) -> Unit
+    ) {
+        if (uris.isEmpty()) return
+        if (onCopyDocumentUrisOrdered != null) {
+            onCopyDocumentUrisOrdered(uris, prefix, onCopied)
+        } else {
+            val acc = MutableList<Pair<String, String>?>(uris.size) { null }
+            fun step(index: Int) {
+                if (index >= uris.size) {
+                    onCopied(acc.filterNotNull())
+                    return
+                }
+                onCopyDocumentUri(uris[index], prefix) { path, mime ->
+                    if (path.isNotBlank()) acc[index] = path to mime
+                    step(index + 1)
+                }
+            }
+            step(0)
+        }
+    }
+
     val idImagesPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris ->
-        uris.forEach { uri ->
-            onCopyDocumentUri(uri, "tenant_id") { path, _ ->
-                if (path.isNotBlank() && path !in idDocPaths) {
-                    idDocPaths.add(path)
-                }
+        copyOrderedBatch(uris, "tenant_id") { batch ->
+            batch.forEach { (path, _) ->
+                if (path !in idDocPaths) idDocPaths.add(path)
             }
         }
     }
@@ -404,11 +431,9 @@ fun TenantFormScreen(
     val contractDocsPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        uris.forEach { uri ->
-            onCopyDocumentUri(uri, "tenant_contract") { path, mime ->
-                if (path.isNotBlank() && contractDocs.none { it.first == path }) {
-                    contractDocs.add(path to mime)
-                }
+        copyOrderedBatch(uris, "tenant_contract") { batch ->
+            batch.forEach { doc ->
+                if (contractDocs.none { it.first == doc.first }) contractDocs.add(doc)
             }
         }
     }
@@ -416,11 +441,9 @@ fun TenantFormScreen(
     val commercialRegDocsPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        uris.forEach { uri ->
-            onCopyDocumentUri(uri, "tenant_commercial_reg") { path, mime ->
-                if (path.isNotBlank() && commercialRegDocs.none { it.first == path }) {
-                    commercialRegDocs.add(path to mime)
-                }
+        copyOrderedBatch(uris, "tenant_commercial_reg") { batch ->
+            batch.forEach { doc ->
+                if (commercialRegDocs.none { it.first == doc.first }) commercialRegDocs.add(doc)
             }
         }
     }
@@ -1532,6 +1555,11 @@ fun TenantFormScreen(
                                 RiyadhDate.fromEpochMillis(firstDueDateMillis) > RiyadhDate.fromEpochMillis(leaseEndMillis)
                             if (fullName.isBlank() || primaryPhone.isBlank()) {
                                 errorMsg = lLang(lang, "يرجى إدخال اسم المستأجر ورقم الجوال", "Please enter tenant name and phone number")
+                            } else if (tenantType == TenantType.COMPANY &&
+                                nationalIdNumber.isNotBlank() &&
+                                !LeadAndTenantDedupHelper.isValidCommercialRegNumber(nationalIdNumber)
+                            ) {
+                                errorMsg = lLang(lang, "رقم السجل التجاري / الرقم الموحد يجب أن يكون 10 أرقام", "Commercial registration / unified number must be 10 digits")
                             } else if (leaseEndMillis <= leaseStartMillis) {
                                 errorMsg = lLang(lang, "يجب أن يكون تاريخ نهاية العقد بعد تاريخ بداية العقد", "Lease end date must be after start date")
                             } else if (firstDueBeyondEnd) {
@@ -2172,11 +2200,11 @@ private fun buildSavedTenantEntity(
         lastSyncedAtMillis = if (existing != null) existing.lastSyncedAtMillis else null,
         isManuallyEdited = if (existing != null) existing.isManuallyEdited else false,
         tenantType = tenantType.name,
-        additionalPhonesJoined = cleanedExtraPhones.joinToString("||"),
+        additionalPhonesJoined = LeadAndTenantDedupHelper.encodeExtraPhones(cleanedExtraPhones),
         linkedUnitIdsJoined = resolvedUnitIds.joinToString(","),
-        idDocumentPathsJoined = cleanedIdPaths.joinToString(";;"),
-        contractDocumentPathsJoined = cleanedContractDocs.joinToString(";;") { "${it.first}|${it.second}" },
-        commercialRegistrationPathsJoined = cleanedCommercialRegDocs.joinToString(";;") { "${it.first}|${it.second}" }
+        idDocumentPathsJoined = DelimitedPathCodec.encodePaths(cleanedIdPaths),
+        contractDocumentPathsJoined = DelimitedPathCodec.encodePathMimePairs(cleanedContractDocs),
+        commercialRegistrationPathsJoined = DelimitedPathCodec.encodePathMimePairs(cleanedCommercialRegDocs)
     )
 }
 

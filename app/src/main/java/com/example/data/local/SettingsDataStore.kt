@@ -178,7 +178,7 @@ data class CompanySettings(
     val currencySymbol: String = "ر.س",
     val crNumber: String = "",
     val vatNumber: String = "",
-    val taxRatePercent: Double = 15.0,
+    val taxRatePercent: Double = 0.0,
     val receiptFooterNote: String = "شكراً لتعاملكم معنا • هذا السند صادر إلكترونياً",
     val logoPath: String = "",
     val pinEnabled: Boolean = false,
@@ -193,7 +193,7 @@ data class CompanySettings(
     val lastBackupMillis: Long = 0L,
     val leadRecipientPhone: String = "",
     val leadGroupLink: String = "",
-    val receiptTemplateStyle: String = "CLASSIC_EMERALD",
+    val receiptTemplateStyle: String = "MODERN_FINANCIAL",
     val receiptShowLogo: Boolean = true,
     val receiptShowTaxInfo: Boolean = true,
     val receiptShowTenantPhone: Boolean = true,
@@ -226,7 +226,7 @@ data class CompanySettings(
     val receiptShowPaymentMethod: Boolean = true,
     val receiptShowIssuedBy: Boolean = true,
     val receiptShowRemainingBalance: Boolean = true,
-    val receiptShowVatBreakdown: Boolean = true,
+    val receiptShowVatBreakdown: Boolean = false,
     val receiptElementOrderJoined: String =
         "HEADER_BRANDING,AMOUNT_HIGHLIGHT,PARTIES_AND_PROPERTY,PAYMENT_BREAKDOWN,INSTALLMENT_AND_BALANCE,NOTES_AND_FOOTER,QR_AND_SIGNATURES",
     val receiptNumberPrefix: String = "REC",
@@ -333,7 +333,7 @@ class SettingsDataStore(private val context: Context) {
             currencySymbol = prefs[Keys.CURRENCY_SYMBOL] ?: "ر.س",
             crNumber = prefs[Keys.CR_NUMBER] ?: "",
             vatNumber = prefs[Keys.VAT_NUMBER] ?: "",
-            taxRatePercent = prefs[Keys.TAX_RATE_PERCENT] ?: 15.0,
+            taxRatePercent = prefs[Keys.TAX_RATE_PERCENT] ?: 0.0,
             receiptFooterNote = prefs[Keys.RECEIPT_FOOTER_NOTE]
                 ?: "شكراً لتعاملكم معنا • هذا السند صادر إلكترونياً",
             logoPath = prefs[Keys.LOGO_PATH] ?: "",
@@ -382,7 +382,7 @@ class SettingsDataStore(private val context: Context) {
             receiptShowPaymentMethod = prefs[Keys.RECEIPT_SHOW_PAYMENT_METHOD] ?: true,
             receiptShowIssuedBy = prefs[Keys.RECEIPT_SHOW_ISSUED_BY] ?: true,
             receiptShowRemainingBalance = prefs[Keys.RECEIPT_SHOW_REMAINING_BAL] ?: true,
-            receiptShowVatBreakdown = prefs[Keys.RECEIPT_SHOW_VAT_BREAKDOWN] ?: true,
+            receiptShowVatBreakdown = prefs[Keys.RECEIPT_SHOW_VAT_BREAKDOWN] ?: false,
             receiptElementOrderJoined = prefs[Keys.RECEIPT_ELEMENT_ORDER] ?: CompanySettings.DEFAULT_RECEIPT_ELEMENT_ORDER,
             receiptNumberPrefix = prefs[Keys.RECEIPT_NUMBER_PREFIX] ?: "REC",
             receiptNumberPadding = (prefs[Keys.RECEIPT_NUMBER_PADDING] ?: 4).coerceIn(2, 8),
@@ -557,6 +557,8 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.RECEIPT_DEFAULT_SHARE_FORMAT] = settings.receiptDefaultShareFormat
             prefs[Keys.RECEIPT_DEFAULT_SHARE_TEMPLATE] = settings.receiptDefaultShareTemplate
             prefs[Keys.REPORT_DEFAULT_LANGUAGE] = settings.reportDefaultLanguage
+            prefs[Keys.AUTO_OPTIMIZE_MEDIA] = settings.autoOptimizeMediaOnImport
+            prefs[Keys.COMPRESS_BEFORE_ENCRYPT_LOCAL] = settings.compressBeforeEncryptLocal
         }
     }
 

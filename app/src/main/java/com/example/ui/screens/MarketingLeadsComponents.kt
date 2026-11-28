@@ -33,8 +33,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -72,6 +74,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,6 +99,7 @@ import com.example.data.local.MarketingLeadEntity
 import com.example.data.local.PaymentCycle
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
+import com.example.data.local.TenantType
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
 import com.example.forms.PropertySmartSelectionField
@@ -107,7 +111,6 @@ import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
-import com.example.ui.components.ResetOnRouteLeaveEffect
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.components.emeraldFilterChipBorder
@@ -478,18 +481,32 @@ private fun MarketingLeadCard(
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = lead.fullName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = lead.fullName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (lead.isCompany) {
+                                StatusPill(
+                                    text = tr("شركة / مؤسسة", "Company"),
+                                    containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                                    contentColor = colors.primaryAccent,
+                                    borderColor = colors.primaryAccent.copy(alpha = 0.35f)
+                                )
+                            }
+                        }
                         Text(
                             text = buildString {
                                 append(lead.primaryPhone)
-                                if (lead.secondaryPhone.isNotBlank()) append(" • ${lead.secondaryPhone}")
+                                if (lead.extraPhones.isNotEmpty()) append(" • ${lead.extraPhones.joinToString(" • ")}")
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textMuted,
@@ -498,7 +515,11 @@ private fun MarketingLeadCard(
                         )
                         if (lead.nationalIdNumber.isNotBlank()) {
                             Text(
-                                text = tr("هوية: ${lead.nationalIdNumber}", "ID: ${lead.nationalIdNumber}"),
+                                text = if (lead.isCompany) {
+                                    tr("سجل تجاري: ${lead.nationalIdNumber}", "CR: ${lead.nationalIdNumber}")
+                                } else {
+                                    tr("هوية: ${lead.nationalIdNumber}", "ID: ${lead.nationalIdNumber}")
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textMuted
                             )
@@ -822,9 +843,15 @@ fun MarketingLeadFormSheet(
         )
     }
 
+    var tenantType by remember(existing) { mutableStateOf(existing?.tenantTypeEnum ?: TenantType.INDIVIDUAL) }
     var fullName by remember { mutableStateOf(existing?.fullName ?: "") }
     var primaryPhone by remember { mutableStateOf(existing?.primaryPhone ?: "") }
-    var secondaryPhone by remember { mutableStateOf(existing?.secondaryPhone ?: "") }
+    val extraPhones = remember(existing) {
+        mutableStateListOf<String>().apply {
+            val initial = existing?.extraPhones.orEmpty()
+            if (initial.isEmpty()) add("") else addAll(initial)
+        }
+    }
     var nationalIdNumber by remember { mutableStateOf(existing?.nationalIdNumber ?: "") }
     var idDocPath by remember { mutableStateOf(existing?.idDocumentPath ?: "") }
     var birthDateMillis by remember { mutableStateOf(existing?.birthDateMillis) }
@@ -848,21 +875,24 @@ fun MarketingLeadFormSheet(
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val cleanedExtraPhones = extraPhones.map { it.trim() }.filter { it.isNotBlank() }.distinct()
     // Live duplicate warning
-    val liveDuplicateLead = remember(primaryPhone, secondaryPhone, nationalIdNumber, existingLeads, existing, lang) {
+    val liveDuplicateLead = remember(primaryPhone, cleanedExtraPhones, nationalIdNumber, existingLeads, existing, lang) {
         LeadAndTenantDedupHelper.findDuplicateLead(
             primaryPhone = primaryPhone,
-            secondaryPhone = secondaryPhone,
+            secondaryPhone = cleanedExtraPhones.firstOrNull().orEmpty(),
+            additionalPhones = cleanedExtraPhones,
             nationalIdNumber = nationalIdNumber,
             existingLeads = existingLeads,
             excludeLeadId = existing?.id ?: 0L,
             languageCode = lang
         )
     }
-    val liveDuplicateTenant = remember(primaryPhone, secondaryPhone, nationalIdNumber, existingTenants, lang) {
+    val liveDuplicateTenant = remember(primaryPhone, cleanedExtraPhones, nationalIdNumber, existingTenants, lang) {
         LeadAndTenantDedupHelper.findDuplicateTenant(
             primaryPhone = primaryPhone,
-            secondaryPhone = secondaryPhone,
+            secondaryPhone = cleanedExtraPhones.firstOrNull().orEmpty(),
+            additionalPhones = cleanedExtraPhones,
             nationalIdNumber = nationalIdNumber,
             existingTenants = existingTenants,
             languageCode = lang
@@ -929,20 +959,76 @@ fun MarketingLeadFormSheet(
             )
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TenantType.entries.forEach { typeOption ->
+                val isSelected = tenantType == typeOption
+                val icon = if (typeOption == TenantType.COMPANY) Icons.Rounded.Business else Icons.Rounded.Person
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) colors.primaryAccent.copy(alpha = 0.14f) else colors.canvasBg,
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) colors.primaryAccent else colors.border
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { tenantType = typeOption; errorMsg = null }
+                        .testTag("lead_form_type_${typeOption.name}")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (isSelected) colors.primaryAccent else colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = typeOption.localizedLabel(lang),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) colors.primaryAccent else colors.textPrimary
+                        )
+                    }
+                }
+            }
+        }
+
         EmeraldTextField(
             value = fullName,
             onValueChange = { fullName = it; errorMsg = null },
-            label = tr("اسم المهتم الكامل", "Full Lead Name"),
-            placeholder = tr("الاسم الثلاثي أو الرباعي", "Full name"),
+            label = if (tenantType == TenantType.COMPANY) {
+                tr("اسم الشركة / المؤسسة", "Company / Entity Name")
+            } else {
+                tr("اسم المهتم الكامل", "Full Lead Name")
+            },
+            placeholder = if (tenantType == TenantType.COMPANY) {
+                tr("مثال: شركة الآفاق التجارية", "e.g. Horizon Trading Co.")
+            } else {
+                tr("الاسم الثلاثي أو الرباعي", "Full name")
+            },
             required = true,
-            leadingIcon = Icons.Rounded.Person,
+            leadingIcon = if (tenantType == TenantType.COMPANY) Icons.Rounded.Business else Icons.Rounded.Person,
             imeAction = ImeAction.Next,
             focusRequester = nameFocus,
             nextFocusRequester = phoneFocus,
             testTag = "lead_form_name_input"
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             EmeraldTextField(
                 value = primaryPhone,
                 onValueChange = { primaryPhone = it; errorMsg = null },
@@ -957,26 +1043,76 @@ fun MarketingLeadFormSheet(
                 modifier = Modifier.weight(1f),
                 testTag = "lead_form_phone_input"
             )
-            EmeraldTextField(
-                value = secondaryPhone,
-                onValueChange = { secondaryPhone = it; errorMsg = null },
-                label = tr("جوال إضافي", "Secondary Phone"),
-                placeholder = "05XXXXXXXX",
-                keyboardType = KeyboardType.Phone,
-                leadingIcon = Icons.Rounded.PhoneInTalk,
-                imeAction = ImeAction.Next,
-                focusRequester = secondaryPhoneFocus,
-                nextFocusRequester = nationalIdFocus,
-                modifier = Modifier.weight(1f)
-            )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.primaryAccent.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
+                modifier = Modifier.size(52.dp)
+            ) {
+                IconButton(
+                    onClick = { extraPhones.add("") },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("lead_form_add_phone_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = tr("إضافة رقم جوال آخر", "Add another phone"),
+                        tint = colors.primaryAccent
+                    )
+                }
+            }
+        }
+
+        extraPhones.forEachIndexed { idx, extraPhoneVal ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                EmeraldTextField(
+                    value = extraPhoneVal,
+                    onValueChange = { extraPhones[idx] = it; errorMsg = null },
+                    label = if (lang == "en") "Additional Phone #${idx + 1}" else "جوال إضافي #${idx + 1}",
+                    placeholder = "05XXXXXXXX",
+                    keyboardType = KeyboardType.Phone,
+                    leadingIcon = Icons.Rounded.PhoneInTalk,
+                    imeAction = ImeAction.Next,
+                    focusRequester = if (idx == 0) secondaryPhoneFocus else null,
+                    nextFocusRequester = nationalIdFocus,
+                    modifier = Modifier.weight(1f),
+                    testTag = "lead_form_extra_phone_input_$idx"
+                )
+                if (extraPhones.size > 1 || extraPhoneVal.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            if (extraPhones.size > 1) extraPhones.removeAt(idx)
+                            else extraPhones[0] = ""
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("lead_form_remove_phone_$idx")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = tr("حذف الرقم", "Remove phone"),
+                            tint = colors.error
+                        )
+                    }
+                }
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
             EmeraldTextField(
                 value = nationalIdNumber,
                 onValueChange = { nationalIdNumber = it; errorMsg = null },
-                label = tr("رقم الهوية", "National ID"),
-                placeholder = "10XXXXXXXX",
+                label = if (tenantType == TenantType.COMPANY) {
+                    tr("السجل التجاري / الرقم الموحد", "CR / Unified Number")
+                } else {
+                    tr("رقم الهوية", "National ID")
+                },
+                placeholder = if (tenantType == TenantType.COMPANY) "70XXXXXXXX" else "10XXXXXXXX",
                 keyboardType = KeyboardType.Number,
                 leadingIcon = Icons.Rounded.Badge,
                 imeAction = ImeAction.Next,
@@ -1138,16 +1274,27 @@ fun MarketingLeadFormSheet(
                     errorMsg = lLang(lang, "يرجى إدخال اسم المهتم ورقم الجوال الأساسي", "Please enter the lead's name and primary phone")
                     return@Button
                 }
+                if (tenantType == TenantType.COMPANY &&
+                    nationalIdNumber.isNotBlank() &&
+                    !LeadAndTenantDedupHelper.isValidCommercialRegNumber(nationalIdNumber)
+                ) {
+                    errorMsg = lLang(lang, "رقم السجل التجاري / الرقم الموحد يجب أن يكون 10 أرقام", "Commercial registration / unified number must be 10 digits")
+                    return@Button
+                }
                 if (liveDuplicateLead != null) {
                     errorMsg = liveDuplicateLead.second
                     return@Button
                 }
                 val prop = selectedUnit?.let { u -> properties.find { it.id == u.propertyId } } ?: selectedProperty
+                val desiredUnits = buildList {
+                    selectedUnit?.id?.let { add(it) }
+                    existing?.desiredUnitIds?.forEach { if (it !in this) add(it) }
+                }
                 val candidate = MarketingLeadEntity(
                     id = existing?.id ?: 0L,
                     fullName = fullName.trim(),
                     primaryPhone = primaryPhone.trim(),
-                    secondaryPhone = secondaryPhone.trim(),
+                    secondaryPhone = LeadAndTenantDedupHelper.encodeExtraPhones(cleanedExtraPhones),
                     nationalIdNumber = nationalIdNumber.trim(),
                     birthDateMillis = birthDateMillis,
                     idDocumentPath = idDocPath,
@@ -1155,6 +1302,7 @@ fun MarketingLeadFormSheet(
                     propertyNameSnapshot = prop?.name ?: "",
                     unitId = selectedUnit?.id,
                     unitNumberSnapshot = selectedUnit?.unitNumber ?: "",
+                    desiredUnitIdsJoined = MarketingLeadEntity.encodeDesiredUnitsAndType(desiredUnits, tenantType),
                     proposedRentAmount = proposedRentText.toDoubleOrNull() ?: selectedUnit?.rentAmount ?: 0.0,
                     paymentCycle = paymentCycle.name,
                     brokerageFee = brokerageFeeText.toDoubleOrNull() ?: 0.0,
@@ -1287,7 +1435,8 @@ fun ApproveLeadBottomSheet(
     val preDetectedDupTenant = remember(lead, existingTenants, lang) {
         LeadAndTenantDedupHelper.findDuplicateTenant(
             primaryPhone = lead.primaryPhone,
-            secondaryPhone = lead.secondaryPhone,
+            secondaryPhone = lead.extraPhones.firstOrNull().orEmpty(),
+            additionalPhones = lead.extraPhones,
             nationalIdNumber = lead.nationalIdNumber,
             existingTenants = existingTenants,
             languageCode = lang
@@ -1313,10 +1462,44 @@ fun ApproveLeadBottomSheet(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(lead.fullName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                Text(tr("الجوال: ${lead.primaryPhone}", "Phone: ${lead.primaryPhone}"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        lead.fullName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (lead.isCompany) {
+                        StatusPill(
+                            text = tr("شركة / مؤسسة", "Company"),
+                            containerColor = colors.primaryAccent.copy(alpha = 0.12f),
+                            contentColor = colors.primaryAccent,
+                            borderColor = colors.primaryAccent.copy(alpha = 0.35f)
+                        )
+                    }
+                }
+                Text(
+                    text = buildString {
+                        append(tr("الجوال: ${lead.primaryPhone}", "Phone: ${lead.primaryPhone}"))
+                        if (lead.extraPhones.isNotEmpty()) append(" • ${lead.extraPhones.joinToString(" • ")}")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textMuted
+                )
                 if (lead.nationalIdNumber.isNotBlank()) {
-                    Text(tr("رقم الهوية: ${lead.nationalIdNumber}", "National ID: ${lead.nationalIdNumber}"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                    Text(
+                        text = if (lead.isCompany) {
+                            tr("السجل التجاري: ${lead.nationalIdNumber}", "CR Number: ${lead.nationalIdNumber}")
+                        } else {
+                            tr("رقم الهوية: ${lead.nationalIdNumber}", "National ID: ${lead.nationalIdNumber}")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted
+                    )
                 }
             }
         }

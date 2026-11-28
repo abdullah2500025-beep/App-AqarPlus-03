@@ -5,15 +5,21 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="ms_todo_oauth_prefs.xml" />
+        <exclude domain="file" path="datastore/emerald_estate_settings.preferences_pb" />
+        <exclude domain="file" path="documents/" />
+        <exclude domain="file" path="smart_form_attachments/" />
+        <exclude domain="file" path="ms_todo_attachments/" />
+        <exclude domain="file" path="restored_backup_files/" />
+        <exclude domain="file" path="thumbnails/" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="ms_todo_oauth_prefs.xml" />
+        <exclude domain="file" path="datastore/emerald_estate_settings.preferences_pb" />
+        <exclude domain="file" path="documents/" />
+        <exclude domain="file" path="smart_form_attachments/" />
+        <exclude domain="file" path="ms_todo_attachments/" />
+        <exclude domain="file" path="restored_backup_files/" />
+        <exclude domain="file" path="thumbnails/" />
     </device-transfer>
-    -->
 </data-extraction-rules>

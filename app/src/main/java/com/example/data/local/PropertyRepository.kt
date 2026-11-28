@@ -343,17 +343,31 @@ class PropertyRepository(
                 expectedUnitsCount = property.expectedUnitsCount.coerceIn(1, 2000)
             )
             val existingProp = if (normalizedProperty.id != 0L) propertyDao.getPropertyById(normalizedProperty.id) else null
-            val effectiveProperty = if (existingProp != null && existingProp.sourceSystem == "MICROSOFT_TODO") {
-                normalizedProperty.copy(
-                    sourceSystem = existingProp.sourceSystem,
-                    sourceListId = existingProp.sourceListId,
-                    sourceKey = existingProp.sourceKey,
-                    sourceContentHash = existingProp.sourceContentHash,
-                    lastSyncedAtMillis = existingProp.lastSyncedAtMillis,
-                    isManuallyEdited = true
-                )
-            } else {
-                normalizedProperty
+            val effectiveProperty = when {
+                normalizedProperty.id != 0L && existingProp == null -> {
+                    normalizedProperty.copy(id = 0L)
+                }
+                existingProp != null -> {
+                    val preservedNotes = normalizedProperty.notes.ifBlank { existingProp.notes }
+                    if (existingProp.sourceSystem == "MICROSOFT_TODO") {
+                        normalizedProperty.copy(
+                            notes = preservedNotes,
+                            createdAt = existingProp.createdAt,
+                            sourceSystem = existingProp.sourceSystem,
+                            sourceListId = existingProp.sourceListId,
+                            sourceKey = existingProp.sourceKey,
+                            sourceContentHash = existingProp.sourceContentHash,
+                            lastSyncedAtMillis = existingProp.lastSyncedAtMillis,
+                            isManuallyEdited = true
+                        )
+                    } else {
+                        normalizedProperty.copy(
+                            notes = preservedNotes,
+                            createdAt = existingProp.createdAt
+                        )
+                    }
+                }
+                else -> normalizedProperty
             }
             val savedPropId = if (effectiveProperty.id == 0L) {
                 propertyDao.insertProperty(effectiveProperty)
@@ -525,14 +539,14 @@ class PropertyRepository(
                 unitId = primaryUnitId,
                 propertyId = resolvedPropId,
                 secondaryPhone = effectiveSecondaryPhone,
-                additionalPhonesJoined = normalizedExtraPhones.joinToString("||"),
+                additionalPhonesJoined = LeadAndTenantDedupHelper.encodeExtraPhones(normalizedExtraPhones),
                 linkedUnitIdsJoined = normalizedLinkedUnits,
                 idDocumentPath = normalizedIdDocs.firstOrNull().orEmpty(),
-                idDocumentPathsJoined = normalizedIdDocs.joinToString(";;"),
+                idDocumentPathsJoined = DelimitedPathCodec.encodePaths(normalizedIdDocs),
                 contractDocumentPath = normalizedContractDocs.firstOrNull()?.first.orEmpty(),
                 contractDocumentMime = normalizedContractDocs.firstOrNull()?.second.orEmpty(),
-                contractDocumentPathsJoined = normalizedContractDocs.joinToString(";;") { "${it.first}|${it.second}" },
-                commercialRegistrationPathsJoined = normalizedCommercialRegDocs.joinToString(";;") { "${it.first}|${it.second}" }
+                contractDocumentPathsJoined = DelimitedPathCodec.encodePathMimePairs(normalizedContractDocs),
+                commercialRegistrationPathsJoined = DelimitedPathCodec.encodePathMimePairs(normalizedCommercialRegDocs)
             )
 
             val provenanceTenant = if (previousTenant != null && previousTenant.sourceSystem == "MICROSOFT_TODO") {
@@ -1093,14 +1107,26 @@ class PropertyRepository(
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal var midReversalFailureHook: (() -> Unit)? = null
+
     suspend fun markPaymentPaid(payment: PaymentEntity) {
         database.withTransaction {
-            val issuer = if (payment.issuedByName.isBlank()) resolveCurrentIssuerNameLocked() else payment.issuedByName
-            val updated = payment.copy(
+            val current = if (payment.id > 0L) {
+                paymentDao.getAllPaymentsOnce().find { it.id == payment.id } ?: return@withTransaction
+            } else {
+                payment
+            }
+            if (current.statusEnum == PaymentStatus.PAID) {
+                syncLegacyPaidPaymentIntoV14Locked(current)
+                return@withTransaction
+            }
+            val issuer = if (current.issuedByName.isBlank()) resolveCurrentIssuerNameLocked() else current.issuedByName
+            val updated = current.copy(
                 status = PaymentStatus.PAID.name,
                 paidDateMillis = System.currentTimeMillis(),
                 issuedByName = issuer,
-                isManuallyEdited = payment.isManuallyEdited || payment.sourceSystem == "MICROSOFT_TODO"
+                isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
             )
             paymentDao.updatePayment(updated)
             syncLegacyPaidPaymentIntoV14Locked(updated)
@@ -1124,12 +1150,21 @@ class PropertyRepository(
     ): UnifiedPaymentConfirmationResult {
         return database.withTransaction {
             val currentPaymentsById = paymentDao.getAllPaymentsOnce().associateBy { it.id }
-            val resolvedSources = sourcePayments
+            val resolvedAll = sourcePayments
                 .mapNotNull { src -> currentPaymentsById[src.id] ?: src.takeIf { it.id == 0L } }
                 .distinctBy { it.id }
                 .sortedWith(compareBy<PaymentEntity> { it.dueDateMillis }.thenBy { it.id })
 
-            require(resolvedSources.isNotEmpty()) { "At least one payment is required for confirmation." }
+            require(resolvedAll.isNotEmpty()) { "At least one payment is required for confirmation." }
+            val unpaidSources = resolvedAll.filter { it.statusEnum != PaymentStatus.PAID }
+            if (unpaidSources.isEmpty()) {
+                return@withTransaction UnifiedPaymentConfirmationResult(
+                    paidReceipt = resolvedAll.first(),
+                    createdDebt = null,
+                    settledCount = 0
+                )
+            }
+            val resolvedSources = unpaidSources
 
             val isEn = languageCode == "en"
             val now = System.currentTimeMillis()
@@ -1155,7 +1190,7 @@ class PropertyRepository(
             val baseTotal = resolvedSources.sumOf { it.amount.coerceAtLeast(0.0) }
             val extrasTotal = cleanExtras.sumOf { it.amount }
             val grandTotal = (kotlin.math.round((baseTotal + extrasTotal) * 100.0) / 100.0).coerceAtLeast(0.0)
-            val effectivePaid = if (isPartial) {
+            val effectivePaid = if (isPartial && grandTotal >= 0.01) {
                 (kotlin.math.round(paidAmount.coerceIn(0.01, grandTotal) * 100.0) / 100.0)
             } else {
                 grandTotal
@@ -1219,6 +1254,18 @@ class PropertyRepository(
             val tenantSnapshot = resolvedSources.map { it.tenantNameSnapshot.trim() }.filter { it.isNotBlank() }.distinct().let { names ->
                 if (names.size <= 1) primary.tenantNameSnapshot else names.joinToString(" • ")
             }
+            val distinctUnitIds = resolvedSources.mapNotNull { it.unitId }.distinct()
+            val unifiedUnitId = if (distinctUnitIds.size <= 1) primary.unitId else null
+            val unitSnapshot = resolvedSources.map { it.unitNumberSnapshot.trim() }.filter { it.isNotBlank() }.distinct().let { units ->
+                if (units.isEmpty()) primary.unitNumberSnapshot
+                else if (units.size == 1) units.first()
+                else units.joinToString(if (isEn) ", " else "، ")
+            }
+            val propertySnapshot = resolvedSources.map { it.propertyNameSnapshot.trim() }.filter { it.isNotBlank() }.distinct().let { props ->
+                if (props.isEmpty()) primary.propertyNameSnapshot
+                else if (props.size == 1) props.first()
+                else props.joinToString(" • ")
+            }
 
             // Resolve linked installment metadata cleanly ONLY for contract rent payments or
             // remainder debts tied to a contract rent installment. Brokerage fees, security deposits,
@@ -1278,6 +1325,9 @@ class PropertyRepository(
                 receiptNumber = unifiedReceiptNumber,
                 tenantId = singleTenantId,
                 tenantNameSnapshot = tenantSnapshot,
+                propertyNameSnapshot = propertySnapshot,
+                unitId = unifiedUnitId,
+                unitNumberSnapshot = unitSnapshot,
                 category = unifiedCategory,
                 amount = effectivePaid,
                 paidDateMillis = now,
@@ -1487,7 +1537,9 @@ class PropertyRepository(
         val updatedPayment: PaymentEntity?,
         val deletedUnpaid: Boolean,
         val reversedTransactionsCount: Int,
-        val updatedInstallmentsCount: Int
+        val updatedInstallmentsCount: Int,
+        val cleanedRemainderDebtId: Long? = null,
+        val alreadyProcessed: Boolean = false
     )
 
     suspend fun revertPaymentTransaction(
@@ -1499,20 +1551,43 @@ class PropertyRepository(
             val isEn = languageCode == "en"
             val now = System.currentTimeMillis()
             val cleanReason = reason.trim()
-            val current = paymentDao.getAllPaymentsOnce().find { it.id == payment.id } ?: payment
+            val allPaymentsSnapshot = paymentDao.getAllPaymentsOnce()
+            val current = if (payment.id > 0L) {
+                allPaymentsSnapshot.find { it.id == payment.id }
+            } else {
+                payment
+            } ?: return@withTransaction PaymentReversalResult(
+                paymentId = payment.id,
+                wasPaid = false,
+                updatedPayment = null,
+                deletedUnpaid = false,
+                reversedTransactionsCount = 0,
+                updatedInstallmentsCount = 0,
+                alreadyProcessed = true
+            )
+
+            // Idempotency guard: if UI requested reversal of a PAID receipt from a stale snapshot
+            // after it was already reverted back to PENDING/OVERDUE, do NOT cancel/delete it!
+            if (payment.statusEnum == PaymentStatus.PAID && current.statusEnum != PaymentStatus.PAID) {
+                return@withTransaction PaymentReversalResult(
+                    paymentId = current.id,
+                    wasPaid = false,
+                    updatedPayment = current,
+                    deletedUnpaid = false,
+                    reversedTransactionsCount = 0,
+                    updatedInstallmentsCount = 0,
+                    alreadyProcessed = true
+                )
+            }
 
             val matchingTxs = if (current.id > 0L) {
                 val byLegacyId = paymentCollectionDao.getByLegacyPaymentIdOnce(current.id)
-                val byKeys = if (byLegacyId.isEmpty()) {
-                    paymentCollectionDao.getAllCollectionsOnce().filter { tx ->
-                        tx.legacyPaymentId == current.id ||
-                            tx.transactionKey == "LEGACY_TX_${current.id}" ||
-                            tx.transactionKey.startsWith("UNIFIED_TX_${current.id}_")
-                    }
-                } else {
-                    byLegacyId
+                val byKeyMatch = paymentCollectionDao.getAllCollectionsOnce().filter { tx ->
+                    tx.legacyPaymentId == current.id ||
+                        tx.transactionKey == "LEGACY_TX_${current.id}" ||
+                        tx.transactionKey.startsWith("UNIFIED_TX_${current.id}_")
                 }
-                byKeys.distinctBy { it.id }
+                (byLegacyId + byKeyMatch).distinctBy { it.id }
             } else {
                 emptyList()
             }
@@ -1545,6 +1620,9 @@ class PropertyRepository(
                 updatedInstallmentsCount++
             }
 
+            // Intentional test hook inside the atomic DB transaction to verify full SQLite rollback on mid-reversal failures
+            midReversalFailureHook?.invoke()
+
             val firstAffectedInst = affectedInstallmentIds.firstOrNull()?.let { scheduledInstallmentDao.getByIdOnce(it) }
             val resolvedScheduleKey = firstAffectedInst?.scheduleKey
                 ?: current.installmentCode.ifBlank { "PAY_${current.id}" }
@@ -1557,10 +1635,45 @@ class PropertyRepository(
                     cleanReason.isNotBlank() -> "تراجع عن التحصيل / استرداد: $cleanReason"
                     else -> "تراجع عن التحصيل / استرداد"
                 }
-                val updatedNotes = listOf(current.notes.trim(), reversalAuditLine)
+
+                // If this receipt was created by a partial payment, check for an unpaid child DEBT remainder linked to this receiptNumber
+                val linkedUnpaidDebt = if (current.receiptNumber.isNotBlank()) {
+                    allPaymentsSnapshot.firstOrNull { candidate ->
+                        candidate.id != current.id &&
+                            candidate.categoryEnum == PaymentCategory.DEBT &&
+                            candidate.statusEnum != PaymentStatus.PAID &&
+                            candidate.tenantId == current.tenantId &&
+                            (
+                                candidate.notes.contains("من الإيصال ${current.receiptNumber} (") ||
+                                    candidate.notes.contains("from receipt ${current.receiptNumber} (")
+                                )
+                    }
+                } else {
+                    null
+                }
+
+                val restoredAmount = if (linkedUnpaidDebt != null) {
+                    paymentDao.deletePayment(linkedUnpaidDebt)
+                    kotlin.math.round((current.amount + linkedUnpaidDebt.amount) * 100.0) / 100.0
+                } else {
+                    current.amount
+                }
+
+                val cleanedBaseNotes = if (linkedUnpaidDebt != null) {
+                    current.notes.lines()
+                        .filterNot { line ->
+                            line.trim().startsWith("دفع جزئي:") || line.trim().startsWith("Partial payment:")
+                        }
+                        .joinToString("\n")
+                        .trim()
+                } else {
+                    current.notes.trim()
+                }
+                val updatedNotes = listOf(cleanedBaseNotes, reversalAuditLine)
                     .filter { it.isNotBlank() }
                     .joinToString("\n")
                 val reverted = current.copy(
+                    amount = restoredAmount,
                     status = revertedStatus.name,
                     paidDateMillis = null,
                     notes = updatedNotes,
@@ -1579,7 +1692,7 @@ class PropertyRepository(
                         actionType = "REVERSE_PAYMENT_COLLECTION",
                         reason = reversalAuditLine,
                         previousValuesSummary = "status=PAID,amount=${current.amount},txs=${matchingTxs.size}",
-                        newValuesSummary = "status=${revertedStatus.name},paidDate=null,updatedInsts=$updatedInstallmentsCount",
+                        newValuesSummary = "status=${revertedStatus.name},amount=$restoredAmount,paidDate=null,updatedInsts=$updatedInstallmentsCount,cleanedDebtId=${linkedUnpaidDebt?.id}",
                         createdAtMillis = now
                     )
                 )
@@ -1590,7 +1703,8 @@ class PropertyRepository(
                     updatedPayment = reverted,
                     deletedUnpaid = false,
                     reversedTransactionsCount = matchingTxs.size,
-                    updatedInstallmentsCount = updatedInstallmentsCount
+                    updatedInstallmentsCount = updatedInstallmentsCount,
+                    cleanedRemainderDebtId = linkedUnpaidDebt?.id
                 )
             } else {
                 if (current.id > 0L) {
@@ -2642,14 +2756,30 @@ class PropertyRepository(
     }
 
     suspend fun saveExpense(expense: ExpenseEntity): Long {
-        return if (expense.id == 0L) {
-            expenseDao.insertExpense(expense)
-        } else {
-            val updated = if (expense.sourceSystem == "MICROSOFT_TODO") {
-                expense.copy(isManuallyEdited = true)
-            } else expense
-            expenseDao.updateExpense(updated)
-            updated.id
+        return database.withTransaction {
+            if (expense.id == 0L) {
+                expenseDao.insertExpense(expense)
+            } else {
+                val existingDb = expenseDao.getExpenseById(expense.id)
+                if (existingDb == null) {
+                    expenseDao.insertExpense(expense.copy(id = 0L))
+                } else {
+                    val merged = expense.copy(
+                        createdAt = existingDb.createdAt,
+                        sourceSystem = existingDb.sourceSystem,
+                        sourceListId = existingDb.sourceListId,
+                        sourceTaskId = existingDb.sourceTaskId,
+                        sourceKey = existingDb.sourceKey,
+                        sourceContentHash = existingDb.sourceContentHash,
+                        lastSyncedAtMillis = existingDb.lastSyncedAtMillis,
+                        isManuallyEdited = existingDb.isManuallyEdited ||
+                            expense.isManuallyEdited ||
+                            existingDb.sourceSystem == "MICROSOFT_TODO"
+                    )
+                    expenseDao.updateExpense(merged)
+                    merged.id
+                }
+            }
         }
     }
 
@@ -2693,6 +2823,15 @@ class PropertyRepository(
                 if (isEn) "Please enter the lead name and primary phone number" else "يرجى إدخال اسم المهتم ورقم الجوال الأساسي"
             )
         }
+        if (lead.isCompany && lead.nationalIdNumber.isNotBlank() &&
+            !LeadAndTenantDedupHelper.isValidCommercialRegNumber(lead.nationalIdNumber)
+        ) {
+            return LeadSaveResult.ValidationError(
+                if (isEn) "Commercial Reg. / Unified No. must be 10 digits" else "رقم السجل التجاري / الموحد يجب أن يتكون من 10 أرقام"
+            )
+        }
+
+        val encodedExtraPhones = LeadAndTenantDedupHelper.encodeExtraPhones(lead.extraPhones)
 
         return database.withTransaction {
             val existingDbLead = if (lead.id != 0L) marketingLeadDao.getLeadById(lead.id) else null
@@ -2703,11 +2842,12 @@ class PropertyRepository(
             val existingLeads = marketingLeadDao.getAllLeadsOnce()
             val dupLead = LeadAndTenantDedupHelper.findDuplicateLead(
                 primaryPhone = cleanedPhone,
-                secondaryPhone = lead.secondaryPhone,
+                secondaryPhone = encodedExtraPhones,
                 nationalIdNumber = lead.nationalIdNumber,
                 existingLeads = existingLeads,
                 excludeLeadId = lead.id,
-                languageCode = languageCode
+                languageCode = languageCode,
+                additionalPhones = lead.extraPhones
             )
             if (dupLead != null) {
                 return@withTransaction LeadSaveResult.DuplicateLead(dupLead.first, dupLead.second)
@@ -2722,12 +2862,16 @@ class PropertyRepository(
             val normalizedLead = lead.copy(
                 fullName = cleanedName,
                 primaryPhone = cleanedPhone,
-                secondaryPhone = lead.secondaryPhone.trim(),
+                secondaryPhone = encodedExtraPhones,
                 nationalIdNumber = lead.nationalIdNumber.trim(),
                 propertyId = resolvedPropertyId,
                 propertyNameSnapshot = resolvedProperty?.name ?: lead.propertyNameSnapshot.trim(),
                 unitId = resolvedUnit?.id ?: lead.unitId,
                 unitNumberSnapshot = resolvedUnit?.unitNumber ?: lead.unitNumberSnapshot.trim(),
+                desiredUnitIdsJoined = MarketingLeadEntity.encodeDesiredUnitsAndType(
+                    unitIds = lead.desiredUnitIds,
+                    tenantType = lead.tenantTypeEnum
+                ),
                 proposedRentAmount = lead.proposedRentAmount.coerceAtLeast(0.0),
                 brokerageFee = lead.brokerageFee.coerceAtLeast(0.0),
                 securityDeposit = lead.securityDeposit.coerceAtLeast(0.0),
@@ -2803,6 +2947,16 @@ class PropertyRepository(
                 if (isEn) "Lease end date must be after start date" else "تاريخ نهاية العقد يجب أن يكون بعد تاريخ البداية"
             )
         }
+        if (lead.isCompany && lead.nationalIdNumber.isNotBlank() &&
+            !LeadAndTenantDedupHelper.isValidCommercialRegNumber(lead.nationalIdNumber)
+        ) {
+            return LeadApprovalResult.ValidationError(
+                if (isEn) "Commercial Reg. / Unified No. must be 10 digits" else "رقم السجل التجاري / الموحد يجب أن يتكون من 10 أرقام"
+            )
+        }
+
+        val normalizedExtraPhones = lead.extraPhones
+        val encodedExtraPhones = LeadAndTenantDedupHelper.encodeExtraPhones(normalizedExtraPhones)
 
         return database.withTransaction {
             val existingDbLead = if (lead.id != 0L) marketingLeadDao.getLeadById(lead.id) else null
@@ -2813,11 +2967,12 @@ class PropertyRepository(
             val allLeads = marketingLeadDao.getAllLeadsOnce()
             val duplicateLead = LeadAndTenantDedupHelper.findDuplicateLead(
                 primaryPhone = cleanedPhone,
-                secondaryPhone = lead.secondaryPhone,
+                secondaryPhone = encodedExtraPhones,
                 nationalIdNumber = lead.nationalIdNumber,
                 existingLeads = allLeads,
                 excludeLeadId = lead.id,
-                languageCode = languageCode
+                languageCode = languageCode,
+                additionalPhones = normalizedExtraPhones
             )
             if (duplicateLead != null) {
                 return@withTransaction LeadApprovalResult.DuplicateLead(duplicateLead.first, duplicateLead.second)
@@ -2826,10 +2981,11 @@ class PropertyRepository(
             val allTenants = tenantDao.getAllTenantsOnce()
             val duplicateTenant = LeadAndTenantDedupHelper.findDuplicateTenant(
                 primaryPhone = cleanedPhone,
-                secondaryPhone = lead.secondaryPhone,
+                secondaryPhone = encodedExtraPhones,
                 nationalIdNumber = lead.nationalIdNumber,
                 existingTenants = allTenants,
-                languageCode = languageCode
+                languageCode = languageCode,
+                additionalPhones = normalizedExtraPhones
             )
             if (duplicateTenant != null) {
                 return@withTransaction LeadApprovalResult.DuplicateTenant(duplicateTenant.first, duplicateTenant.second)
@@ -2869,13 +3025,17 @@ class PropertyRepository(
                 }
             ).joinToString("\n")
 
+            val leadIdDocPaths = listOfNotNull(lead.idDocumentPath.trim().takeIf { it.isNotBlank() })
             val newTenant = TenantEntity(
                 fullName = cleanedName,
                 primaryPhone = cleanedPhone,
-                secondaryPhone = lead.secondaryPhone.trim(),
+                secondaryPhone = normalizedExtraPhones.firstOrNull().orEmpty(),
+                additionalPhonesJoined = encodedExtraPhones,
+                tenantType = lead.tenantTypeEnum.name,
                 nationalIdNumber = lead.nationalIdNumber.trim(),
                 unitId = unit.id,
                 propertyId = unit.propertyId,
+                linkedUnitIdsJoined = unit.id.toString(),
                 leaseStartMillis = leaseStartMillis,
                 leaseEndMillis = leaseEndMillis,
                 rentAmount = finalRent,
@@ -2885,6 +3045,7 @@ class PropertyRepository(
                 securityDeposit = securityDeposit.coerceAtLeast(0.0),
                 birthDateMillis = lead.birthDateMillis,
                 idDocumentPath = lead.idDocumentPath,
+                idDocumentPathsJoined = DelimitedPathCodec.encodePaths(leadIdDocPaths),
                 isActive = true,
                 notes = combinedTenantNotes,
                 createdAt = now
@@ -2933,12 +3094,16 @@ class PropertyRepository(
             val approvedLead = baseLead.copy(
                 fullName = cleanedName,
                 primaryPhone = cleanedPhone,
-                secondaryPhone = lead.secondaryPhone.trim(),
+                secondaryPhone = encodedExtraPhones,
                 nationalIdNumber = lead.nationalIdNumber.trim(),
                 propertyId = unit.propertyId,
                 propertyNameSnapshot = property?.name ?: baseLead.propertyNameSnapshot,
                 unitId = unit.id,
                 unitNumberSnapshot = unit.unitNumber,
+                desiredUnitIdsJoined = MarketingLeadEntity.encodeDesiredUnitsAndType(
+                    unitIds = baseLead.desiredUnitIds,
+                    tenantType = lead.tenantTypeEnum
+                ),
                 proposedRentAmount = finalRent,
                 paymentCycle = paymentCycle.name,
                 brokerageFee = brokerageFee.coerceAtLeast(0.0),
@@ -3448,6 +3613,7 @@ class PropertyRepository(
             importBatchDao.deleteAllLogs()
             importBatchDao.deleteAllBatches()
             importedAttachmentDao.deleteAll()
+            database.managedFileDao().deleteAll()
             leaseGroupDao.deleteAllCrossRefs()
             personUnitRoleDao.deleteAll()
             leaseGroupDao.deleteAllLeaseGroups()
@@ -3761,6 +3927,13 @@ class PropertyRepository(
         return ext to effectiveMime
     }
 
+    enum class TenantDocumentField {
+        EXTRA,
+        ID,
+        CONTRACT,
+        COMMERCIAL_REG
+    }
+
     suspend fun copyUriToInternalFile(uri: Uri, prefix: String): Pair<String, String>? =
         withContext(Dispatchers.IO) {
             val prefs = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
@@ -3777,6 +3950,91 @@ class PropertyRepository(
             ) ?: return@withContext null
             result.filePath to result.mimeType
         }
+
+    suspend fun copyDocumentUrisOrdered(
+        uris: List<Uri>,
+        prefix: String
+    ): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext emptyList()
+        val prefs = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
+        val autoOptimize = prefs?.autoOptimizeMediaOnImport ?: true
+        val encryptLocal = prefs?.compressBeforeEncryptLocal ?: false
+        val copied = mutableListOf<Pair<String, String>>()
+        val seenPaths = linkedSetOf<String>()
+        for (uri in uris) {
+            val ingested = FileOptimizationEngine.ingestUri(
+                context = context,
+                db = database,
+                uri = uri,
+                prefix = prefix,
+                subDirName = "documents",
+                autoOptimize = autoOptimize,
+                compressBeforeEncrypt = encryptLocal
+            )
+            if (ingested != null && ingested.filePath.isNotBlank() && seenPaths.add(ingested.filePath)) {
+                copied.add(ingested.filePath to ingested.mimeType)
+            }
+        }
+        copied
+    }
+
+    suspend fun appendTenantDocuments(
+        tenantId: Long,
+        field: TenantDocumentField,
+        uris: List<Uri>
+    ): List<Pair<String, String>> {
+        if (uris.isEmpty()) return emptyList()
+        val prefix = when (field) {
+            TenantDocumentField.EXTRA -> "tenant_doc"
+            TenantDocumentField.ID -> "tenant_id"
+            TenantDocumentField.CONTRACT -> "tenant_contract"
+            TenantDocumentField.COMMERCIAL_REG -> "tenant_commercial_reg"
+        }
+        val copied = copyDocumentUrisOrdered(uris, prefix)
+        if (copied.isEmpty()) return emptyList()
+        return database.withTransaction {
+            val freshTenant = tenantDao.getTenantById(tenantId) ?: return@withTransaction emptyList()
+            val updated = when (field) {
+                TenantDocumentField.EXTRA -> {
+                    val merged = (freshTenant.extraDocuments + copied)
+                        .distinctBy { it.first }
+                    freshTenant.copy(
+                        extraDocumentsJoined = DelimitedPathCodec.encodePathMimePairs(merged),
+                        isManuallyEdited = freshTenant.isManuallyEdited || freshTenant.sourceSystem == "MICROSOFT_TODO"
+                    )
+                }
+                TenantDocumentField.ID -> {
+                    val merged = (freshTenant.allIdDocumentPaths + copied.map { it.first })
+                        .distinct()
+                    freshTenant.copy(
+                        idDocumentPath = merged.firstOrNull().orEmpty(),
+                        idDocumentPathsJoined = DelimitedPathCodec.encodePaths(merged),
+                        isManuallyEdited = freshTenant.isManuallyEdited || freshTenant.sourceSystem == "MICROSOFT_TODO"
+                    )
+                }
+                TenantDocumentField.CONTRACT -> {
+                    val merged = (freshTenant.allContractDocuments + copied)
+                        .distinctBy { it.first }
+                    freshTenant.copy(
+                        contractDocumentPath = merged.firstOrNull()?.first.orEmpty(),
+                        contractDocumentMime = merged.firstOrNull()?.second.orEmpty(),
+                        contractDocumentPathsJoined = DelimitedPathCodec.encodePathMimePairs(merged),
+                        isManuallyEdited = freshTenant.isManuallyEdited || freshTenant.sourceSystem == "MICROSOFT_TODO"
+                    )
+                }
+                TenantDocumentField.COMMERCIAL_REG -> {
+                    val merged = (freshTenant.commercialRegistrationDocuments + copied)
+                        .distinctBy { it.first }
+                    freshTenant.copy(
+                        commercialRegistrationPathsJoined = DelimitedPathCodec.encodePathMimePairs(merged),
+                        isManuallyEdited = freshTenant.isManuallyEdited || freshTenant.sourceSystem == "MICROSOFT_TODO"
+                    )
+                }
+            }
+            tenantDao.updateTenant(updated)
+            copied
+        }
+    }
 
     suspend fun copyOrderedMediaUris(
         uris: List<Uri>,

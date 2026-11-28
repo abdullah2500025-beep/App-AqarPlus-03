@@ -10,11 +10,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -914,6 +917,69 @@ class ReceiptsReportsUpgradeVerificationTest {
         assertEquals(ReportPeriodPreset.SPECIFIC_MONTH, exportedFilter?.preset)
         assertEquals(DocumentLanguage.BILINGUAL, exportedLang)
         assertTrue(excelExported)
+    }
+
+    @Test
+    fun `reports screen unified top bar back button custom range date picker and exporting disabled states`() {
+        val baseState = MainUiState(
+            settings = sampleSettings(docLang = "AR").copy(languageCode = "ar"),
+            properties = listOf(PropertyEntity(id = 1L, name = "برج العليا", location = "الرياض")),
+            units = listOf(UnitEntity(id = 10L, propertyId = 1L, unitNumber = "101", floor = "1", status = UnitStatus.OCCUPIED.name, rentAmount = 3000.0)),
+            tenants = listOf(TenantEntity(id = 20L, fullName = "عمر السبيعي", primaryPhone = "0551122334", propertyId = 1L, unitId = 10L, leaseStartMillis = dateMillis(2026, 1, 1), leaseEndMillis = dateMillis(2026, 12, 31), rentAmount = 3000.0)),
+            metrics = DashboardMetrics(),
+            isExporting = true
+        )
+        var backClicked = false
+        var exportClickedWhileLoading = false
+
+        composeRule.setContent {
+            EmeraldEstateTheme {
+                ReportsScreen(
+                    uiState = baseState,
+                    onExportPdf = { _, _ -> exportClickedWhileLoading = true },
+                    onExportContractsPdf = { _, _ -> exportClickedWhileLoading = true },
+                    onExportExcel = { _ -> exportClickedWhileLoading = true },
+                    onExportLegalPdf = { _, _ -> exportClickedWhileLoading = true },
+                    onBack = { backClicked = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("التقارير والتحليلات").assertIsDisplayed()
+        composeRule.onNodeWithTag("reports_back_button").assertIsDisplayed().performClick()
+        assertTrue(backClicked)
+
+        // Verify custom range opens shared EmeraldDatePickerDialog via unified ReportSecondaryActionButton
+        composeRule.onNodeWithTag("reports_topbar_period_lang_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reports_period_lang_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("reports_period_preset_CUSTOM_RANGE").performScrollTo().performClick()
+        composeRule.onNodeWithTag("reports_custom_start_date").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("date_picker_confirm_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reports_custom_end_date").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("date_picker_confirm_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reports_period_lang_apply_button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        // Verify all export buttons are disabled while isExporting == true
+        composeRule.onNodeWithTag("reports_topbar_export_share_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reports_export_share_sheet").assertIsDisplayed()
+        listOf(
+            "reports_export_pdf",
+            "reports_export_contracts_pdf",
+            "reports_email_pdf",
+            "reports_email_contracts_pdf",
+            "reports_export_excel",
+            "reports_export_legal_pdf"
+        ).forEach { tag ->
+            composeRule.onNodeWithTag(tag).performScrollTo().assertIsNotEnabled()
+        }
+        assertTrue(!exportClickedWhileLoading)
     }
 
     @Test

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,10 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -50,23 +46,17 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -76,14 +66,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.domain.receipts.DocumentFormattingContext
 import com.example.domain.receipts.DocumentLanguage
 import com.example.domain.reports.ReportPeriodFilter
@@ -91,6 +80,11 @@ import com.example.domain.reports.ReportPeriodPreset
 import com.example.domain.reports.ReportsAnalyticsEngine
 import com.example.localization.tr
 import com.example.ui.MainUiState
+import com.example.ui.components.BadgedTopBarIconButton
+import com.example.ui.components.EmeraldDatePickerDialog
+import com.example.ui.components.EmeraldFormBottomSheet
+import com.example.ui.components.EmeraldTopBar
+import com.example.ui.components.LocalBottomBarClearance
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.WhatsAppIcon
 import com.example.ui.components.charts.CollectionGaugeCard
@@ -107,7 +101,7 @@ import com.example.ui.theme.AppColors
 import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReportsScreen(
     uiState: MainUiState,
@@ -192,17 +186,13 @@ fun ReportsScreen(
         }
     }
 
-    val docLangShortBadge = when (selectedDocLang) {
-        DocumentLanguage.ARABIC -> tr("ع", "AR")
-        DocumentLanguage.ENGLISH -> "EN"
-        DocumentLanguage.BILINGUAL -> tr("ث", "2L")
-    }
     val docLangDisplayLabel = when (selectedDocLang) {
         DocumentLanguage.ARABIC -> tr("عربي", "Arabic")
         DocumentLanguage.ENGLISH -> tr("إنجليزي", "English")
         DocumentLanguage.BILINGUAL -> tr("ثنائي اللغة", "Bilingual")
     }
     val periodSubtitle = "${filter.describePeriod(formatting)} • $docLangDisplayLabel"
+    val bottomClearance = LocalBottomBarClearance.current
 
     CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
         Column(
@@ -210,23 +200,19 @@ fun ReportsScreen(
                 .fillMaxSize()
                 .background(colors.canvasBg)
         ) {
-            // Top Bar with Section Title + Two Innovative Identity-Matched Action Icons
-            Surface(
-                color = colors.surface,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(colors.surface)
                     .statusBarsPadding()
             ) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (onBack != null) {
+                EmeraldTopBar(
+                    title = tr("التقارير والتحليلات", "Reports & Analytics"),
+                    subtitle = periodSubtitle,
+                    leadingAction = onBack?.let { backAction ->
+                        {
                             IconButton(
-                                onClick = onBack,
+                                onClick = backAction,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("reports_back_button")
@@ -237,65 +223,56 @@ fun ReportsScreen(
                                     tint = colors.textPrimary
                                 )
                             }
-                        } else {
-                            Spacer(modifier = Modifier.width(8.dp))
                         }
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 4.dp)
-                        ) {
-                            Text(
-                                text = tr("التقارير والتحليلات", "Reports & Analytics"),
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = periodSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.primaryAccent,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            // Action 1: Innovative Period & Export Language Pill-Badge Icon
-                            ReportsTopBarPeriodIconButton(
-                                badgeLabel = docLangShortBadge,
-                                hasActivePeriodFilter = filter.preset != ReportPeriodPreset.ALL_RECORDS,
-                                contentDescription = tr("الفترة الزمنية ولغة التقرير", "Report Time Period & Language"),
-                                onClick = { showPeriodLangSheet = true },
-                                modifier = Modifier.testTag("reports_topbar_period_lang_button")
-                            )
-
-                            // Action 2: Innovative Official Reports Export & Share Accent Icon
-                            ReportsTopBarExportIconButton(
-                                isExporting = uiState.isExporting,
-                                contentDescription = tr("تصدير ومشاركة التقارير الرسمية", "Export & Share Official Reports"),
+                    },
+                    trailingActions = {
+                        BadgedTopBarIconButton(
+                            icon = Icons.Rounded.CalendarMonth,
+                            contentDescription = tr("الفترة الزمنية ولغة التقرير", "Report Time Period & Language"),
+                            badgeCount = if (filter.preset != ReportPeriodPreset.ALL_RECORDS) 1 else 0,
+                            tint = colors.primaryAccent,
+                            badgeColor = colors.tertiary,
+                            testTag = "reports_topbar_period_lang_button",
+                            onClick = { showPeriodLangSheet = true }
+                        )
+                        if (uiState.isExporting) {
+                            IconButton(
                                 onClick = { showExportShareSheet = true },
-                                modifier = Modifier.testTag("reports_topbar_export_share_button")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("reports_topbar_export_share_button")
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = colors.primaryAccent,
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        } else {
+                            BadgedTopBarIconButton(
+                                icon = Icons.Rounded.Share,
+                                contentDescription = tr("تصدير ومشاركة التقارير الرسمية", "Export & Share Official Reports"),
+                                tint = colors.primaryAccent,
+                                testTag = "reports_topbar_export_share_button",
+                                onClick = { showExportShareSheet = true }
                             )
                         }
                     }
-                    HorizontalDivider(color = colors.border, thickness = 1.dp)
-                }
+                )
             }
 
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(16.dp),
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    top = 16.dp,
+                    end = 16.dp,
+                    bottom = 16.dp + bottomClearance
+                ),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
 
@@ -737,56 +714,48 @@ fun ReportsScreen(
     }
 
     if (showPeriodLangSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showPeriodLangSheet = false },
-            sheetState = sheetState,
-            containerColor = colors.surface
+        EmeraldFormBottomSheet(
+            onDismiss = { showPeriodLangSheet = false },
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
-                    .navigationBarsPadding()
                     .testTag("reports_period_lang_sheet"),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(colors.primaryAccent.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.CalendarMonth,
-                                contentDescription = null,
-                                tint = colors.primaryAccent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = tr("الفترة الزمنية للتقارير", "Report Time Period"),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = filter.describePeriod(formatting),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.primaryAccent,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(colors.primaryAccent.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.CalendarMonth,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr("الفترة الزمنية للتقارير", "Report Time Period"),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = filter.describePeriod(formatting),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.primaryAccent,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
 
@@ -809,7 +778,7 @@ fun ReportsScreen(
                             colors = emeraldFilterChipColors(),
                             border = emeraldFilterChipBorder(selected),
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("reports_period_preset_${preset.name}")
                         )
                     }
@@ -854,48 +823,42 @@ fun ReportsScreen(
                 if (filter.preset == ReportPeriodPreset.CUSTOM_RANGE) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        OutlinedButton(
+                        ReportSecondaryActionButton(
+                            label = filter.customStartMillis?.let { "${tr("من:", "From:")} ${Formatters.formatDate(it)}" }
+                                ?: tr("تاريخ البداية", "Start Date"),
                             onClick = { showStartDatePicker = true },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.border),
+                            accentHighlighted = false,
+                            leadingIcon = { tint ->
+                                Icon(
+                                    imageVector = Icons.Rounded.DateRange,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp)
                                 .testTag("reports_custom_start_date")
-                        ) {
-                            Icon(Icons.Rounded.DateRange, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = filter.customStartMillis?.let { "${tr("من:", "From:")} ${Formatters.formatDate(it)}" }
-                                    ?: tr("تاريخ البداية", "Start Date"),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
+                        )
+                        ReportSecondaryActionButton(
+                            label = filter.customEndMillis?.let { "${tr("إلى:", "To:")} ${Formatters.formatDate(it)}" }
+                                ?: tr("تاريخ النهاية", "End Date"),
                             onClick = { showEndDatePicker = true },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.border),
+                            accentHighlighted = false,
+                            leadingIcon = { tint ->
+                                Icon(
+                                    imageVector = Icons.Rounded.DateRange,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp)
                                 .testTag("reports_custom_end_date")
-                        ) {
-                            Icon(Icons.Rounded.DateRange, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = filter.customEndMillis?.let { "${tr("إلى:", "To:")} ${Formatters.formatDate(it)}" }
-                                    ?: tr("تاريخ النهاية", "End Date"),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        )
                     }
                 }
 
@@ -938,47 +901,34 @@ fun ReportsScreen(
                             colors = emeraldFilterChipColors(),
                             border = emeraldFilterChipBorder(selected),
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("reports_doc_lang_${docLang.name}")
                         )
                     }
                 }
 
-                Button(
+                ReportPrimaryActionButton(
+                    label = tr("تطبيق", "Apply"),
+                    icon = Icons.Rounded.CheckCircle,
                     onClick = { showPeriodLangSheet = false },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 50.dp)
                         .testTag("reports_period_lang_apply_button")
-                ) {
-                    Text(
-                        text = tr("تطبيق", "Apply"),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.onPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                )
             }
         }
     }
 
     if (showExportShareSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showExportShareSheet = false },
-            sheetState = sheetState,
-            containerColor = colors.surface
+        EmeraldFormBottomSheet(
+            onDismiss = { showExportShareSheet = false },
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val twoColPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+            val exportEnabled = !uiState.isExporting
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
-                    .navigationBarsPadding()
                     .testTag("reports_export_share_sheet"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -987,7 +937,11 @@ fun ReportsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
@@ -1017,309 +971,318 @@ fun ReportsScreen(
                         }
                     }
                     if (uiState.isExporting) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), color = colors.primaryAccent, strokeWidth = 2.dp)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = colors.primaryAccent,
+                            strokeWidth = 2.dp
+                        )
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ReportPrimaryActionButton(
+                        label = tr("تقرير مالي PDF", "Financial PDF"),
+                        icon = Icons.Rounded.PictureAsPdf,
+                        enabled = exportEnabled,
+                        isLoading = uiState.isExporting,
                         onClick = { triggerFinancialPdf(false, false) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_export_pdf")
-                    ) {
-                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(tr("تقرير مالي PDF", "Financial PDF"), style = MaterialTheme.typography.labelLarge, color = colors.onPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reports_export_pdf")
+                    )
+                    ReportSecondaryActionButton(
+                        label = tr("ملخص العقود PDF", "Contracts PDF"),
+                        enabled = exportEnabled,
+                        accentHighlighted = true,
                         onClick = { onExportContractsPdf(false, false) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.primaryAccent),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_export_contracts_pdf")
-                    ) {
-                        Icon(Icons.Rounded.Description, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(tr("ملخص العقود PDF", "Contracts PDF"), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                        leadingIcon = { tint ->
+                            Icon(
+                                Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reports_export_contracts_pdf")
+                    )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ReportSecondaryActionButton(
+                        label = tr("واتساب المالي", "WhatsApp Financial"),
+                        enabled = exportEnabled,
+                        accentHighlighted = false,
                         onClick = { triggerFinancialPdf(true, false) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) {
-                        WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("واتساب المالي", "WhatsApp Financial"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
+                        leadingIcon = { tint ->
+                            WhatsAppIcon(
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReportSecondaryActionButton(
+                        label = tr("إيميل المالي", "Email Financial"),
+                        enabled = exportEnabled,
+                        accentHighlighted = false,
                         onClick = { triggerFinancialPdf(false, true) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_email_pdf")
-                    ) {
-                        Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("إيميل المالي", "Email Financial"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                        leadingIcon = { tint ->
+                            Icon(
+                                Icons.Rounded.Email,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reports_email_pdf")
+                    )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ReportSecondaryActionButton(
+                        label = tr("واتساب العقود", "WhatsApp Contracts"),
+                        enabled = exportEnabled,
+                        accentHighlighted = false,
                         onClick = { onExportContractsPdf(true, false) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) {
-                        WhatsAppIcon(contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("واتساب العقود", "WhatsApp Contracts"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
+                        leadingIcon = { tint ->
+                            WhatsAppIcon(
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReportSecondaryActionButton(
+                        label = tr("إيميل العقود", "Email Contracts"),
+                        enabled = exportEnabled,
+                        accentHighlighted = false,
                         onClick = { onExportContractsPdf(false, true) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_email_contracts_pdf")
-                    ) {
-                        Icon(Icons.Rounded.Email, contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("إيميل العقود", "Email Contracts"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                        leadingIcon = { tint ->
+                            Icon(
+                                Icons.Rounded.Email,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reports_email_contracts_pdf")
+                    )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ReportSecondaryActionButton(
+                        label = tr("ملف Excel", "Excel File"),
+                        enabled = exportEnabled,
+                        accentHighlighted = true,
                         onClick = { triggerExcelExport(false) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_export_excel")
-                    ) {
-                        Icon(Icons.Rounded.TableChart, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(tr("ملف Excel", "Excel File"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
+                        leadingIcon = { tint ->
+                            Icon(
+                                Icons.Rounded.TableChart,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reports_export_excel")
+                    )
+                    ReportSecondaryActionButton(
+                        label = tr("واتساب Excel", "WhatsApp Excel"),
+                        enabled = exportEnabled,
+                        accentHighlighted = false,
                         onClick = { triggerExcelExport(true) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) {
-                        WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("واتساب Excel", "WhatsApp Excel"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                        leadingIcon = { tint ->
+                            WhatsAppIcon(
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ReportSecondaryActionButton(
+                        label = tr("ملف الإجراءات PDF", "Legal Dossier PDF"),
+                        enabled = exportEnabled,
+                        accentHighlighted = true,
                         onClick = { onExportLegalPdf(false, false) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.primaryAccent),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reports_export_legal_pdf")
-                    ) {
-                        Icon(Icons.Rounded.Balance, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(tr("ملف الإجراءات PDF", "Legal Dossier PDF"), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
+                        leadingIcon = { tint ->
+                            Icon(
+                                Icons.Rounded.Balance,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reports_export_legal_pdf")
+                    )
+                    ReportSecondaryActionButton(
+                        label = tr("واتساب القانوني", "WhatsApp Legal"),
+                        enabled = exportEnabled,
+                        accentHighlighted = false,
                         onClick = { onExportLegalPdf(true, false) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = twoColPadding,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) {
-                        WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("واتساب القانوني", "WhatsApp Legal"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                        leadingIcon = { tint ->
+                            WhatsAppIcon(
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
     }
 
     if (showStartDatePicker) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = filter.customStartMillis ?: System.currentTimeMillis())
-        DatePickerDialog(
-            onDismissRequest = { showStartDatePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    filter = filter.copy(customStartMillis = state.selectedDateMillis)
-                    showStartDatePicker = false
-                }) {
-                    Text(tr("تأكيد", "Confirm"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showStartDatePicker = false }) {
-                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
-                }
+        EmeraldDatePickerDialog(
+            title = tr("تاريخ البداية", "Start Date"),
+            initialDateMillis = filter.customStartMillis ?: System.currentTimeMillis(),
+            minYear = 1990,
+            onDismiss = { showStartDatePicker = false },
+            onConfirm = { picked ->
+                filter = filter.copy(customStartMillis = picked)
+                showStartDatePicker = false
             }
-        ) {
-            DatePicker(state = state)
-        }
+        )
     }
 
     if (showEndDatePicker) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = filter.customEndMillis ?: System.currentTimeMillis())
-        DatePickerDialog(
-            onDismissRequest = { showEndDatePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    filter = filter.copy(customEndMillis = state.selectedDateMillis)
-                    showEndDatePicker = false
-                }) {
-                    Text(tr("تأكيد", "Confirm"), color = colors.primaryAccent, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEndDatePicker = false }) {
-                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
-                }
+        EmeraldDatePickerDialog(
+            title = tr("تاريخ النهاية", "End Date"),
+            initialDateMillis = filter.customEndMillis ?: System.currentTimeMillis(),
+            minYear = 1990,
+            onDismiss = { showEndDatePicker = false },
+            onConfirm = { picked ->
+                filter = filter.copy(customEndMillis = picked)
+                showEndDatePicker = false
             }
-        ) {
-            DatePicker(state = state)
-        }
+        )
     }
 }
 
 @Composable
-private fun ReportsTopBarPeriodIconButton(
-    badgeLabel: String,
-    hasActivePeriodFilter: Boolean,
-    contentDescription: String,
+private fun ReportPrimaryActionButton(
+    label: String,
+    icon: ImageVector,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isLoading: Boolean = false
 ) {
     val colors = AppColors.current
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(2.dp)
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.primary,
+            contentColor = colors.onPrimary,
+            disabledContainerColor = colors.primary.copy(alpha = 0.45f),
+            disabledContentColor = colors.onPrimary.copy(alpha = 0.75f)
+        ),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(13.dp),
-            color = colors.primaryAccent.copy(alpha = if (hasActivePeriodFilter) 0.16f else 0.10f),
-            border = BorderStroke(
-                width = 1.dp,
-                color = colors.primaryAccent.copy(alpha = if (hasActivePeriodFilter) 0.50f else 0.26f)
-            ),
-            modifier = Modifier.size(42.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.CalendarMonth,
-                    contentDescription = contentDescription,
-                    tint = colors.primaryAccent,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-        }
-        if (hasActivePeriodFilter) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(1.dp)
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(colors.tertiary)
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = LocalContentColor.current,
+                strokeWidth = 2.dp
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = LocalContentColor.current,
+                modifier = Modifier.size(18.dp)
             )
         }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .defaultMinSize(minWidth = 20.dp, minHeight = 16.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(colors.primary)
-                .padding(horizontal = 4.dp, vertical = 1.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = badgeLabel,
-                fontSize = 9.sp,
-                lineHeight = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.onPrimary,
-                maxLines = 1
-            )
-        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = LocalContentColor.current,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
-private fun ReportsTopBarExportIconButton(
-    isExporting: Boolean,
-    contentDescription: String,
+private fun ReportSecondaryActionButton(
+    label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    leadingIcon: @Composable (tint: Color) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    accentHighlighted: Boolean = false
 ) {
     val colors = AppColors.current
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(2.dp)
+    val resolvedBorder = when {
+        !enabled -> colors.border.copy(alpha = 0.5f)
+        accentHighlighted -> colors.primaryAccent
+        else -> colors.border
+    }
+    val resolvedTextColor = when {
+        !enabled -> colors.textMuted
+        accentHighlighted -> colors.primaryAccent
+        else -> colors.textPrimary
+    }
+    val resolvedIconTint = if (enabled) colors.primaryAccent else colors.textMuted
+
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, resolvedBorder),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = resolvedTextColor,
+            disabledContentColor = colors.textMuted
+        ),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(colors.primary, colors.primaryAccent)
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isExporting) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    color = colors.onPrimary,
-                    strokeWidth = 2.dp
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Share,
-                    contentDescription = contentDescription,
-                    tint = colors.onPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.45f)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .defaultMinSize(minWidth = 22.dp, minHeight = 15.dp)
-        ) {
-            Text(
-                text = "PDF",
-                fontSize = 8.sp,
-                lineHeight = 9.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = colors.primaryAccent,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-            )
-        }
+        leadingIcon(resolvedIconTint)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (accentHighlighted) FontWeight.SemiBold else FontWeight.Medium,
+            color = resolvedTextColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1334,8 +1297,8 @@ private fun PeriodStepperControl(
     val colors = AppColors.current
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = colors.canvasBg,
-        border = BorderStroke(1.dp, colors.border),
+        color = colors.fieldContainer,
+        border = BorderStroke(1.dp, colors.inputBorder),
         modifier = modifier
     ) {
         Row(

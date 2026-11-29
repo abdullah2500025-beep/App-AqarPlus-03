@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.AlarmManagerCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -18,12 +19,15 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.NotificationCategory
 import com.example.data.local.NotificationLogEntity
 import com.example.data.local.SettingsDataStore
+import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.ui.components.NavRoutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 
 data class NotificationDispatchSummary(
@@ -39,6 +43,7 @@ object LocalNotificationScheduler {
     private const val UNIQUE_PERIODIC_WORK = "aqar_plus_periodic_notifications"
     private const val UNIQUE_IMMEDIATE_WORK = "aqar_plus_immediate_notification_sync"
     private const val ALARM_REQUEST_CODE = 4401
+    private val syncMutex = Mutex()
 
     suspend fun syncAndDispatch(
         context: Context,
@@ -48,15 +53,16 @@ object LocalNotificationScheduler {
         database: AppDatabase = AppDatabase.getInstance(context),
         settingsStore: SettingsDataStore = SettingsDataStore(context),
         schedulePlatformAlarm: Boolean = true
-    ): NotificationDispatchSummary {
+    ): NotificationDispatchSummary = syncMutex.withLock {
         val appContext = context.applicationContext
+        TimeStatusRefreshHelper.refreshTimeDependentStatuses(database, nowMillis)
         val settings = settingsStore.settingsFlow.first()
         NotificationChannelHelper.ensureChannels(appContext, settings.languageCode)
         if (!settings.notificationsEnabled) {
             if (schedulePlatformAlarm) {
                 cancelScheduledAlarm(appContext)
             }
-            return NotificationDispatchSummary()
+            return@withLock NotificationDispatchSummary()
         }
 
         val properties = database.propertyDao().getAllProperties().first()
@@ -135,7 +141,7 @@ object LocalNotificationScheduler {
             }
         }
 
-        return NotificationDispatchSummary(
+        return@withLock NotificationDispatchSummary(
             evaluatedDueCount = plan.dueItems.size,
             postedToSystemCount = postedCount,
             skippedDuplicateCount = skippedCount,
@@ -215,15 +221,26 @@ object LocalNotificationScheduler {
     fun cancelScheduledAlarm(context: Context) {
         val appContext = context.applicationContext
         val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val alarmIntent = Intent(appContext, NotificationAlarmReceiver::class.java).apply {
+            action = ACTION_DISPATCH_REMINDERS
+        }
         val pendingIntent = PendingIntent.getBroadcast(
             appContext,
             ALARM_REQUEST_CODE,
-            Intent(appContext, NotificationAlarmReceiver::class.java),
+            alarmIntent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
         if (pendingIntent != null) {
             alarmManager.cancel(pendingIntent)
             pendingIntent.cancel()
+        }
+    }
+
+    fun cancelAllSystemNotifications(context: Context) {
+        try {
+            NotificationManagerCompat.from(context.applicationContext).cancelAll()
+        } catch (_: Exception) {
+            // Ignore cancellation errors on restricted environments
         }
     }
 

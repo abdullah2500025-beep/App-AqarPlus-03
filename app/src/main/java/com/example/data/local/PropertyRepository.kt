@@ -29,6 +29,7 @@ import com.example.domain.payments.RiyadhDate
 import com.example.domain.payments.ScheduleAmountMode
 import com.example.domain.payments.ScheduleGenerationRequest
 import com.example.domain.payments.ScheduleModificationOutcome
+import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.forms.AttachmentHelper
 import com.example.forms.DraftApprovalResult
 import com.example.forms.DraftManager
@@ -408,8 +409,155 @@ class PropertyRepository(
         ).propertyId
     }
 
+    suspend fun refreshTimeDependentStatuses(nowMillis: Long = System.currentTimeMillis()): Int {
+        return TimeStatusRefreshHelper.refreshTimeDependentStatuses(database, nowMillis)
+    }
+
+    private suspend fun stripDeletedPaymentIdsFromLegalActionsLocked(deletedPaymentIds: Set<Long>) {
+        if (deletedPaymentIds.isEmpty()) return
+        val actions = legalActionDao.getAllLegalActionsOnce()
+        for (action in actions) {
+            val currentIds = action.linkedPaymentIds
+            if (currentIds.any { it in deletedPaymentIds }) {
+                val updatedIds = currentIds.filterNot { it in deletedPaymentIds }.joinToString(",")
+                legalActionDao.updateLegalAction(
+                    action.copy(
+                        linkedPaymentIdsJoined = updatedIds,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
     suspend fun deleteProperty(property: PropertyEntity) {
-        propertyDao.deleteProperty(property)
+        deletePropertyCollectingNotificationPrefixes(property)
+    }
+
+    suspend fun deletePropertyCollectingNotificationPrefixes(property: PropertyEntity): List<String> {
+        return database.withTransaction {
+            val prefixes = mutableListOf<String>()
+            val propUnits = unitDao.getUnitsForPropertyOnce(property.id)
+            val propUnitIds = propUnits.map { it.id }.toSet()
+            propUnitIds.forEach { uid -> prefixes.add("unit_maint_${uid}_") }
+
+            val allPayments = paymentDao.getAllPaymentsOnce()
+            val affectedPayments = allPayments.filter { p ->
+                p.propertyId == property.id || (p.unitId != null && p.unitId in propUnitIds)
+            }
+            val deletedUnpaidPaymentIds = mutableSetOf<Long>()
+            for (pay in affectedPayments) {
+                prefixes.add("pay_upcoming_${pay.id}_")
+                prefixes.add("pay_due_${pay.id}_")
+                prefixes.add("pay_overdue_${pay.id}_")
+                if (pay.statusEnum != PaymentStatus.PAID) {
+                    deletedUnpaidPaymentIds.add(pay.id)
+                    paymentDao.deletePayment(pay)
+                } else {
+                    paymentDao.updatePayment(pay.copy(propertyId = null, unitId = null))
+                }
+            }
+            stripDeletedPaymentIdsFromLegalActionsLocked(deletedUnpaidPaymentIds)
+
+            expenseDao.getAllExpensesOnce()
+                .filter { it.propertyId == property.id || (it.unitId != null && it.unitId in propUnitIds) }
+                .forEach { exp -> prefixes.add("expense_${exp.id}_") }
+
+            val allTenants = tenantDao.getAllTenantsOnce()
+            for (tenant in allTenants) {
+                val referencesProperty = tenant.propertyId == property.id
+                val referencesDeletedUnit = tenant.allUnitIds.any { it in propUnitIds }
+                if (!referencesProperty && !referencesDeletedUnit) continue
+
+                val survivingUnits = tenant.allUnitIds
+                    .filter { it !in propUnitIds }
+                    .mapNotNull { uid -> unitDao.getUnitById(uid)?.takeIf { it.propertyId != property.id } }
+                if (survivingUnits.isNotEmpty()) {
+                    val nextPrimary = survivingUnits.first()
+                    tenantDao.updateTenant(
+                        tenant.copy(
+                            unitId = nextPrimary.id,
+                            propertyId = nextPrimary.propertyId,
+                            linkedUnitIdsJoined = survivingUnits.joinToString(",") { it.id.toString() }
+                        )
+                    )
+                } else {
+                    prefixes.add("contract_${tenant.id}_")
+                    prefixes.add("contract_expired_${tenant.id}_")
+                    tenantDao.updateTenant(
+                        tenant.copy(
+                            propertyId = null,
+                            unitId = null,
+                            linkedUnitIdsJoined = "",
+                            isActive = false
+                        )
+                    )
+                }
+            }
+
+            leaseGroupDao.getGroupIdsForPropertyOnce(property.id).forEach { groupId ->
+                leaseGroupDao.deleteCrossRefsForGroup(groupId)
+            }
+            leaseGroupDao.deleteGroupsForProperty(property.id)
+            propUnitIds.forEach { uid ->
+                val crossRefs = leaseGroupDao.getCrossRefsForUnitOnce(uid)
+                leaseGroupDao.deleteCrossRefsForUnit(uid)
+                crossRefs.map { it.leaseGroupId }.distinct().forEach { gid ->
+                    if (leaseGroupDao.countCrossRefsForGroupOnce(gid) == 0) {
+                        leaseGroupDao.deleteById(gid)
+                    }
+                }
+            }
+
+            val propertyInstallments = scheduledInstallmentDao.getAllInstallmentsOnce()
+                .filter { it.propertyId == property.id || (it.unitId != null && it.unitId in propUnitIds) }
+            for (inst in propertyInstallments) {
+                val txCount = paymentCollectionDao.countAnyForInstallmentOnce(inst.id)
+                if (inst.collectedHalalas == 0L && inst.status != InstallmentStatus.PAID.name && txCount == 0) {
+                    paymentDao.clearInstallmentReference(inst.id)
+                    scheduledInstallmentDao.deleteById(inst.id)
+                } else {
+                    scheduledInstallmentDao.updateInstallment(inst.copy(propertyId = null, unitId = null))
+                }
+            }
+
+            paymentCollectionDao.clearPropertyAndUnitForProperty(property.id)
+            propUnitIds.forEach { uid -> paymentCollectionDao.clearUnitReference(uid) }
+
+            val affectedSchedules = paymentScheduleDao.getAllSchedulesOnce()
+                .filter { it.propertyId == property.id || (it.unitId != null && it.unitId in propUnitIds) }
+            for (schedule in affectedSchedules) {
+                if (paymentScheduleDao.countInstallmentsForScheduleOnce(schedule.id) == 0) {
+                    paymentScheduleDao.deleteById(schedule.id)
+                } else {
+                    paymentScheduleDao.updateSchedule(
+                        schedule.copy(
+                            propertyId = if (schedule.propertyId == property.id) null else schedule.propertyId,
+                            unitId = if (schedule.unitId in propUnitIds) null else schedule.unitId,
+                            isActive = false
+                        )
+                    )
+                }
+            }
+
+            expenseDao.clearPropertyAndUnitForProperty(property.id)
+            legalActionDao.clearPropertyAndUnitForProperty(property.id)
+            marketingOfferDao.clearPropertyAndUnitForProperty(property.id)
+            marketingLeadDao.clearPropertyAndUnitForProperty(property.id)
+            importedAttachmentDao.clearPropertyAndUnitForProperty(property.id)
+            propUnitIds.forEach { uid ->
+                expenseDao.clearUnitReference(uid)
+                legalActionDao.clearUnitReference(uid)
+                marketingOfferDao.clearUnitReference(uid)
+                marketingLeadDao.clearDesiredUnitReference(uid)
+                marketingLeadDao.clearApprovedUnitReference(uid)
+                importedAttachmentDao.clearUnitReference(uid)
+                personUnitRoleDao.clearUnitReference(uid)
+            }
+
+            propertyDao.deleteProperty(property)
+            prefixes.distinct()
+        }
     }
 
     suspend fun saveUnitChecked(unit: UnitEntity): UnitSaveResult {
@@ -467,7 +615,98 @@ class PropertyRepository(
     }
 
     suspend fun deleteUnit(unit: UnitEntity) {
-        unitDao.deleteUnit(unit)
+        deleteUnitCollectingNotificationPrefixes(unit)
+    }
+
+    suspend fun deleteUnitCollectingNotificationPrefixes(unit: UnitEntity): List<String> {
+        return database.withTransaction {
+            val prefixes = mutableListOf("unit_maint_${unit.id}_")
+
+            val allTenants = tenantDao.getAllTenantsOnce()
+            for (tenant in allTenants) {
+                val holdsUnit = tenant.unitId == unit.id || unit.id in tenant.allUnitIds
+                if (!holdsUnit) continue
+
+                val remainingUnitIds = tenant.allUnitIds.filter { it != unit.id }
+                if (remainingUnitIds.isNotEmpty()) {
+                    val nextPrimaryId = remainingUnitIds.first()
+                    val nextPrimaryUnit = unitDao.getUnitById(nextPrimaryId)
+                    tenantDao.updateTenant(
+                        tenant.copy(
+                            unitId = nextPrimaryId,
+                            propertyId = nextPrimaryUnit?.propertyId ?: tenant.propertyId,
+                            linkedUnitIdsJoined = remainingUnitIds.joinToString(",")
+                        )
+                    )
+                } else {
+                    prefixes.add("contract_${tenant.id}_")
+                    prefixes.add("contract_expired_${tenant.id}_")
+                    tenantDao.updateTenant(
+                        tenant.copy(
+                            unitId = null,
+                            linkedUnitIdsJoined = "",
+                            isActive = false
+                        )
+                    )
+                }
+            }
+
+            val crossRefs = leaseGroupDao.getCrossRefsForUnitOnce(unit.id)
+            leaseGroupDao.deleteCrossRefsForUnit(unit.id)
+            crossRefs.map { it.leaseGroupId }.distinct().forEach { gid ->
+                if (leaseGroupDao.countCrossRefsForGroupOnce(gid) == 0) {
+                    leaseGroupDao.deleteById(gid)
+                }
+            }
+
+            val unitInstallments = scheduledInstallmentDao.getInstallmentsForUnitOnce(unit.id)
+            for (inst in unitInstallments) {
+                val txCount = paymentCollectionDao.countAnyForInstallmentOnce(inst.id)
+                if (inst.collectedHalalas == 0L && inst.status != InstallmentStatus.PAID.name && txCount == 0) {
+                    paymentDao.clearInstallmentReference(inst.id)
+                    scheduledInstallmentDao.deleteById(inst.id)
+                } else {
+                    scheduledInstallmentDao.updateInstallment(inst.copy(unitId = null))
+                }
+            }
+
+            val deletedUnpaidPaymentIds = mutableSetOf<Long>()
+            paymentDao.getAllPaymentsOnce()
+                .filter { it.unitId == unit.id }
+                .forEach { pay ->
+                    if (pay.statusEnum != PaymentStatus.PAID) {
+                        prefixes.add("pay_upcoming_${pay.id}_")
+                        prefixes.add("pay_due_${pay.id}_")
+                        prefixes.add("pay_overdue_${pay.id}_")
+                        deletedUnpaidPaymentIds.add(pay.id)
+                        paymentDao.deletePayment(pay)
+                    } else {
+                        paymentDao.updatePayment(pay.copy(unitId = null))
+                    }
+                }
+            stripDeletedPaymentIdsFromLegalActionsLocked(deletedUnpaidPaymentIds)
+
+            paymentCollectionDao.clearUnitReference(unit.id)
+
+            paymentScheduleDao.getSchedulesForUnitOnce(unit.id).forEach { schedule ->
+                if (paymentScheduleDao.countInstallmentsForScheduleOnce(schedule.id) == 0) {
+                    paymentScheduleDao.deleteById(schedule.id)
+                } else {
+                    paymentScheduleDao.updateSchedule(schedule.copy(unitId = null))
+                }
+            }
+
+            expenseDao.clearUnitReference(unit.id)
+            legalActionDao.clearUnitReference(unit.id)
+            marketingOfferDao.clearUnitReference(unit.id)
+            marketingLeadDao.clearDesiredUnitReference(unit.id)
+            marketingLeadDao.clearApprovedUnitReference(unit.id)
+            importedAttachmentDao.clearUnitReference(unit.id)
+            personUnitRoleDao.clearUnitReference(unit.id)
+
+            unitDao.deleteUnit(unit)
+            prefixes.distinct()
+        }
     }
 
     suspend fun saveTenantChecked(
@@ -862,7 +1101,10 @@ class PropertyRepository(
     }
 
     suspend fun deleteLegalAction(action: LegalActionEntity) {
-        legalActionDao.deleteLegalAction(action)
+        database.withTransaction {
+            legalActionEventDao.deleteEventsForAction(action.id)
+            legalActionDao.deleteLegalAction(action)
+        }
     }
 
     suspend fun deleteLegalActionEvent(event: LegalActionEventEntity) {
@@ -945,7 +1187,15 @@ class PropertyRepository(
     }
 
     suspend fun deleteTenant(tenant: TenantEntity) {
-        database.withTransaction {
+        deleteTenantCollectingNotificationPrefixes(tenant)
+    }
+
+    suspend fun deleteTenantCollectingNotificationPrefixes(tenant: TenantEntity): List<String> {
+        return database.withTransaction {
+            val prefixes = mutableListOf(
+                "contract_${tenant.id}_",
+                "contract_expired_${tenant.id}_"
+            )
             val otherActiveUnitIds = tenantDao.getAllTenantsOnce()
                 .asSequence()
                 .filter { it.id != tenant.id && it.isActive }
@@ -963,7 +1213,37 @@ class PropertyRepository(
                 leaseGroupDao.deleteCrossRefsForGroup(group.id)
                 leaseGroupDao.deleteLeaseGroup(group)
             }
+
+            paymentDao.getPaymentsForTenantOnce(tenant.id)
+                .filter { it.statusEnum != PaymentStatus.PAID }
+                .forEach { pay ->
+                    prefixes.add("pay_upcoming_${pay.id}_")
+                    prefixes.add("pay_due_${pay.id}_")
+                    prefixes.add("pay_overdue_${pay.id}_")
+                }
+            paymentDao.deleteUnpaidForTenant(tenant.id)
+            paymentDao.clearTenantReference(tenant.id)
+
+            val tenantInstallments = scheduledInstallmentDao.getInstallmentsForTenantOnce(tenant.id)
+            for (inst in tenantInstallments) {
+                val txCount = paymentCollectionDao.countAnyForInstallmentOnce(inst.id)
+                if (inst.collectedHalalas == 0L && inst.status != InstallmentStatus.PAID.name && txCount == 0) {
+                    paymentDao.clearInstallmentReference(inst.id)
+                    scheduledInstallmentDao.deleteById(inst.id)
+                } else {
+                    scheduledInstallmentDao.updateInstallment(
+                        inst.copy(tenantId = null, scheduleId = null)
+                    )
+                }
+            }
+
+            paymentCollectionDao.clearTenantReference(tenant.id)
+            contractScheduleAuditDao.clearTenantReference(tenant.id)
+            importedAttachmentDao.clearTenantReference(tenant.id)
+            marketingLeadDao.clearConvertedTenantReference(tenant.id)
+
             tenantDao.deleteTenant(tenant)
+            prefixes.distinct()
         }
     }
 
@@ -1497,7 +1777,7 @@ class PropertyRepository(
             }
         }
 
-        if (remainingToAllocate > 0L && totalHalalas == remainingToAllocate) {
+        if (remainingToAllocate > 0L) {
             val unallocatedKey = "UNIFIED_TX_${savedReceipt.id}_UNALLOC_$paidAt"
             if (paymentCollectionDao.getByTransactionKey(unallocatedKey) == null) {
                 paymentCollectionDao.insertCollection(
@@ -1528,7 +1808,37 @@ class PropertyRepository(
     }
 
     suspend fun deletePayment(payment: PaymentEntity) {
-        paymentDao.deletePayment(payment)
+        database.withTransaction {
+            val linkedCollections = paymentCollectionDao.getByLegacyPaymentIdOnce(payment.id)
+            val affectedInstallmentIds = linkedCollections.mapNotNull { it.installmentId }.toMutableSet()
+            payment.installmentId?.let { affectedInstallmentIds.add(it) }
+
+            linkedCollections.forEach { tx ->
+                paymentCollectionDao.deleteById(tx.id)
+            }
+            scheduledInstallmentDao.clearLegacyPaymentReference(payment.id)
+
+            val today = RiyadhDate.today()
+            val now = System.currentTimeMillis()
+            for (instId in affectedInstallmentIds) {
+                val inst = scheduledInstallmentDao.getByIdOnce(instId) ?: continue
+                val newSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(instId)
+                val resolved = InstallmentStatusAutoUpdater.resolveStatus(
+                    inst.toDomain().copy(collectedHalalas = newSum),
+                    today
+                )
+                scheduledInstallmentDao.updateInstallment(
+                    inst.copy(
+                        collectedHalalas = newSum,
+                        status = resolved.name,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+
+            stripDeletedPaymentIdsFromLegalActionsLocked(setOf(payment.id))
+            paymentDao.deletePayment(payment)
+        }
     }
 
     data class PaymentReversalResult(
@@ -3563,6 +3873,12 @@ class PropertyRepository(
     )
 
     suspend fun markNotificationRead(id: Long) = notificationLogDao.markRead(id)
+
+    suspend fun markNotificationReadByDedupKey(dedupKey: String) {
+        if (dedupKey.isNotBlank()) {
+            notificationLogDao.markReadByDedupKey(dedupKey)
+        }
+    }
 
     suspend fun markAllNotificationsRead() = notificationLogDao.markAllRead()
 

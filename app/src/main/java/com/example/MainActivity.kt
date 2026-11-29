@@ -137,16 +137,22 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var pendingNotificationRoute by mutableStateOf<String?>(null)
+    private var pendingNotificationDedupKey by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         NotificationChannelHelper.ensureChannels(this)
         pendingNotificationRoute = intent?.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE)
+        pendingNotificationDedupKey = intent?.getStringExtra(NotificationIntentExtras.EXTRA_DEDUP_KEY)
         setContent {
             EmeraldEstateRoot(
                 pendingNotificationRoute = pendingNotificationRoute,
-                onConsumeNotificationRoute = { pendingNotificationRoute = null }
+                pendingNotificationDedupKey = pendingNotificationDedupKey,
+                onConsumeNotificationRoute = {
+                    pendingNotificationRoute = null
+                    pendingNotificationDedupKey = null
+                }
             )
         }
     }
@@ -157,6 +163,9 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE)?.let { route ->
             pendingNotificationRoute = route
         }
+        intent.getStringExtra(NotificationIntentExtras.EXTRA_DEDUP_KEY)?.let { key ->
+            pendingNotificationDedupKey = key
+        }
     }
 }
 
@@ -164,6 +173,7 @@ class MainActivity : ComponentActivity() {
 fun EmeraldEstateRoot(
     viewModel: MainViewModel = viewModel(),
     pendingNotificationRoute: String? = null,
+    pendingNotificationDedupKey: String? = null,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -185,6 +195,7 @@ fun EmeraldEstateRoot(
         EmeraldEstateApp(
             viewModel = viewModel,
             pendingNotificationRoute = pendingNotificationRoute,
+            pendingNotificationDedupKey = pendingNotificationDedupKey,
             onConsumeNotificationRoute = onConsumeNotificationRoute
         )
     }
@@ -194,6 +205,7 @@ fun EmeraldEstateRoot(
 private fun EmeraldEstateApp(
     viewModel: MainViewModel,
     pendingNotificationRoute: String? = null,
+    pendingNotificationDedupKey: String? = null,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -328,6 +340,7 @@ private fun EmeraldEstateApp(
     var preselectedTenantIdForPayment by remember { mutableStateOf<Long?>(null) }
     var showPaymentForm by remember { mutableStateOf(false) }
     var pendingPaymentsForConfirmation by remember { mutableStateOf<List<PaymentEntity>>(emptyList()) }
+    var confirmPaymentErrorEvent by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var preselectedUnitIdForExpense by remember { mutableStateOf<Long?>(null) }
     var defaultExpenseCategory by remember { mutableStateOf(ExpenseCategory.MAINTENANCE) }
     var resumingExpenseDraft by remember { mutableStateOf<FormDraftEntity?>(null) }
@@ -389,9 +402,16 @@ private fun EmeraldEstateApp(
         }
     }
 
-    LaunchedEffect(pendingNotificationRoute, uiState.isReady, uiState.isUnlocked) {
+    LaunchedEffect(pendingPaymentsForConfirmation) {
+        if (pendingPaymentsForConfirmation.isEmpty()) {
+            confirmPaymentErrorEvent = null
+        }
+    }
+
+    LaunchedEffect(pendingNotificationRoute, pendingNotificationDedupKey, uiState.isReady, uiState.isUnlocked) {
         val target = pendingNotificationRoute
         if (target != null && uiState.isReady && uiState.isUnlocked) {
+            pendingNotificationDedupKey?.let { viewModel.markNotificationReadByDedupKey(it) }
             when (target) {
                 NavRoutes.DASHBOARD, NavRoutes.PROPERTIES, NavRoutes.FINANCIALS, NavRoutes.MORE -> navigateTab(target)
                 else -> navigateSubScreen(target)
@@ -1550,7 +1570,10 @@ private fun EmeraldEstateApp(
             currency = uiState.settings.currencySymbol,
             settings = uiState.settings,
             tenantPhone = targetTenantPhone,
-            onDismiss = { pendingPaymentsForConfirmation = emptyList() },
+            onDismiss = {
+                confirmPaymentErrorEvent = null
+                pendingPaymentsForConfirmation = emptyList()
+            },
             onConfirm = { sourcePayments, extraItems, isPartial, paidAmount, paymentMethod, notes, onResult ->
                 viewModel.confirmUnifiedPayment(
                     sourcePayments = sourcePayments,
@@ -1561,6 +1584,9 @@ private fun EmeraldEstateApp(
                     notes = notes,
                     onCompleted = { result ->
                         onResult(result.paidReceipt)
+                    },
+                    onError = { errorMsg ->
+                        confirmPaymentErrorEvent = System.currentTimeMillis() to errorMsg
                     }
                 )
             },
@@ -1587,7 +1613,8 @@ private fun EmeraldEstateApp(
                 viewModel.downloadSingleReceipt(receipt, tpl, docLang, asImage) { needSaf ->
                     launchSaveAsPicker(needSaf)
                 }
-            }
+            },
+            confirmErrorEvent = confirmPaymentErrorEvent
         )
     }
 

@@ -112,6 +112,8 @@ import com.example.localization.lLang
 import com.example.localization.localizeDefaultSystemText
 import com.example.localization.localizedLabel
 import com.example.localization.tr
+import com.example.domain.legal.LegalLinkBadgeState
+import com.example.domain.legal.LegalLinkLookup
 import com.example.domain.payments.PaymentSequenceInfo
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.receipts.DocumentLanguage
@@ -190,6 +192,19 @@ fun FinancialsScreen(
 
     val currency = uiState.settings.currencySymbol
     val metrics = uiState.metrics
+    val legalLookup = remember(
+        uiState.legalActions,
+        uiState.scheduledInstallments,
+        uiState.payments,
+        uiState.paymentCollectionTransactions
+    ) {
+        LegalLinkLookup(
+            legalActions = uiState.legalActions,
+            installments = uiState.scheduledInstallments,
+            payments = uiState.payments,
+            collections = uiState.paymentCollectionTransactions
+        )
+    }
 
     val debtPaymentsAll = remember(uiState.payments) {
         uiState.payments.filter { it.categoryEnum == PaymentCategory.DEBT }
@@ -461,6 +476,7 @@ fun FinancialsScreen(
                         payment = payment,
                         currency = currency,
                         installmentCode = instCode,
+                        legalLinkState = legalLookup.stateForPayment(payment.id),
                         isSelectionMode = isSelectionMode,
                         isSelected = payment.id in selectedIdSet,
                         onToggleSelect = { togglePaymentSelection(payment) },
@@ -597,6 +613,7 @@ fun FinancialsScreen(
                             payment = debt,
                             currency = currency,
                             installmentCode = instCode,
+                            legalLinkState = legalLookup.stateForPayment(debt.id),
                             isSelectionMode = isSelectionMode,
                             isSelected = debt.id in selectedIdSet,
                             onToggleSelect = { togglePaymentSelection(debt) },
@@ -631,6 +648,7 @@ fun FinancialsScreen(
                             payment = debt,
                             currency = currency,
                             installmentCode = instCode,
+                            legalLinkState = legalLookup.stateForPayment(debt.id),
                             isSelectionMode = isSelectionMode,
                             isSelected = false,
                             onToggleSelect = {},
@@ -906,6 +924,7 @@ private fun PaymentItemCard(
     payment: PaymentEntity,
     currency: String,
     installmentCode: String = "",
+    legalLinkState: LegalLinkBadgeState = LegalLinkBadgeState.NONE,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     onToggleSelect: () -> Unit = {},
@@ -1013,6 +1032,13 @@ private fun PaymentItemCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
+                    if (legalLinkState != LegalLinkBadgeState.NONE) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LegalLinkStatusBadge(
+                            state = legalLinkState,
+                            modifier = Modifier.testTag("payment_legal_link_badge_${payment.id}")
+                        )
+                    }
                 }
             }
 

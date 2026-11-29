@@ -85,6 +85,7 @@ import com.example.utils.ComprehensiveExcelReportGenerator
 import com.example.utils.ComprehensivePdfReportGenerator
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,6 +93,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -269,22 +271,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         LocalNotificationScheduler.ensurePeriodicWork(application)
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                repository.reclassifyLegacyFeeBondsSafely()
-            }
-            val initialSettings = repository.companySettings.first()
-            repository.seedDefaultTemplatesIfEmpty(initialSettings.languageCode)
-            repository.seedDefaultContactExportTemplateIfEmpty(initialSettings.languageCode)
-            if (initialSettings.hasCompletedOnboarding && !initialSettings.pinEnabled) {
-                _isUnlocked.value = true
-            }
-            if (initialSettings.hasCompletedOnboarding) {
+            try {
                 withContext(Dispatchers.IO) {
-                    LocalNotificationScheduler.syncAndDispatch(
-                        context = getApplication(),
-                        triggerSource = "app_init"
-                    )
+                    repository.reclassifyLegacyFeeBondsSafely()
+                    repository.refreshTimeDependentStatuses()
                 }
+                val initialSettings = repository.companySettings.first()
+                repository.seedDefaultTemplatesIfEmpty(initialSettings.languageCode)
+                repository.seedDefaultContactExportTemplateIfEmpty(initialSettings.languageCode)
+                if (initialSettings.hasCompletedOnboarding && !initialSettings.pinEnabled) {
+                    _isUnlocked.value = true
+                }
+                if (initialSettings.hasCompletedOnboarding) {
+                    withContext(Dispatchers.IO) {
+                        LocalNotificationScheduler.syncAndDispatch(
+                            context = getApplication(),
+                            triggerSource = "app_init"
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep initialization resilient so uiState can still emit safely.
             }
         }
     }
@@ -306,7 +315,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 context = app,
                 triggerSource = triggerSource
             )
-            LocalNotificationScheduler.enqueueImmediateSync(app)
         }
     }
 
@@ -454,7 +462,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val uiState: StateFlow<MainUiState> = combine(
         coreDataFlow,
-        repository.companySettings,
+        repository.companySettings.catch { emit(CompanySettings()) },
         _isUnlocked,
         _pinError,
         uiControlFlow
@@ -499,15 +507,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fun isSameMonth(millis: Long): Boolean =
             millis in monthStartMillis until nextMonthStartMillis
 
+        val now = System.currentTimeMillis()
+        val todayRiyadh = RiyadhDate.fromEpochMillis(now)
+        fun isEffectivelyOverdue(payment: PaymentEntity): Boolean =
+            payment.statusEnum == PaymentStatus.OVERDUE ||
+                (payment.statusEnum != PaymentStatus.PAID &&
+                    RiyadhDate.fromEpochMillis(payment.dueDateMillis) < todayRiyadh)
+
         val paid = payments.filter { it.statusEnum == PaymentStatus.PAID }
-        val pending = payments.filter { it.statusEnum == PaymentStatus.PENDING }
-        val overdue = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
+        val overdue = payments.filter { isEffectivelyOverdue(it) }
+        val pending = payments.filter { it.statusEnum != PaymentStatus.PAID && !isEffectivelyOverdue(it) }
 
         val monthlyCollected = paid
             .filter { isSameMonth(it.paidDateMillis ?: it.dueDateMillis) }
             .sumOf { it.amount }
         val monthlyDueOrOverdue = (pending + overdue)
-            .filter { isSameMonth(it.dueDateMillis) || it.statusEnum == PaymentStatus.OVERDUE }
+            .filter { isSameMonth(it.dueDateMillis) || isEffectivelyOverdue(it) }
             .sumOf { it.amount }
 
         val paidExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
@@ -521,7 +536,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val totalPending = pending.sumOf { it.amount }
         val totalOverdue = overdue.sumOf { it.amount }
 
-        val now = System.currentTimeMillis()
         val thirtyDaysMillis = 30L * 86_400_000L
         val activeTenants = tenants.filter { it.isActive }
         val expiringSoonCount = activeTenants.count {
@@ -559,7 +573,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(
             installments = bundle.scheduledInstallments.map { it.toDomain() },
             transactions = bundle.paymentCollectionTransactions.map { it.toDomain() },
-            today = RiyadhDate.today()
+            today = todayRiyadh
         )
         val paymentSequenceResolution = PaymentSequenceResolver.resolve(
             payments = payments,
@@ -609,7 +623,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Eagerly,
             initialValue = MainUiState()
         )
 
@@ -777,8 +791,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteProperty(property: PropertyEntity) {
         viewModelScope.launch {
-            repository.deleteProperty(property)
-            triggerNotificationResync(triggerSource = "delete_property")
+            val cancelPrefixes = repository.deletePropertyCollectingNotificationPrefixes(property)
+            triggerNotificationResync(cancelPrefixes = cancelPrefixes, triggerSource = "delete_property")
             _toastMessage.emit(m("تم حذف العقار", "Property deleted"))
         }
     }
@@ -827,8 +841,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteUnit(unit: UnitEntity) {
         viewModelScope.launch {
-            repository.deleteUnit(unit)
-            triggerNotificationResync(cancelPrefixes = listOf("unit_maint_${unit.id}_"), triggerSource = "delete_unit")
+            val cancelPrefixes = repository.deleteUnitCollectingNotificationPrefixes(unit)
+            triggerNotificationResync(cancelPrefixes = cancelPrefixes, triggerSource = "delete_unit")
             _toastMessage.emit(m("تم حذف الوحدة", "Unit deleted"))
         }
     }
@@ -900,11 +914,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTenant(tenant: TenantEntity) {
         viewModelScope.launch {
-            repository.deleteTenant(tenant)
-            triggerNotificationResync(
-                cancelPrefixes = listOf("contract_${tenant.id}_", "contract_expired_${tenant.id}_"),
-                triggerSource = "delete_tenant"
-            )
+            val cancelPrefixes = repository.deleteTenantCollectingNotificationPrefixes(tenant)
+            triggerNotificationResync(cancelPrefixes = cancelPrefixes, triggerSource = "delete_tenant")
             _toastMessage.emit(m("تم حذف سجل المستأجر وتحرير الوحدة", "Tenant record deleted and unit freed"))
         }
     }
@@ -968,43 +979,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         paidAmount: Double,
         paymentMethod: PaymentMethod,
         notes: String,
-        onCompleted: ((PropertyRepository.UnifiedPaymentConfirmationResult) -> Unit)? = null
+        onCompleted: ((PropertyRepository.UnifiedPaymentConfirmationResult) -> Unit)? = null,
+        onError: ((String) -> Unit)? = null
     ) {
-        if (sourcePayments.isEmpty()) return
+        if (sourcePayments.isEmpty()) {
+            onError?.invoke(
+                m("لا توجد سندات محددة لتأكيد السداد.", "No receipts selected for payment confirmation.")
+            )
+            return
+        }
         viewModelScope.launch {
-            val result = repository.confirmPaymentsUnified(
-                sourcePayments = sourcePayments,
-                extraItems = extraItems,
-                isPartial = isPartial,
-                paidAmount = paidAmount,
-                paymentMethod = paymentMethod,
-                userNotes = notes,
-                languageCode = lang()
-            )
-            val cancelPrefixes = sourcePayments.flatMap { p ->
-                listOf(
-                    "pay_upcoming_${p.id}_",
-                    "pay_due_${p.id}_",
-                    "pay_overdue_${p.id}_"
+            try {
+                val result = repository.confirmPaymentsUnified(
+                    sourcePayments = sourcePayments,
+                    extraItems = extraItems,
+                    isPartial = isPartial,
+                    paidAmount = paidAmount,
+                    paymentMethod = paymentMethod,
+                    userNotes = notes,
+                    languageCode = lang()
                 )
+                val cancelPrefixes = sourcePayments.flatMap { p ->
+                    listOf(
+                        "pay_upcoming_${p.id}_",
+                        "pay_due_${p.id}_",
+                        "pay_overdue_${p.id}_"
+                    )
+                }
+                triggerNotificationResync(
+                    cancelPrefixes = cancelPrefixes,
+                    triggerSource = "confirm_unified_payment"
+                )
+                val msg = if (result.createdDebt != null) {
+                    m(
+                        "تم إصدار الإيصال ${result.paidReceipt.receiptNumber} وإضافة المتبقي (${Formatters.formatAmount(result.createdDebt.amount, uiState.value.settings.currencySymbol)}) لقائمة المديونية",
+                        "Receipt ${result.paidReceipt.receiptNumber} issued and remaining balance (${Formatters.formatAmount(result.createdDebt.amount, uiState.value.settings.currencySymbol)}) added to Debts"
+                    )
+                } else {
+                    m(
+                        "تم تأكيد السداد وإصدار الإيصال رقم ${result.paidReceipt.receiptNumber}",
+                        "Payment confirmed and receipt #${result.paidReceipt.receiptNumber} issued"
+                    )
+                }
+                _toastMessage.emit(msg)
+                onCompleted?.invoke(result)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val errorMsg = m(
+                    "تعذر تأكيد السداد، يرجى المحاولة مرة أخرى.",
+                    "Could not confirm payment. Please try again."
+                )
+                _toastMessage.emit(errorMsg)
+                onError?.invoke(t.localizedMessage?.takeIf { it.isNotBlank() } ?: errorMsg)
             }
-            triggerNotificationResync(
-                cancelPrefixes = cancelPrefixes,
-                triggerSource = "confirm_unified_payment"
-            )
-            val msg = if (result.createdDebt != null) {
-                m(
-                    "تم إصدار الإيصال ${result.paidReceipt.receiptNumber} وإضافة المتبقي (${Formatters.formatAmount(result.createdDebt.amount, uiState.value.settings.currencySymbol)}) لقائمة المديونية",
-                    "Receipt ${result.paidReceipt.receiptNumber} issued and remaining balance (${Formatters.formatAmount(result.createdDebt.amount, uiState.value.settings.currencySymbol)}) added to Debts"
-                )
-            } else {
-                m(
-                    "تم تأكيد السداد وإصدار الإيصال رقم ${result.paidReceipt.receiptNumber}",
-                    "Payment confirmed and receipt #${result.paidReceipt.receiptNumber} issued"
-                )
-            }
-            _toastMessage.emit(msg)
-            onCompleted?.invoke(result)
         }
     }
 
@@ -1661,6 +1689,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 withContext(Dispatchers.IO) {
                     LocalNotificationScheduler.cancelScheduledAlarm(app)
+                    LocalNotificationScheduler.cancelAllSystemNotifications(app)
                 }
                 _toastMessage.emit(m("تم إيقاف الإشعارات المحلية", "Local notifications turned off"))
             }
@@ -1731,6 +1760,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun markNotificationRead(id: Long) {
         viewModelScope.launch {
             repository.markNotificationRead(id)
+        }
+    }
+
+    fun markNotificationReadByDedupKey(dedupKey: String) {
+        if (dedupKey.isBlank()) return
+        viewModelScope.launch {
+            repository.markNotificationReadByDedupKey(dedupKey)
         }
     }
 
@@ -2082,6 +2118,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.clearAllData()
             withContext(Dispatchers.IO) {
                 LocalNotificationScheduler.cancelScheduledAlarm(getApplication())
+                LocalNotificationScheduler.cancelAllSystemNotifications(getApplication())
             }
             _toastMessage.emit(m("تم مسح جميع البيانات", "All portfolio data cleared"))
         }
@@ -2092,6 +2129,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.wipeAllDataAndAccounts()
             withContext(Dispatchers.IO) {
                 LocalNotificationScheduler.cancelScheduledAlarm(getApplication())
+                LocalNotificationScheduler.cancelAllSystemNotifications(getApplication())
             }
             _isUnlocked.value = false
             _pinError.value = null

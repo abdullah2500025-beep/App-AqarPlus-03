@@ -99,6 +99,7 @@ import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.computeLegalLinkedDuesSummary
+import com.example.domain.legal.LegalLinkBadgeState
 import com.example.localization.formatUnitDisplayNumber
 import com.example.localization.lLang
 import com.example.localization.localizedLabel
@@ -1794,5 +1795,31 @@ fun LegalTimelineEventDialog(
                 showFollowUpPicker = false
             }
         )
+    }
+}
+
+@Composable
+fun LegalLinkStatusBadge(
+    state: LegalLinkBadgeState,
+    modifier: Modifier = Modifier
+) {
+    if (state == LegalLinkBadgeState.NONE) return
+    val colors = AppColors.current
+    when (state) {
+        LegalLinkBadgeState.ACTIVE -> StatusPill(
+            text = tr("مرتبط بإجراء قانوني", "Linked to Legal"),
+            containerColor = colors.amberBackground,
+            contentColor = colors.amberText,
+            borderColor = colors.amberBorder,
+            modifier = modifier
+        )
+        LegalLinkBadgeState.CLOSED_ONLY -> StatusPill(
+            text = tr("إجراء قانوني مغلق", "Closed Legal"),
+            containerColor = colors.surfaceSubtle,
+            contentColor = colors.textMuted,
+            borderColor = colors.border,
+            modifier = modifier
+        )
+        LegalLinkBadgeState.NONE -> Unit
     }
 }

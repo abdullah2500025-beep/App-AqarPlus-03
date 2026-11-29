@@ -163,6 +163,36 @@ interface PaymentDao {
     @Delete
     suspend fun deletePayment(payment: PaymentEntity)
 
+    @Query("SELECT id FROM payments WHERE propertyId = :propertyId")
+    suspend fun getIdsForPropertyOnce(propertyId: Long): List<Long>
+
+    @Query("SELECT id FROM payments WHERE unitId = :unitId")
+    suspend fun getIdsForUnitOnce(unitId: Long): List<Long>
+
+    @Query("SELECT id FROM payments WHERE tenantId = :tenantId")
+    suspend fun getIdsForTenantOnce(tenantId: Long): List<Long>
+
+    @Query("DELETE FROM payments WHERE propertyId = :propertyId AND status != 'PAID'")
+    suspend fun deleteUnpaidForProperty(propertyId: Long)
+
+    @Query("UPDATE payments SET propertyId = NULL, unitId = NULL WHERE propertyId = :propertyId")
+    suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
+
+    @Query("DELETE FROM payments WHERE unitId = :unitId AND status != 'PAID'")
+    suspend fun deleteUnpaidForUnit(unitId: Long)
+
+    @Query("UPDATE payments SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
+
+    @Query("UPDATE payments SET tenantId = NULL WHERE tenantId = :tenantId")
+    suspend fun clearTenantReference(tenantId: Long)
+
+    @Query("UPDATE payments SET installmentId = NULL WHERE installmentId = :installmentId")
+    suspend fun clearInstallmentReference(installmentId: Long)
+
+    @Query("UPDATE payments SET installmentId = NULL WHERE tenantId = :tenantId")
+    suspend fun clearInstallmentReferenceForTenant(tenantId: Long)
+
     @Query("DELETE FROM payments WHERE tenantId = :tenantId AND status != 'PAID'")
     suspend fun deleteUnpaidForTenant(tenantId: Long)
 
@@ -202,6 +232,12 @@ interface ExpenseDao {
     @Delete
     suspend fun deleteExpense(expense: ExpenseEntity)
 
+    @Query("UPDATE expenses SET propertyId = NULL, unitId = NULL WHERE propertyId = :propertyId")
+    suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
+
+    @Query("UPDATE expenses SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
+
     @Query("DELETE FROM expenses")
     suspend fun deleteAll()
 }
@@ -225,6 +261,12 @@ interface MarketingOfferDao {
 
     @Delete
     suspend fun deleteOffer(offer: MarketingOfferEntity)
+
+    @Query("UPDATE marketing_offers SET propertyId = NULL, unitId = NULL WHERE propertyId = :propertyId")
+    suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
+
+    @Query("UPDATE marketing_offers SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
 
     @Query("DELETE FROM marketing_offers")
     suspend fun deleteAll()
@@ -252,6 +294,18 @@ interface MarketingLeadDao {
 
     @Delete
     suspend fun deleteLead(lead: MarketingLeadEntity)
+
+    @Query("UPDATE marketing_leads SET propertyId = NULL, unitId = NULL, convertedUnitId = NULL, desiredUnitIdsJoined = '' WHERE propertyId = :propertyId")
+    suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
+
+    @Query("UPDATE marketing_leads SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearDesiredUnitReference(unitId: Long)
+
+    @Query("UPDATE marketing_leads SET convertedUnitId = NULL WHERE convertedUnitId = :unitId")
+    suspend fun clearApprovedUnitReference(unitId: Long)
+
+    @Query("UPDATE marketing_leads SET convertedTenantId = NULL WHERE convertedTenantId = :tenantId")
+    suspend fun clearConvertedTenantReference(tenantId: Long)
 
     @Query("DELETE FROM marketing_leads")
     suspend fun deleteAll()
@@ -397,6 +451,9 @@ interface NotificationLogDao {
     @Query("UPDATE notification_logs SET isRead = 1 WHERE id = :id")
     suspend fun markRead(id: Long)
 
+    @Query("UPDATE notification_logs SET isRead = 1 WHERE dedupKey = :dedupKey")
+    suspend fun markReadByDedupKey(dedupKey: String)
+
     @Query("UPDATE notification_logs SET isRead = 1 WHERE isDismissed = 0")
     suspend fun markAllRead()
 
@@ -463,6 +520,24 @@ interface LeaseGroupDao {
     @Query("DELETE FROM lease_groups")
     suspend fun deleteAllGroups()
 
+    @Query("SELECT id FROM lease_groups WHERE propertyId = :propertyId")
+    suspend fun getGroupIdsForPropertyOnce(propertyId: Long): List<Long>
+
+    @Query("DELETE FROM lease_groups WHERE propertyId = :propertyId")
+    suspend fun deleteGroupsForProperty(propertyId: Long)
+
+    @Query("SELECT * FROM lease_group_units WHERE unitId = :unitId")
+    suspend fun getCrossRefsForUnitOnce(unitId: Long): List<LeaseGroupUnitCrossRef>
+
+    @Query("SELECT COUNT(*) FROM lease_group_units WHERE leaseGroupId = :leaseGroupId")
+    suspend fun countCrossRefsForGroupOnce(leaseGroupId: Long): Int
+
+    @Query("DELETE FROM lease_group_units WHERE unitId = :unitId")
+    suspend fun deleteCrossRefsForUnit(unitId: Long)
+
+    @Query("DELETE FROM lease_groups WHERE id = :leaseGroupId")
+    suspend fun deleteById(leaseGroupId: Long)
+
     @Query("DELETE FROM lease_groups")
     suspend fun deleteAllLeaseGroups()
 }
@@ -504,6 +579,8 @@ interface PersonUnitRoleDao {
 
     @Query("DELETE FROM person_unit_roles")
     suspend fun deleteAll()
+    @Query("UPDATE person_unit_roles SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
 }
 
 @Dao
@@ -531,6 +608,15 @@ interface ImportedAttachmentDao {
 
     @Query("UPDATE imported_attachments SET propertyId = :targetPropertyId WHERE propertyId = :oldPropertyId")
     suspend fun reassignProperty(oldPropertyId: Long, targetPropertyId: Long)
+
+    @Query("UPDATE imported_attachments SET propertyId = NULL, unitId = NULL WHERE propertyId = :propertyId")
+    suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
+
+    @Query("UPDATE imported_attachments SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
+
+    @Query("UPDATE imported_attachments SET tenantId = NULL WHERE tenantId = :tenantId")
+    suspend fun clearTenantReference(tenantId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAttachment(attachment: ImportedAttachmentEntity): Long
@@ -681,6 +767,24 @@ interface PaymentScheduleDao {
     @Update
     suspend fun updateSchedule(schedule: PaymentScheduleEntity)
 
+    @Query("SELECT * FROM payment_schedules WHERE propertyId = :propertyId")
+    suspend fun getSchedulesForPropertyOnce(propertyId: Long): List<PaymentScheduleEntity>
+
+    @Query("SELECT * FROM payment_schedules WHERE unitId = :unitId")
+    suspend fun getSchedulesForUnitOnce(unitId: Long): List<PaymentScheduleEntity>
+
+    @Query("SELECT COUNT(*) FROM scheduled_installments WHERE scheduleId = :scheduleId")
+    suspend fun countInstallmentsForScheduleOnce(scheduleId: Long): Int
+
+    @Query("UPDATE payment_schedules SET propertyId = NULL, unitId = NULL WHERE id = :scheduleId")
+    suspend fun clearPropertyAndUnitById(scheduleId: Long)
+
+    @Query("UPDATE payment_schedules SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
+
+    @Query("DELETE FROM payment_schedules WHERE id = :scheduleId")
+    suspend fun deleteById(scheduleId: Long)
+
     @Query("DELETE FROM payment_schedules")
     suspend fun deleteAll()
 }
@@ -716,6 +820,27 @@ interface ScheduledInstallmentDao {
 
     @Update
     suspend fun updateInstallment(installment: ScheduledInstallmentEntity)
+
+    @Query("SELECT * FROM scheduled_installments WHERE propertyId = :propertyId")
+    suspend fun getInstallmentsForPropertyOnce(propertyId: Long): List<ScheduledInstallmentEntity>
+
+    @Query("SELECT * FROM scheduled_installments WHERE unitId = :unitId")
+    suspend fun getInstallmentsForUnitOnce(unitId: Long): List<ScheduledInstallmentEntity>
+
+    @Query("UPDATE scheduled_installments SET propertyId = NULL, unitId = NULL WHERE propertyId = :propertyId")
+    suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
+
+    @Query("UPDATE scheduled_installments SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
+
+    @Query("UPDATE scheduled_installments SET tenantId = NULL WHERE tenantId = :tenantId")
+    suspend fun clearTenantReference(tenantId: Long)
+
+    @Query("UPDATE scheduled_installments SET legacyPaymentId = NULL WHERE legacyPaymentId = :legacyPaymentId")
+    suspend fun clearLegacyPaymentReference(legacyPaymentId: Long)
+
+    @Query("DELETE FROM scheduled_installments WHERE id = :id")
+    suspend fun deleteById(id: Long)
 
     @Query("DELETE FROM scheduled_installments")
     suspend fun deleteAll()
@@ -756,6 +881,18 @@ interface PaymentCollectionDao {
     @Update
     suspend fun updateCollection(tx: PaymentCollectionTransactionEntity)
 
+    @Query("SELECT COUNT(*) FROM payment_collection_transactions WHERE installmentId = :installmentId")
+    suspend fun countAnyForInstallmentOnce(installmentId: Long): Int
+
+    @Query("UPDATE payment_collection_transactions SET propertyId = NULL, unitId = NULL WHERE propertyId = :propertyId")
+    suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
+
+    @Query("UPDATE payment_collection_transactions SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
+
+    @Query("UPDATE payment_collection_transactions SET tenantId = NULL WHERE tenantId = :tenantId")
+    suspend fun clearTenantReference(tenantId: Long)
+
     @Query("DELETE FROM payment_collection_transactions")
     suspend fun deleteAll()
 }
@@ -774,6 +911,9 @@ interface ContractScheduleAuditDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLogs(logs: List<ContractScheduleAuditLogEntity>)
 
+    @Query("UPDATE contract_schedule_audit_logs SET tenantId = NULL WHERE tenantId = :tenantId")
+    suspend fun clearTenantReference(tenantId: Long)
+
     @Query("DELETE FROM contract_schedule_audit_logs")
     suspend fun deleteAll()
 }
@@ -791,6 +931,12 @@ interface LegalActionDao {
 
     @Query("SELECT * FROM legal_actions WHERE id = :id LIMIT 1")
     suspend fun getByIdOnce(id: Long): LegalActionEntity?
+
+    @Query("UPDATE legal_actions SET propertyId = NULL, unitId = NULL WHERE propertyId = :propertyId")
+    suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
+
+    @Query("UPDATE legal_actions SET unitId = NULL WHERE unitId = :unitId")
+    suspend fun clearUnitReference(unitId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLegalAction(action: LegalActionEntity): Long

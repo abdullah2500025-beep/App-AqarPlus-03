@@ -156,7 +156,8 @@ fun PaymentConfirmationSheet(
     remainingBalanceAmount: Double = 0.0,
     activeEmployeeName: String = "",
     onShareReceiptWithOptions: ((PaymentEntity, ReceiptTemplateType, DocumentLanguage, Boolean) -> Unit)? = null,
-    onDownloadReceiptWithOptions: ((PaymentEntity, ReceiptTemplateType, DocumentLanguage, Boolean) -> Unit)? = null
+    onDownloadReceiptWithOptions: ((PaymentEntity, ReceiptTemplateType, DocumentLanguage, Boolean) -> Unit)? = null,
+    confirmErrorEvent: Pair<Long, String>? = null
 ) {
     if (payments.isEmpty()) return
     val colors = AppColors.current
@@ -188,6 +189,20 @@ fun PaymentConfirmationSheet(
     var selectedMethod by remember(primary.id) { mutableStateOf(primary.methodEnum) }
     var notesInput by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(confirmErrorEvent) {
+        confirmErrorEvent?.let { (_, msg) ->
+            isSubmitting = false
+            validationError = msg
+        }
+    }
+
+    LaunchedEffect(payments) {
+        if (stage == PaymentConfirmationStage.FORM) {
+            isSubmitting = false
+            validationError = null
+        }
+    }
 
     val parsedPartial = partialAmountInput.trim().replace(',', '.').toDoubleOrNull()
     val effectivePaid = if (isPartial) {
@@ -747,6 +762,7 @@ fun PaymentConfirmationSheet(
                                         validationError = lLang(lang, "إجمالي المبلغ يجب أن يكون أكبر من صفر.", "Total amount must be greater than zero.")
                                         return@Button
                                     }
+                                    validationError = null
                                     isSubmitting = true
                                     SoundEffects.playPaymentSound(context)
                                     val submittedSources = payments.toList()

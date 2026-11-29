@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -99,6 +100,7 @@ object NotificationChannelHelper {
                 description = category.localizedDescription(languageCode)
                 enableVibration(true)
                 setShowBadge(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
         }
         manager.createNotificationChannels(channels)
@@ -148,6 +150,7 @@ object AndroidSystemNotificationPoster : SystemNotificationPoster {
             .setColor(ACCENT_COLOR_EMERALD)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(priority)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setWhen(item.triggerAtMillis)

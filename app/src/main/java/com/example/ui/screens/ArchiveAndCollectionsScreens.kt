@@ -84,6 +84,8 @@ import com.example.data.local.PaymentMethod
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyCardColor
 import com.example.data.local.TenantEntity
+import com.example.domain.legal.LegalLinkBadgeState
+import com.example.domain.legal.LegalLinkLookup
 import com.example.domain.receipts.DocumentLanguage
 import com.example.domain.receipts.ReceiptContextResolver
 import com.example.domain.receipts.ReceiptTemplateType
@@ -667,6 +669,19 @@ fun ExpectedCollectionsScreen(
     val currency = uiState.settings.currencySymbol
     val metrics = uiState.metrics
     val listState = rememberLazyListState()
+    val legalLookup = remember(
+        uiState.legalActions,
+        uiState.scheduledInstallments,
+        uiState.payments,
+        uiState.paymentCollectionTransactions
+    ) {
+        LegalLinkLookup(
+            legalActions = uiState.legalActions,
+            installments = uiState.scheduledInstallments,
+            payments = uiState.payments,
+            collections = uiState.paymentCollectionTransactions
+        )
+    }
 
     var showPaidReceipts by rememberSaveable { mutableStateOf(false) }
     var paidSortOrder by rememberSaveable { mutableStateOf(PaidReceiptSortOrder.NEWEST_PAID) }
@@ -927,6 +942,14 @@ fun ExpectedCollectionsScreen(
                                     Text(Formatters.formatAmount(payment.amount, currency), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
                                     Spacer(modifier = Modifier.height(4.dp))
                                     PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
+                                    val expectedLegalState = legalLookup.stateForPayment(payment.id)
+                                    if (expectedLegalState != LegalLinkBadgeState.NONE) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        LegalLinkStatusBadge(
+                                            state = expectedLegalState,
+                                            modifier = Modifier.testTag("expected_payment_legal_link_badge_${payment.id}")
+                                        )
+                                    }
                                 }
                             }
 
@@ -1209,6 +1232,14 @@ fun ExpectedCollectionsScreen(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
+                                    val paidLegalState = legalLookup.stateForPayment(payment.id)
+                                    if (paidLegalState != LegalLinkBadgeState.NONE) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        LegalLinkStatusBadge(
+                                            state = paidLegalState,
+                                            modifier = Modifier.testTag("paid_payment_legal_link_badge_${payment.id}")
+                                        )
+                                    }
                                 }
                             }
 

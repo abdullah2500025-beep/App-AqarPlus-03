@@ -18,7 +18,12 @@ import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
 import com.example.data.local.buildActiveTenantByUnitMap
+import com.example.data.local.toDomain
+import com.example.domain.payments.InstallmentApprovalState
+import com.example.domain.payments.InstallmentStatus
+import com.example.domain.payments.InstallmentStatusAutoUpdater
 import com.example.domain.payments.PaymentSequenceResolution
+import com.example.domain.payments.RiyadhDate
 import com.example.domain.receipts.DocumentFormattingContext
 import com.example.domain.receipts.DocumentLanguage
 import java.text.DateFormatSymbols
@@ -406,9 +411,14 @@ object ReportsAnalyticsEngine {
             filter.contains(la.actionDateMillis, range)
         }
 
+        val todayRiyadh = RiyadhDate.fromEpochMillis(now)
+        fun PaymentEntity.isEffectivelyOverdue(): Boolean =
+            statusEnum == PaymentStatus.OVERDUE ||
+                (statusEnum != PaymentStatus.PAID && RiyadhDate.fromEpochMillis(dueDateMillis) < todayRiyadh)
+
         val paidPayments = filteredPayments.filter { it.statusEnum == PaymentStatus.PAID }
-        val pendingPayments = filteredPayments.filter { it.statusEnum == PaymentStatus.PENDING }
-        val overduePayments = filteredPayments.filter { it.statusEnum == PaymentStatus.OVERDUE }
+        val overduePayments = filteredPayments.filter { it.isEffectivelyOverdue() }
+        val pendingPayments = filteredPayments.filter { it.statusEnum != PaymentStatus.PAID && !it.isEffectivelyOverdue() }
 
         val collectedTotal = paidPayments.sumOf { it.amount }
         val pendingTotal = pendingPayments.sumOf { it.amount }
@@ -485,8 +495,8 @@ object ReportsAnalyticsEngine {
 
             val propPayments = filteredPayments.filter { it.propertyId == prop.id }
             val propCollected = propPayments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
-            val propPending = propPayments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
-            val propOverdue = propPayments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
+            val propOverdue = propPayments.filter { it.isEffectivelyOverdue() }.sumOf { it.amount }
+            val propPending = propPayments.filter { it.statusEnum != PaymentStatus.PAID && !it.isEffectivelyOverdue() }.sumOf { it.amount }
 
             val propExpenseList = filteredExpenses.filter { it.propertyId == prop.id }
             val propExpenses = propExpenseList.sumOf { it.amount }
@@ -587,12 +597,18 @@ object ReportsAnalyticsEngine {
 
         val instBySchedule = scheduledInstallments.groupBy { it.scheduleId }
         val installmentPlans = paymentSchedules.map { schedule ->
-            val list = instBySchedule[schedule.id].orEmpty()
-            val paidCount = list.count { it.status == "PAID" }
-            val partialCount = list.count { it.status == "PARTIAL" }
-            val overdueCount = list.count { it.status == "OVERDUE" }
-            val scheduledOrDueCount = list.count {
-                it.status == "SCHEDULED" || it.status == "DUE_TODAY"
+            val list = instBySchedule[schedule.id].orEmpty().filter {
+                it.status != InstallmentStatus.CANCELLED.name &&
+                    it.approvalState != InstallmentApprovalState.PENDING_REVIEW.name
+            }
+            val resolvedStatuses = list.map { inst ->
+                InstallmentStatusAutoUpdater.resolveStatus(inst.toDomain(), todayRiyadh)
+            }
+            val paidCount = resolvedStatuses.count { it == InstallmentStatus.PAID }
+            val partialCount = resolvedStatuses.count { it == InstallmentStatus.PARTIALLY_PAID }
+            val overdueCount = resolvedStatuses.count { it == InstallmentStatus.OVERDUE }
+            val scheduledOrDueCount = resolvedStatuses.count {
+                it == InstallmentStatus.SCHEDULED || it == InstallmentStatus.DUE
             }
             val expected = list.sumOf { it.expectedHalalas } / 100.0
             val collected = list.sumOf { it.collectedHalalas } / 100.0
@@ -618,13 +634,17 @@ object ReportsAnalyticsEngine {
 
         val tenantBalances = tenants.mapNotNull { tenant ->
             val tPayments = filteredPayments.filter { it.tenantId == tenant.id }
-            val tInst = scheduledInstallments.filter { it.tenantId == tenant.id }
+            val tInst = scheduledInstallments.filter {
+                it.tenantId == tenant.id && it.status != InstallmentStatus.CANCELLED.name
+            }
             if (tPayments.isEmpty() && tInst.isEmpty() && !tenant.isActive) return@mapNotNull null
             val tCollected = tPayments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
-            val tPending = tPayments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
-            val tOverdue = tPayments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
+            val tOverdue = tPayments.filter { it.isEffectivelyOverdue() }.sumOf { it.amount }
+            val tPending = tPayments.filter { it.statusEnum != PaymentStatus.PAID && !it.isEffectivelyOverdue() }.sumOf { it.amount }
             val tUnpaid = tPending + tOverdue
-            val paidInstCount = tInst.count { it.status == "PAID" }
+            val paidInstCount = tInst.count {
+                InstallmentStatusAutoUpdater.resolveStatus(it.toDomain(), todayRiyadh) == InstallmentStatus.PAID
+            }
             TenantBalanceRow(
                 tenant = tenant,
                 propertyName = tenant.propertyId?.let { propById[it]?.name }.orEmpty(),
@@ -783,14 +803,24 @@ object ReportsAnalyticsEngine {
     private fun buildAgingBuckets(payments: List<PaymentEntity>, nowMillis: Long): List<AgingBucketRow> {
         val unpaid = payments.filter { it.statusEnum != PaymentStatus.PAID }
         val totalUnpaid = unpaid.sumOf { it.amount }.takeIf { it > 0.0 } ?: 1.0
+        val today = RiyadhDate.fromEpochMillis(nowMillis)
+        val todayStartMillis = today.toStartOfDayMillis()
 
-        val notDue = unpaid.filter { it.dueDateMillis >= nowMillis && it.statusEnum != PaymentStatus.OVERDUE }
-        val pastDue = unpaid.filter { it.dueDateMillis < nowMillis || it.statusEnum == PaymentStatus.OVERDUE }
+        val pastDue = unpaid.filter {
+            it.statusEnum == PaymentStatus.OVERDUE || RiyadhDate.fromEpochMillis(it.dueDateMillis) < today
+        }
+        val pastDueIds = pastDue.mapTo(HashSet()) { it.id }
+        val notDue = unpaid.filter { it.id !in pastDueIds }
 
-        val b0To30 = pastDue.filter { ((nowMillis - it.dueDateMillis).coerceAtLeast(0L)) <= 30L * DAY_MS }
-        val b31To60 = pastDue.filter { (nowMillis - it.dueDateMillis) in (30L * DAY_MS + 1L)..(60L * DAY_MS) }
-        val b61To90 = pastDue.filter { (nowMillis - it.dueDateMillis) in (60L * DAY_MS + 1L)..(90L * DAY_MS) }
-        val b90Plus = pastDue.filter { (nowMillis - it.dueDateMillis) > 90L * DAY_MS }
+        fun overdueElapsedMillis(p: PaymentEntity): Long {
+            val dueStart = RiyadhDate.fromEpochMillis(p.dueDateMillis).toStartOfDayMillis()
+            return (todayStartMillis - dueStart).coerceAtLeast(0L)
+        }
+
+        val b0To30 = pastDue.filter { overdueElapsedMillis(it) <= 30L * DAY_MS }
+        val b31To60 = pastDue.filter { overdueElapsedMillis(it) in (30L * DAY_MS + 1L)..(60L * DAY_MS) }
+        val b61To90 = pastDue.filter { overdueElapsedMillis(it) in (60L * DAY_MS + 1L)..(90L * DAY_MS) }
+        val b90Plus = pastDue.filter { overdueElapsedMillis(it) > 90L * DAY_MS }
 
         fun row(bucket: AgingBucket, list: List<PaymentEntity>): AgingBucketRow {
             val amount = list.sumOf { it.amount }

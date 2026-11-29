@@ -136,6 +136,8 @@ import com.example.data.local.PropertyCardColor
 import com.example.data.local.ResponsiblePersonDraft
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitPersonRole
+import com.example.domain.legal.LegalLinkBadgeState
+import com.example.domain.legal.LegalLinkLookup
 import com.example.domain.payments.BondClassification
 import com.example.domain.payments.PaymentBondClassifier
 import com.example.ui.MainUiState
@@ -321,8 +323,18 @@ fun TenantDetailScreen(
     val tenantLegalEvents = remember(uiState.legalActionEvents, tenant.id) {
         uiState.legalActionEvents.filter { it.tenantId == tenant.id }
     }
-    val linkedPaymentIdsToLegal = remember(tenantLegalActions) {
-        tenantLegalActions.flatMap { it.linkedPaymentIds }.toSet()
+    val legalLookup = remember(
+        tenantLegalActions,
+        uiState.scheduledInstallments,
+        uiState.payments,
+        uiState.paymentCollectionTransactions
+    ) {
+        LegalLinkLookup(
+            legalActions = tenantLegalActions,
+            installments = uiState.scheduledInstallments,
+            payments = uiState.payments,
+            collections = uiState.paymentCollectionTransactions
+        )
     }
 
     val now = System.currentTimeMillis()
@@ -1875,7 +1887,7 @@ fun TenantDetailScreen(
                     lang = lang,
                     isSelectionMode = isSelectionMode,
                     isSelected = pay.statusEnum != PaymentStatus.PAID && pay.id in selectedPaymentIds,
-                    isLinkedToLegal = pay.id in linkedPaymentIdsToLegal,
+                    legalLinkState = legalLookup.stateForPayment(pay.id),
                     onToggleSelection = { toggleSelectionForPayment(pay) },
                     onMarkPaymentPaid = { onMarkPaymentPaid(pay) },
                     onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) }
@@ -2003,6 +2015,7 @@ fun TenantDetailScreen(
                                 val displayPeriod = if (inst.periodIndex > 0) inst.periodIndex else idx + 1
                                 val defaultTitle = if (lang == "en") "Payment #$displayPeriod" else "الدفعة #$displayPeriod"
                                 val displayTitle = inst.title.ifBlank { defaultTitle }
+                                val instLegalState = legalLookup.stateForInstallment(inst.id)
 
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -2027,6 +2040,7 @@ fun TenantDetailScreen(
                                             val (pillBg, pillFg, pillLabel) = when (inst.status) {
                                                 "PAID" -> Triple(colors.successBg, colors.successText, tr("مسدد", "Paid"))
                                                 "PARTIALLY_PAID" -> Triple(colors.amberBackground, colors.amberText, tr("مدفوع جزئياً", "Partially Paid"))
+                                                "DUE" -> Triple(colors.amberBackground, colors.amberText, tr("مستحق اليوم", "Due Today"))
                                                 "OVERDUE" -> Triple(colors.errorContainer, colors.error, tr("متأخر", "Overdue"))
                                                 "PENDING_REVIEW" -> Triple(colors.primaryAccent.copy(alpha = 0.15f), colors.primaryAccent, tr("قيد المراجعة", "Under Review"))
                                                 else -> Triple(colors.canvasBg, colors.textMuted, tr("مجدول", "Scheduled"))
@@ -2048,6 +2062,12 @@ fun TenantDetailScreen(
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold,
                                                 color = colors.primaryAccent
+                                            )
+                                        }
+                                        if (instLegalState != LegalLinkBadgeState.NONE) {
+                                            LegalLinkStatusBadge(
+                                                state = instLegalState,
+                                                modifier = Modifier.testTag("installment_legal_link_badge_${inst.id}")
                                             )
                                         }
                                         if (instCollected > 0.0 && remaining > 0.0) {
@@ -2162,7 +2182,7 @@ fun TenantDetailScreen(
                         lang = lang,
                         isSelectionMode = isSelectionMode,
                         isSelected = pay.statusEnum != PaymentStatus.PAID && pay.id in selectedPaymentIds,
-                        isLinkedToLegal = pay.id in linkedPaymentIdsToLegal,
+                        legalLinkState = legalLookup.stateForPayment(pay.id),
                         onToggleSelection = { toggleSelectionForPayment(pay) },
                         onMarkPaymentPaid = { onMarkPaymentPaid(pay) },
                         onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) }
@@ -2963,7 +2983,7 @@ private fun TenantPaymentBondCard(
     lang: String,
     isSelectionMode: Boolean,
     isSelected: Boolean,
-    isLinkedToLegal: Boolean,
+    legalLinkState: LegalLinkBadgeState,
     onToggleSelection: () -> Unit,
     onMarkPaymentPaid: () -> Unit,
     onExportReceipt: (viaWhatsApp: Boolean) -> Unit
@@ -3068,13 +3088,10 @@ private fun TenantPaymentBondCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     PaymentStatusPill(pay.status, pay.statusEnum.localizedLabel(lang))
-                    if (isLinkedToLegal) {
+                    if (legalLinkState != LegalLinkBadgeState.NONE) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        StatusPill(
-                            text = tr("مرتبط بإجراء قانوني", "Linked to Legal"),
-                            containerColor = colors.amberBackground,
-                            contentColor = colors.amberText,
-                            borderColor = colors.amberBorder,
+                        LegalLinkStatusBadge(
+                            state = legalLinkState,
                             modifier = Modifier.testTag("payment_legal_link_badge_${pay.id}")
                         )
                     }

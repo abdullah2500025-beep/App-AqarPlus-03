@@ -130,7 +130,8 @@ data class DashboardMetrics(
     val activeTenantsCount: Int = 0,
     val expiringSoonContractsCount: Int = 0,
     val expiredContractsCount: Int = 0,
-    val overduePaymentsCount: Int = 0
+    val overduePaymentsCount: Int = 0,
+    val notificationsBadgeCount: Int = 0
 )
 
 data class ExportedFileInfo(
@@ -543,6 +544,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val expiredCount = tenants.count { !it.isActive || it.leaseEndMillis < now }
 
+        val todayStartForBadge = com.example.notifications.NotificationPlanner.startOfDay(now)
+        val rentWindowEnd = todayStartForBadge + settings.rentReminderDaysBefore.coerceIn(1, 14) * 86_400_000L
+        val taskWindowEnd = todayStartForBadge + 7 * 86_400_000L
+        val dueSoonPaymentsCount = payments.count {
+            it.statusEnum == PaymentStatus.PENDING &&
+                it.dueDateMillis in todayStartForBadge..rentWindowEnd
+        }
+        val dueTasksCount = bundle.tasks.count {
+            !it.isCompleted && it.dueDateMillis <= taskWindowEnd
+        }
+        val pendingExpensesCount = expenses.count { it.statusEnum == ExpenseStatus.PENDING }
+        val notificationsBadgeCount = overdue.size +
+            dueSoonPaymentsCount +
+            expiringSoonCount +
+            dueTasksCount +
+            pendingExpensesCount +
+            maintenanceUnits +
+            vacantUnits
+
         val metrics = DashboardMetrics(
             totalProperties = properties.size,
             totalUnits = totalUnits,
@@ -567,7 +587,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeTenantsCount = activeTenants.size,
             expiringSoonContractsCount = expiringSoonCount,
             expiredContractsCount = expiredCount,
-            overduePaymentsCount = overdue.size
+            overduePaymentsCount = overdue.size,
+            notificationsBadgeCount = notificationsBadgeCount
         )
 
         val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(

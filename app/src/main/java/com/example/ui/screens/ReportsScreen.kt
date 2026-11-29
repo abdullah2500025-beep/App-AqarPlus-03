@@ -61,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,7 +79,10 @@ import com.example.domain.receipts.DocumentLanguage
 import com.example.domain.reports.ReportPeriodFilter
 import com.example.domain.reports.ReportPeriodPreset
 import com.example.domain.reports.ReportsAnalyticsEngine
+import com.example.domain.reports.ReportsAnalyticsSnapshot
 import com.example.localization.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.ui.MainUiState
 import com.example.ui.components.BadgedTopBarIconButton
 import com.example.ui.components.EmeraldDatePickerDialog
@@ -138,7 +142,16 @@ fun ReportsScreen(
     var showPeriodLangSheet by remember { mutableStateOf(false) }
     var showExportShareSheet by remember { mutableStateOf(false) }
 
-    val snapshot = remember(
+    val totalAnalyticsRecords = uiState.payments.size +
+        uiState.expenses.size +
+        uiState.units.size +
+        uiState.scheduledInstallments.size +
+        uiState.paymentCollectionTransactions.size
+    val isHeavyAnalyticsDataset = totalAnalyticsRecords > 150
+
+    var lastSnapshot by remember { mutableStateOf<ReportsAnalyticsSnapshot?>(null) }
+    val syncSnapshot = remember(
+        isHeavyAnalyticsDataset,
         uiState.properties,
         uiState.units,
         uiState.tenants,
@@ -151,25 +164,67 @@ fun ReportsScreen(
         uiState.paymentSequenceResolution,
         filter
     ) {
-        ReportsAnalyticsEngine.build(
-            properties = uiState.properties,
-            units = uiState.units,
-            tenants = uiState.tenants,
-            payments = uiState.payments,
-            expenses = uiState.expenses,
-            paymentSchedules = uiState.paymentSchedules,
-            scheduledInstallments = uiState.scheduledInstallments,
-            paymentCollections = uiState.paymentCollectionTransactions,
-            legalActions = uiState.legalActions,
-            sequenceResolution = uiState.paymentSequenceResolution,
-            filter = filter
-        )
+        if (isHeavyAnalyticsDataset) {
+            null
+        } else {
+            ReportsAnalyticsEngine.build(
+                properties = uiState.properties,
+                units = uiState.units,
+                tenants = uiState.tenants,
+                payments = uiState.payments,
+                expenses = uiState.expenses,
+                paymentSchedules = uiState.paymentSchedules,
+                scheduledInstallments = uiState.scheduledInstallments,
+                paymentCollections = uiState.paymentCollectionTransactions,
+                legalActions = uiState.legalActions,
+                sequenceResolution = uiState.paymentSequenceResolution,
+                filter = filter
+            ).also { lastSnapshot = it }
+        }
     }
+    val asyncSnapshotState by produceState(
+        initialValue = syncSnapshot ?: lastSnapshot,
+        isHeavyAnalyticsDataset,
+        syncSnapshot,
+        uiState.properties,
+        uiState.units,
+        uiState.tenants,
+        uiState.payments,
+        uiState.expenses,
+        uiState.paymentSchedules,
+        uiState.scheduledInstallments,
+        uiState.paymentCollectionTransactions,
+        uiState.legalActions,
+        uiState.paymentSequenceResolution,
+        filter
+    ) {
+        if (!isHeavyAnalyticsDataset) {
+            value = syncSnapshot
+            return@produceState
+        }
+        val built = withContext(Dispatchers.Default) {
+            ReportsAnalyticsEngine.build(
+                properties = uiState.properties,
+                units = uiState.units,
+                tenants = uiState.tenants,
+                payments = uiState.payments,
+                expenses = uiState.expenses,
+                paymentSchedules = uiState.paymentSchedules,
+                scheduledInstallments = uiState.scheduledInstallments,
+                paymentCollections = uiState.paymentCollectionTransactions,
+                legalActions = uiState.legalActions,
+                sequenceResolution = uiState.paymentSequenceResolution,
+                filter = filter
+            )
+        }
+        lastSnapshot = built
+        value = built
+    }
+    val snapshotState = syncSnapshot ?: asyncSnapshotState
 
     val formatting = remember(uiState.settings, selectedDocLang) {
         DocumentFormattingContext.forReport(uiState.settings, selectedDocLang)
     }
-    val kpis = snapshot.kpis
 
     val triggerFinancialPdf = { viaWa: Boolean, viaEmail: Boolean ->
         if (onExportComprehensivePdf != null) {
@@ -261,23 +316,35 @@ fun ReportsScreen(
                 )
             }
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    top = 16.dp,
-                    end = 16.dp,
-                    bottom = 16.dp + bottomClearance
-                ),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
+            val activeSnapshot = snapshotState
+            if (activeSnapshot == null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.primaryAccent)
+                }
+            } else {
+                val snapshot = activeSnapshot
+                val kpis = snapshot.kpis
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = 16.dp + bottomClearance
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
 
-            // 2. Executive KPI Infographic Strip (period-aware via ReportsAnalyticsEngine)
-            item {
+                // 2. Executive KPI Infographic Strip (period-aware via ReportsAnalyticsEngine)
+                item(key = "reports_kpi_strip") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -307,7 +374,7 @@ fun ReportsScreen(
             }
 
             // 3. Reconciliation Audit Badge
-            item {
+            item(key = "reports_reconciliation") {
                 val rec = snapshot.reconciliation
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -356,46 +423,46 @@ fun ReportsScreen(
             }
 
             // 4. Interactive Visual Analytics Charts
-            item {
+            item(key = "reports_chart_monthly") {
                 MonthlyCashflowChartCard(
                     monthlySeries = snapshot.monthlySeries,
                     currencySymbol = currency
                 )
             }
 
-            item {
+            item(key = "reports_chart_donut") {
                 RevenueVsExpensesDonutCard(
                     snapshot = snapshot,
                     currencySymbol = currency
                 )
             }
 
-            item {
+            item(key = "reports_chart_occupancy") {
                 OccupancyStatusDonutCard(snapshot = snapshot)
             }
 
-            item {
+            item(key = "reports_chart_collection") {
                 CollectionGaugeCard(
                     snapshot = snapshot,
                     currencySymbol = currency
                 )
             }
 
-            item {
+            item(key = "reports_chart_methods") {
                 PaymentMethodsChartCard(
                     breakdown = snapshot.paymentMethodBreakdown,
                     currencySymbol = currency
                 )
             }
 
-            item {
+            item(key = "reports_chart_expenses") {
                 ExpenseCategoriesChartCard(
                     breakdown = snapshot.expenseCategoryBreakdown,
                     currencySymbol = currency
                 )
             }
 
-            item {
+            item(key = "reports_chart_leaderboard") {
                 PropertyLeaderboardChartCard(
                     properties = snapshot.propertyPerformances,
                     currencySymbol = currency,
@@ -403,7 +470,7 @@ fun ReportsScreen(
                 )
             }
 
-            item {
+            item(key = "reports_chart_aging") {
                 OverdueAgingChartCard(
                     agingBuckets = snapshot.agingBuckets,
                     currencySymbol = currency
@@ -412,7 +479,7 @@ fun ReportsScreen(
 
             // 5. General Financial Summary Card (respects reportShowSummaryCards setting)
             if (uiState.settings.reportShowSummaryCards) {
-                item {
+                item(key = "reports_summary_card") {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = colors.surface,
@@ -443,7 +510,7 @@ fun ReportsScreen(
 
             // 6. Installment Plans Tracking Card
             if (snapshot.installmentPlans.isNotEmpty()) {
-                item {
+                item(key = "reports_installment_plans") {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = colors.surface,
@@ -527,7 +594,7 @@ fun ReportsScreen(
 
             // 7. Tenant Balances Summary Card
             if (uiState.settings.reportShowContractsSection && snapshot.tenantBalances.isNotEmpty()) {
-                item {
+                item(key = "reports_tenant_balances") {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = colors.surface,
@@ -600,7 +667,7 @@ fun ReportsScreen(
             }
 
             // 8. Legal Procedures Summary (Reference Only - No Double Debt)
-            item {
+            item(key = "reports_legal_summary") {
                 val legal = snapshot.legalSummary
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -646,7 +713,7 @@ fun ReportsScreen(
 
             // 10. Property-by-Property Breakdown (period-filtered)
             if (snapshot.propertyPerformances.isNotEmpty()) {
-                item {
+                item(key = "reports_property_header") {
                     Text(
                         if (lang == "en") "Property Performance (${snapshot.propertyPerformances.size})"
                         else "أداء العقارات (${snapshot.propertyPerformances.size})",
@@ -708,8 +775,9 @@ fun ReportsScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(24.dp)) }
+            item(key = "reports_bottom_spacer") { Spacer(modifier = Modifier.height(24.dp)) }
         }
+            }
         }
     }
 

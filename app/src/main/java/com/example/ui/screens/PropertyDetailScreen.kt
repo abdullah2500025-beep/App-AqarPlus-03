@@ -84,6 +84,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -129,6 +130,7 @@ import com.example.ui.components.DetailTopBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.FloorMatrixHelper
 import com.example.ui.components.FloorStatusDotsPill
+import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.MatrixArrowEaseOut
 import com.example.ui.components.MatrixPhysicsEasing
 import com.example.ui.components.PropertyAvatar
@@ -222,6 +224,8 @@ fun PropertyDetailScreen(
         floorExpandOverridesEncoded = updated.entries.joinToString("||") { "${it.key}=${if (it.value) "1" else "0"}" }
     }
 
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
     val property = uiState.properties.find { it.id == propertyId }
     if (property == null) {
         Column(
@@ -249,7 +253,7 @@ fun PropertyDetailScreen(
                 )
             }
         }
-        return
+        return@CompositionLocalProvider
     }
 
     val cardColors = resolvePropertyCardColors(property.cardColorEnum, colors)
@@ -306,18 +310,24 @@ fun PropertyDetailScreen(
             .toSet()
     }
 
-    val occupiedCount = propertyUnits.count { it.statusEnum == UnitStatus.OCCUPIED }
-    val vacantCount = propertyUnits.count { it.statusEnum == UnitStatus.VACANT }
-    val maintenanceCount = propertyUnits.count { it.statusEnum == UnitStatus.MAINTENANCE }
-    val notEligibleCount = propertyUnits.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }
+    val occupiedCount = remember(propertyUnits) { propertyUnits.count { it.statusEnum == UnitStatus.OCCUPIED } }
+    val vacantCount = remember(propertyUnits) { propertyUnits.count { it.statusEnum == UnitStatus.VACANT } }
+    val maintenanceCount = remember(propertyUnits) { propertyUnits.count { it.statusEnum == UnitStatus.MAINTENANCE } }
+    val notEligibleCount = remember(propertyUnits) { propertyUnits.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE } }
     val viewingHoldCount = remember(unitMatrixContexts) {
         unitMatrixContexts.values.count { it.hasScheduledViewingLead }
     }
-    val leasableCount = (propertyUnits.size - notEligibleCount).coerceAtLeast(0)
-    val occupancyRate = if (leasableCount > 0) {
-        (occupiedCount.toFloat() / leasableCount.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val occupancyPctInt = (occupancyRate * 100f).roundToInt().coerceIn(0, 100)
+    val leasableCount = remember(propertyUnits.size, notEligibleCount) {
+        (propertyUnits.size - notEligibleCount).coerceAtLeast(0)
+    }
+    val occupancyRate = remember(occupiedCount, leasableCount) {
+        if (leasableCount > 0) {
+            (occupiedCount.toFloat() / leasableCount.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+    }
+    val occupancyPctInt = remember(occupancyRate) {
+        (occupancyRate * 100f).roundToInt().coerceIn(0, 100)
+    }
 
     val occupiedMonthlyYield = remember(propertyUnits) {
         propertyUnits
@@ -1286,7 +1296,7 @@ fun PropertyDetailScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(24.dp)) }
+            item(key = "property_bottom_spacer") { Spacer(modifier = Modifier.height(24.dp)) }
         }
 
         AnimatedVisibility(
@@ -1346,6 +1356,7 @@ fun PropertyDetailScreen(
                 }
             }
         )
+    }
     }
 }
 

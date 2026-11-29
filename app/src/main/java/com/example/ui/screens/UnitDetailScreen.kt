@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -131,7 +132,9 @@ fun UnitDetailScreen(
     val listState = rememberLazyListState()
     val statusChipScrollState = rememberScrollState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
 
+    CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
     val unit = uiState.units.find { it.id == unitId }
     if (unit == null) {
         Column(
@@ -159,7 +162,7 @@ fun UnitDetailScreen(
                 )
             }
         }
-        return
+        return@CompositionLocalProvider
     }
 
     val property = uiState.properties.find { it.id == unit.propertyId }
@@ -187,8 +190,12 @@ fun UnitDetailScreen(
     val unitLegalActions = remember(uiState.legalActions, unit.id) {
         uiState.legalActions.filter { it.unitId == unit.id }
     }
-    val pendingMaintenanceCount = unitExpenses.count { it.statusEnum == ExpenseStatus.PENDING }
-    val totalMaintenanceCost = unitExpenses.sumOf { it.amount }
+    val pendingMaintenanceCount = remember(unitExpenses) {
+        unitExpenses.count { it.statusEnum == ExpenseStatus.PENDING }
+    }
+    val totalMaintenanceCost = remember(unitExpenses) {
+        unitExpenses.sumOf { it.amount }
+    }
 
     Column(
         modifier = Modifier
@@ -215,7 +222,7 @@ fun UnitDetailScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
         // 1. Unit Overview Hero Card
-        item {
+        item(key = "unit_overview_hero") {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = colors.surface,
@@ -1069,7 +1076,7 @@ fun UnitDetailScreen(
             }
         }
 
-        item { Spacer(modifier = Modifier.height(24.dp)) }
+        item(key = "unit_bottom_spacer") { Spacer(modifier = Modifier.height(24.dp)) }
     }
     }
 
@@ -1097,6 +1104,7 @@ fun UnitDetailScreen(
                 TextButton(onClick = { showDeleteConfirm = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
             }
         )
+    }
     }
 }
 

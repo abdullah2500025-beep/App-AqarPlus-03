@@ -501,7 +501,8 @@ fun PropertiesScreen(
                 } else {
                     items(
                         items = groupedPropertyUnits,
-                        key = { (prop, _) -> "unit_group_${prop.id}" }
+                        key = { (prop, _) -> "unit_group_${prop.id}" },
+                        contentType = { "unit_group" }
                     ) { (property, propUnits) ->
                         val isGroupExpanded = property.id !in collapsedUnitGroupIds
                         val cardColors = resolvePropertyCardColors(property.cardColorEnum, colors)
@@ -702,7 +703,11 @@ fun PropertiesScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(propertySummaries, key = { it.property.id }) { summary ->
+                items(
+                    items = propertySummaries,
+                    key = { it.property.id },
+                    contentType = { "property_card" }
+                ) { summary ->
                     val property = summary.property
                     val propUnits = summary.filteredUnits
                     val occupiedCount = summary.occupiedCount

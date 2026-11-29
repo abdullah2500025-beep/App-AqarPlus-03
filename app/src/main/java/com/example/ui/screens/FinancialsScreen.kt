@@ -186,7 +186,8 @@ fun FinancialsScreen(
         }
     }
 
-    BackHandler(enabled = selectedPaymentIds.isNotEmpty()) {
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+    BackHandler(enabled = effectiveRouteActive && selectedPaymentIds.isNotEmpty()) {
         selectedPaymentIds = emptyList()
     }
 

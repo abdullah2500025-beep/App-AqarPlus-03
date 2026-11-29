@@ -286,7 +286,8 @@ fun TenantDetailScreen(
         }
     }
 
-    BackHandler(enabled = selectedSection == TenantDetailSection.PAYMENTS && selectedPaymentIds.isNotEmpty()) {
+    val effectiveRouteActive = LocalRouteActive.current && isRouteActive
+    BackHandler(enabled = effectiveRouteActive && selectedSection == TenantDetailSection.PAYMENTS && selectedPaymentIds.isNotEmpty()) {
         selectedPaymentIds = emptySet()
     }
     val tenantRoles = remember(uiState.personUnitRoles, tenant.id) {

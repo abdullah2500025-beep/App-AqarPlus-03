@@ -178,8 +178,15 @@ fun MoreScreen(
                             )
                         }
                         if (logoModel != null) {
+                            val logoRequest = remember(logoModel, logoContext) {
+                                coil.request.ImageRequest.Builder(logoContext)
+                                    .data(logoModel)
+                                    .size(256, 256)
+                                    .crossfade(false)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = logoModel,
+                                model = logoRequest,
                                 contentDescription = tr("شعار الشركة", "Company Logo"),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

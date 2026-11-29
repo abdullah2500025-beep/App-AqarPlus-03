@@ -32,7 +32,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -147,6 +149,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -318,6 +321,59 @@ fun EmeraldTopBar(
                 }
             }
             HorizontalDivider(color = colors.border, thickness = 1.dp)
+        }
+    }
+}
+
+@Composable
+fun SecondaryScreenTopBar(
+    title: String,
+    onBack: () -> Unit,
+    trailingActions: (@Composable RowScope.() -> Unit)? = null
+) {
+    val colors = AppColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .statusBarsPadding()
+    ) {
+        Surface(color = colors.surface) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = tr("رجوع", "Back"),
+                            tint = colors.textPrimary
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (trailingActions != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            content = trailingActions
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.border)
+            }
         }
     }
 }
@@ -1631,157 +1687,185 @@ fun DashboardAlertsDrawerSheet(
     onAssignTenantToUnit: (UnitEntity) -> Unit,
     onOpenProperties: () -> Unit,
     onOpenMarketing: () -> Unit,
-    isOpen: Boolean = true
+    isOpen: Boolean = true,
+    isVisuallyActive: Boolean = isOpen,
+    onDrawerWidthMeasured: (Int) -> Unit = {}
 ) {
     val lang = LocalAppLanguage.current
     val isEn = lang == "en"
     val colors = AppColors.current
     val currency = uiState.settings.currencySymbol
-    val overduePayments = remember(uiState.payments) { uiState.payments.filter { it.statusEnum == PaymentStatus.OVERDUE } }
-    val vacantUnits = remember(uiState.units) { uiState.units.filter { it.statusEnum == UnitStatus.VACANT } }
-    val propMap = remember(uiState.properties) { uiState.properties.associateBy { it.id } }
-    val drawerScrollState = rememberScrollState()
 
     ModalDrawerSheet(
         drawerContainerColor = colors.surface,
         windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier
+            .width(256.dp)
             .widthIn(max = 256.dp)
-            .fillMaxWidth()
+            .fillMaxHeight()
+            .onSizeChanged { onDrawerWidthMeasured(it.width) }
+            .graphicsLayer { alpha = if (isVisuallyActive) 1f else 0f }
             .testTag("dashboard_drawer_sheet")
     ) {
-        Column(
+        if (!isVisuallyActive) {
+            Box(modifier = Modifier.fillMaxSize())
+            return@ModalDrawerSheet
+        }
+
+        val overduePayments = remember(uiState.payments) {
+            uiState.payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
+        }
+        val vacantUnits = remember(uiState.units) {
+            uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
+        }
+        val propMap = remember(uiState.properties) {
+            uiState.properties.associateBy { it.id }
+        }
+
+        LazyColumn(
             modifier = Modifier
-                .fillMaxHeight()
+                .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .verticalScroll(drawerScrollState)
-                .padding(16.dp),
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.primaryAccent.copy(alpha = 0.14f),
-                    onClick = onCloseDrawer,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("drawer_close_menu_button")
+            item(key = "drawer_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.Menu,
-                            contentDescription = tr("إغلاق القائمة", "Close Menu"),
-                            tint = colors.primaryAccent
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.primaryAccent.copy(alpha = 0.14f),
+                        onClick = onCloseDrawer,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("drawer_close_menu_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Menu,
+                                contentDescription = tr("إغلاق القائمة", "Close Menu"),
+                                tint = colors.primaryAccent
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr("القائمة السريعة والتنبيهات", "Quick Menu & Alerts"),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = tr("المتأخرات، الشواغر، والتسويق", "Overdue, Vacant & Marketing"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = tr("القائمة السريعة والتنبيهات", "Quick Menu & Alerts"),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = tr("المتأخرات، الشواغر، والتسويق", "Overdue, Vacant & Marketing"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
 
             // Marketing Hub Shortcut inside the 3-line menu drawer
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.primaryAccent.copy(alpha = 0.1f),
-                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable {
-                        onCloseDrawer()
-                        onOpenMarketing()
-                    }
-                    .testTag("drawer_marketing_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.primary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.Campaign, contentDescription = tr("التسويق", "Marketing"), tint = colors.onPrimary, modifier = Modifier.size(22.dp))
+            item(key = "drawer_marketing_shortcut") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.primaryAccent.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            onCloseDrawer()
+                            onOpenMarketing()
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(tr("التسويق العقاري والمهتمين", "Real Estate Marketing & Leads"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.primaryAccent)
-                            Text(tr("عروض الوحدات بالصور والفيديو وإرسال بيانات المهتمين", "Unit offers with photos/videos & lead sharing"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                        .testTag("drawer_marketing_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Campaign, contentDescription = tr("التسويق", "Marketing"), tint = colors.onPrimary, modifier = Modifier.size(22.dp))
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(tr("التسويق العقاري والمهتمين", "Real Estate Marketing & Leads"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.primaryAccent)
+                                Text(tr("عروض الوحدات بالصور والفيديو وإرسال بيانات المهتمين", "Unit offers with photos/videos & lead sharing"), style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                            }
                         }
                     }
                 }
             }
 
-            HorizontalDivider(color = colors.border)
+            item(key = "drawer_divider_1") {
+                HorizontalDivider(color = colors.border)
+            }
 
             // Section 1: Overdue Payments
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+            item(key = "drawer_overdue_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (isEn) "Overdue (${Formatters.formatCount(overduePayments.size)})" else "المتأخرات (${overduePayments.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                    }
                     Text(
-                        if (isEn) "Overdue (${Formatters.formatCount(overduePayments.size)})" else "المتأخرات (${overduePayments.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary
+                        text = tr("عرض المالية", "View Financials"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primaryAccent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onCloseDrawer()
+                                onOpenFinancials()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
                     )
                 }
-                Text(
-                    text = tr("عرض المالية", "View Financials"),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.primaryAccent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            onCloseDrawer()
-                            onOpenFinancials()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
-                )
             }
 
             if (overduePayments.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.successBg,
-                    border = BorderStroke(1.dp, colors.successBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(tr("لا توجد دفعات متأخرة حالياً", "No overdue payments right now"), style = MaterialTheme.typography.bodyMedium, color = colors.successText)
+                item(key = "drawer_overdue_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.successBg,
+                        border = BorderStroke(1.dp, colors.successBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(tr("لا توجد دفعات متأخرة حالياً", "No overdue payments right now"), style = MaterialTheme.typography.bodyMedium, color = colors.successText)
+                        }
                     }
                 }
             } else {
-                overduePayments.forEach { payment ->
+                items(
+                    items = overduePayments,
+                    key = { "drawer_overdue_${it.id}" }
+                ) { payment ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.errorContainer.copy(alpha = 0.55f),
@@ -1824,52 +1908,61 @@ fun DashboardAlertsDrawerSheet(
                 }
             }
 
-            HorizontalDivider(color = colors.border)
+            item(key = "drawer_divider_2") {
+                HorizontalDivider(color = colors.border)
+            }
 
             // Section 2: Vacant Units
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.DoorFront, contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+            item(key = "drawer_vacant_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.DoorFront, contentDescription = null, tint = colors.tertiary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (isEn) "Vacant (${Formatters.formatCount(vacantUnits.size)})" else "الشواغر (${vacantUnits.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                    }
                     Text(
-                        if (isEn) "Vacant (${Formatters.formatCount(vacantUnits.size)})" else "الشواغر (${vacantUnits.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary
+                        text = tr("كل الوحدات", "All Units"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.primaryAccent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onCloseDrawer()
+                                onOpenProperties()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
                     )
                 }
-                Text(
-                    text = tr("كل الوحدات", "All Units"),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.primaryAccent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            onCloseDrawer()
-                            onOpenProperties()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
-                )
             }
 
             if (vacantUnits.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.successBg,
-                    border = BorderStroke(1.dp, colors.successBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(tr("جميع الوحدات مؤجرة بالكامل", "All units are fully occupied"), style = MaterialTheme.typography.bodyMedium, color = colors.successText)
+                item(key = "drawer_vacant_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.successBg,
+                        border = BorderStroke(1.dp, colors.successBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.successText, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(tr("جميع الوحدات مؤجرة بالكامل", "All units are fully occupied"), style = MaterialTheme.typography.bodyMedium, color = colors.successText)
+                        }
                     }
                 }
             } else {
-                vacantUnits.forEach { unit ->
+                items(
+                    items = vacantUnits,
+                    key = { "drawer_vacant_${it.id}" }
+                ) { unit ->
                     val propName = propMap[unit.propertyId]?.name ?: tr("عقار", "Property")
                     Surface(
                         shape = RoundedCornerShape(12.dp),

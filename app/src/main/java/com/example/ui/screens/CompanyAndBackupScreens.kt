@@ -219,7 +219,11 @@ fun CompanyInfoScreen(
                             }
                             if (logoModel != null) {
                                 AsyncImage(
-                                    model = logoModel,
+                                    model = coil.request.ImageRequest.Builder(logoContext)
+                                        .data(logoModel)
+                                        .size(256, 256)
+                                        .crossfade(false)
+                                        .build(),
                                     contentDescription = tr("شعار الشركة", "Company Logo"),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

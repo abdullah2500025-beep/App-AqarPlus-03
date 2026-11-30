@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AppDatabase
 import com.example.data.local.CompanySettings
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
@@ -31,6 +32,7 @@ import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.theme.EmeraldEstateTheme
+import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -51,6 +53,7 @@ class PostFixVerificationRobolectricTest {
 
     @Before
     fun setUp() {
+        AppDatabase.resetInstanceForTest()
         context = ApplicationProvider.getApplicationContext()
         viewModel = MainViewModel(context)
         viewModel.completeOnboarding(
@@ -60,7 +63,11 @@ class PostFixVerificationRobolectricTest {
             pinCode = "",
             loadDemoData = true
         )
-        viewModel.unlockWithoutPin()
+    }
+
+    @After
+    fun tearDown() {
+        AppDatabase.resetInstanceForTest()
     }
 
     private fun waitForTag(tag: String, timeoutMs: Long = 8_000L) {
@@ -90,6 +97,7 @@ class PostFixVerificationRobolectricTest {
 
         waitForTag("nav_properties")
         composeTestRule.onNodeWithTag("nav_properties").performClick()
+        waitForTag("properties_tenants_button")
 
         composeTestRule.waitUntil(timeoutMillis = 8_000L) {
             val s = viewModel.uiState.value

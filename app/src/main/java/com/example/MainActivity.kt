@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -73,7 +74,6 @@ import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.forms.FormType
 import com.example.localization.tr
-import com.example.notifications.NotificationChannelHelper
 import com.example.notifications.NotificationIntentExtras
 import com.example.notifications.NotificationPermissionHelper
 import com.example.ui.ExportedFileInfo
@@ -124,6 +124,8 @@ import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemeProvider
 import com.example.utils.Formatters
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -133,7 +135,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        NotificationChannelHelper.ensureChannels(this)
         pendingNotificationRoute = intent?.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE)
         pendingNotificationDedupKey = intent?.getStringExtra(NotificationIntentExtras.EXTRA_DEDUP_KEY)
         setContent {
@@ -167,21 +168,24 @@ fun EmeraldEstateRoot(
     pendingNotificationDedupKey: String? = null,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val themePreset = AppThemePreset.fromKey(uiState.settings.themeKey)
-    val themeMode = ThemeMode.fromKey(uiState.settings.themeMode)
+    val appearance by viewModel.themeAppearanceState.collectAsStateWithLifecycle()
+    val themePreset = AppThemePreset.fromKey(appearance.themeKey)
+    val themeMode = ThemeMode.fromKey(appearance.themeMode)
+    val onThemeModeChange = remember(viewModel) { { mode: ThemeMode -> viewModel.updateThemeMode(mode.name) } }
+    val onDynamicColorChange = remember(viewModel) { { enabled: Boolean -> viewModel.updateUseDynamicColor(enabled) } }
+    val onPresetChange = remember(viewModel) { { preset: AppThemePreset -> viewModel.updateTheme(preset.name) } }
 
     ThemeProvider(
         themeMode = themeMode,
-        useDynamicColor = uiState.settings.useDynamicColor,
+        useDynamicColor = appearance.useDynamicColor,
         themePreset = themePreset,
-        languageCode = uiState.settings.languageCode,
-        appFontKey = uiState.settings.appFontKey,
-        customFontPath = uiState.settings.customFontPath,
-        fontScale = uiState.settings.fontScale,
-        onThemeModeChange = { mode -> viewModel.updateThemeMode(mode.name) },
-        onDynamicColorChange = { enabled -> viewModel.updateUseDynamicColor(enabled) },
-        onPresetChange = { preset -> viewModel.updateTheme(preset.name) }
+        languageCode = appearance.languageCode,
+        appFontKey = appearance.appFontKey,
+        customFontPath = appearance.customFontPath,
+        fontScale = appearance.fontScale,
+        onThemeModeChange = onThemeModeChange,
+        onDynamicColorChange = onDynamicColorChange,
+        onPresetChange = onPresetChange
     ) {
         EmeraldEstateApp(
             viewModel = viewModel,
@@ -372,9 +376,48 @@ private fun EmeraldEstateApp(
     }
     val isPrimaryTab = currentRoute in primaryTabs
 
-    fun closeDrawerIfOpen() {
-        if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
-            scope.launch { drawerState.close() }
+    var drawerCloseJob by remember { mutableStateOf<Job?>(null) }
+    var pendingDrawerActionJob by remember { mutableStateOf<Job?>(null) }
+
+    fun closeDrawerOnly() {
+        if (pendingDrawerActionJob?.isActive == true) return
+        if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open || drawerState.isAnimationRunning) {
+            drawerCloseJob?.cancel()
+            drawerCloseJob = scope.launch { drawerState.close() }
+        }
+    }
+
+    fun toggleDrawerFromButton() {
+        pendingDrawerActionJob?.cancel()
+        pendingDrawerActionJob = null
+        drawerCloseJob?.cancel()
+        drawerCloseJob = scope.launch {
+            if (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
+                drawerState.close()
+            } else {
+                drawerState.open()
+            }
+        }
+    }
+
+    fun closeDrawerAndRun(action: () -> Unit) {
+        drawerCloseJob?.cancel()
+        pendingDrawerActionJob?.cancel()
+        if (drawerState.isClosed && !isDrawerVisuallyActive) {
+            action()
+            return
+        }
+        pendingDrawerActionJob = scope.launch {
+            try {
+                if (!drawerState.isClosed || drawerState.targetValue != DrawerValue.Closed) {
+                    drawerState.close()
+                }
+                snapshotFlow { drawerState.isClosed && !isDrawerVisuallyActive }
+                    .first { it }
+                action()
+            } finally {
+                pendingDrawerActionJob = null
+            }
         }
     }
 
@@ -395,18 +438,22 @@ private fun EmeraldEstateApp(
     }
 
     fun navigateTab(route: String) {
-        closeDrawerIfOpen()
+        closeDrawerOnly()
         showQuickAddSheet = false
         showNotificationsSheet = false
         val activeRoute = navController.currentBackStackEntry?.destination?.route ?: currentRoute
         if (activeRoute != route) {
+            val now = SystemClock.elapsedRealtime()
+            if (lastNavRouteAttempt == route && (now - lastNavTimestampMs) < 250L) return
+            lastNavRouteAttempt = route
+            lastNavTimestampMs = now
             navController.navigate(route) {
                 popUpTo(NavRoutes.DASHBOARD) {
-                    inclusive = false
-                    saveState = true
+                    inclusive = (route == NavRoutes.DASHBOARD)
+                    saveState = false
                 }
                 launchSingleTop = true
-                restoreState = true
+                restoreState = false
             }
         } else {
             when (route) {
@@ -419,7 +466,7 @@ private fun EmeraldEstateApp(
     }
 
     fun navigateSubScreen(route: String) {
-        closeDrawerIfOpen()
+        closeDrawerOnly()
         showQuickAddSheet = false
         showNotificationsSheet = false
         val currentEntry = navController.currentBackStackEntry
@@ -478,26 +525,59 @@ private fun EmeraldEstateApp(
         showTaskForm ||
         exportedFileSheet != null
 
+    LaunchedEffect(anyModalOverlayOpen) {
+        if (anyModalOverlayOpen && (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open || drawerState.isAnimationRunning)) {
+            pendingDrawerActionJob?.cancel()
+            pendingDrawerActionJob = null
+            drawerCloseJob?.cancel()
+            drawerState.close()
+        }
+    }
+
     fun isEntryActiveFor(entry: NavBackStackEntry): Boolean =
-        (activeEntryId == null || entry.id == activeEntryId) && !anyModalOverlayOpen
+        (activeEntryId == null || entry.id == activeEntryId) &&
+            !anyModalOverlayOpen &&
+            !isDrawerVisuallyActive
+
+    val stableOnNavigateTab = remember(navController) { { route: String -> navigateTab(route) } }
+    val stableOnOpenQuickAdd = remember { { showQuickAddSheet = true } }
+    val stableOnCloseDrawer = remember { { closeDrawerOnly() } }
+    val stableDrawerMarkPayment = remember {
+        { payment: PaymentEntity ->
+            closeDrawerAndRun { pendingPaymentsForConfirmation = listOf(payment) }
+        }
+    }
+    val stableDrawerOpenFinancials = remember(navController) {
+        { closeDrawerAndRun { navigateTab(NavRoutes.FINANCIALS) } }
+    }
+    val stableDrawerAssignTenant = remember {
+        { unit: UnitEntity ->
+            closeDrawerAndRun {
+                editingTenant = null
+                preselectedUnitIdForTenant = unit.id
+                showTenantForm = true
+            }
+        }
+    }
+    val stableDrawerOpenMarketing = remember(navController) {
+        { closeDrawerAndRun { navigateSubScreen(NavRoutes.MARKETING) } }
+    }
+    val stableDrawerOpenProperties = remember(navController) {
+        { closeDrawerAndRun { navigateTab(NavRoutes.PROPERTIES) } }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !anyModalOverlayOpen &&
-            (currentRoute == NavRoutes.DASHBOARD || isDrawerVisuallyActive),
+        gesturesEnabled = !anyModalOverlayOpen && isDrawerVisuallyActive,
         drawerContent = {
             DashboardAlertsDrawerSheet(
                 uiState = uiState,
-                onCloseDrawer = { scope.launch { drawerState.close() } },
-                onMarkPaymentPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
-                onOpenFinancials = { navigateTab(NavRoutes.FINANCIALS) },
-                onAssignTenantToUnit = { unit ->
-                    editingTenant = null
-                    preselectedUnitIdForTenant = unit.id
-                    showTenantForm = true
-                },
-                onOpenMarketing = { navigateSubScreen(NavRoutes.MARKETING) },
-                onOpenProperties = { navigateTab(NavRoutes.PROPERTIES) },
+                onCloseDrawer = stableOnCloseDrawer,
+                onMarkPaymentPaid = stableDrawerMarkPayment,
+                onOpenFinancials = stableDrawerOpenFinancials,
+                onAssignTenantToUnit = stableDrawerAssignTenant,
+                onOpenMarketing = stableDrawerOpenMarketing,
+                onOpenProperties = stableDrawerOpenProperties,
                 isOpen = drawerState.isOpen,
                 isVisuallyActive = isDrawerVisuallyActive,
                 onDrawerWidthMeasured = { measuredWidth ->
@@ -516,8 +596,8 @@ private fun EmeraldEstateApp(
                 if (isPrimaryTab) {
                     EmeraldBottomBar(
                         currentRoute = currentRoute,
-                        onNavigate = ::navigateTab,
-                        onCenterFabClick = { showQuickAddSheet = true }
+                        onNavigate = stableOnNavigateTab,
+                        onCenterFabClick = stableOnOpenQuickAdd
                     )
                 }
             }
@@ -566,8 +646,8 @@ private fun EmeraldEstateApp(
                                                     badgeColor = colors.tertiary,
                                                     testTag = "dashboard_alerts_menu_button",
                                                     onClick = {
-                                                        scope.launch {
-                                                            if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                                                        if (!anyModalOverlayOpen) {
+                                                            toggleDrawerFromButton()
                                                         }
                                                     }
                                                 )
@@ -1496,8 +1576,11 @@ private fun EmeraldEstateApp(
         }
     }
 
-    BackHandler(enabled = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open) {
-        scope.launch { drawerState.close() }
+    BackHandler(enabled = isDrawerVisuallyActive) {
+        pendingDrawerActionJob?.cancel()
+        pendingDrawerActionJob = null
+        drawerCloseJob?.cancel()
+        drawerCloseJob = scope.launch { drawerState.close() }
     }
 
     if (showNotificationsSheet) {

@@ -2,11 +2,13 @@ package com.example.utils
 
 import com.example.data.local.DateFormatOption
 import com.example.data.local.NumberFormatOption
+import com.example.domain.payments.RiyadhDate
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 object Formatters {
     @Volatile
@@ -23,6 +25,7 @@ object Formatters {
 
     private class ThreadFormatterCache(
         var version: Int = -1,
+        var timeZoneId: String = "",
         var numberFormat: DecimalFormat? = null,
         var percentFormat: DecimalFormat? = null,
         var dateFormat: SimpleDateFormat? = null,
@@ -38,13 +41,16 @@ object Formatters {
     private fun localCache(): ThreadFormatterCache {
         val cache = threadCache.get()!!
         val ver = configVersion
-        if (cache.version != ver) {
+        val tzId = TimeZone.getDefault().id
+        if (cache.version != ver || cache.timeZoneId != tzId) {
             cache.version = ver
+            cache.timeZoneId = tzId
             cache.numberFormat = null
             cache.percentFormat = null
             cache.dateFormat = null
             cache.timeFormat = null
             cache.monthYearFormat = null
+            cache.fileTimestampFormat = null
         }
         return cache
     }
@@ -147,7 +153,9 @@ object Formatters {
             } else {
                 Locale.US
             }
-            SimpleDateFormat(currentDateOption.pattern, locale).also { cache.dateFormat = it }
+            SimpleDateFormat(currentDateOption.pattern, locale).apply {
+                timeZone = TimeZone.getDefault()
+            }.also { cache.dateFormat = it }
         }
         val formatted = sdf.format(Date(millis))
         return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
@@ -161,7 +169,9 @@ object Formatters {
         val cache = localCache()
         val sdf = cache.timeFormat ?: run {
             val locale = Locale(if (currentLanguageCode == "en") "en" else "ar")
-            SimpleDateFormat("hh:mm a", locale).also { cache.timeFormat = it }
+            SimpleDateFormat("hh:mm a", locale).apply {
+                timeZone = TimeZone.getDefault()
+            }.also { cache.timeFormat = it }
         }
         val timeFormatted = sdf.format(Date(millis))
         val timeDisplay = if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
@@ -176,7 +186,9 @@ object Formatters {
         val cache = localCache()
         val sdf = cache.monthYearFormat ?: run {
             val locale = Locale(if (currentLanguageCode == "en") "en" else "ar")
-            SimpleDateFormat("MMMM yyyy", locale).also { cache.monthYearFormat = it }
+            SimpleDateFormat("MMMM yyyy", locale).apply {
+                timeZone = TimeZone.getDefault()
+            }.also { cache.monthYearFormat = it }
         }
         val formatted = sdf.format(Date(millis))
         return if (currentNumberOption == NumberFormatOption.ARABIC_EASTERN) {
@@ -187,8 +199,10 @@ object Formatters {
     }
 
     fun formatFileTimestamp(millis: Long = System.currentTimeMillis()): String {
-        val cache = threadCache.get()!!
-        val sdf = cache.fileTimestampFormat ?: SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).also {
+        val cache = localCache()
+        val sdf = cache.fileTimestampFormat ?: SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
+            timeZone = TimeZone.getDefault()
+        }.also {
             cache.fileTimestampFormat = it
         }
         return sdf.format(Date(millis))
@@ -212,8 +226,11 @@ object Formatters {
     }
 
     fun daysRemaining(endMillis: Long): Long {
-        val diff = endMillis - System.currentTimeMillis()
-        return diff / 86_400_000L
+        return RiyadhDate.daysRemainingFrom(endMillis).toLong()
+    }
+
+    fun daysRemaining(endMillis: Long, nowMillis: Long): Long {
+        return RiyadhDate.daysRemainingFrom(endMillis, nowMillis).toLong()
     }
 
     fun toLatinDigits(input: String): String {

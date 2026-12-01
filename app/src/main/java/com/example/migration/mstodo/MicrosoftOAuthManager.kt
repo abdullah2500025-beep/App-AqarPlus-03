@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -299,7 +300,11 @@ class AndroidMsalAuthBackend(
             if (clientId.isNotBlank()) {
                 json.put("client_id", clientId)
             }
-            json.put("redirect_uri", MicrosoftOAuthManager.REDIRECT_URI)
+            val resolvedRedirectUri = MicrosoftOAuthManager.REDIRECT_URI
+            check(resolvedRedirectUri.isNotBlank()) {
+                "MSAL redirect URI is not configured for ${BuildConfig.APPLICATION_ID}. Provide MSAL_RELEASE_SIGNATURE_HASH for release builds."
+            }
+            json.put("redirect_uri", resolvedRedirectUri)
             val targetFile = File(context.noBackupFilesDir, "msal_auth_config_resolved.json")
             targetFile.writeText(json.toString(2))
             return targetFile
@@ -345,6 +350,9 @@ class MicrosoftOAuthManager(
         value.equals("MICROSOFT_CLIENT_ID_PLACEHOLDER", ignoreCase = true) ||
             value.equals("YOUR_MICROSOFT_CLIENT_ID", ignoreCase = true)
 
+    fun isRedirectConfigured(): Boolean =
+        PACKAGE_NAME.isNotBlank() && SIGNATURE_HASH.isNotBlank() && REDIRECT_URI.isNotBlank()
+
     fun isClientConfigured(overrideClientId: String = ""): Boolean =
         resolveClientId(overrideClientId).isNotBlank()
 
@@ -353,6 +361,13 @@ class MicrosoftOAuthManager(
     }
 
     suspend fun signIn(activity: Activity, overrideClientId: String = ""): OAuthExchangeResult {
+        if (!isRedirectConfigured()) {
+            return OAuthExchangeResult.Error(
+                messageAr = "بصمة توقيع Microsoft للإصدار الرسمي غير مهيأة في هذا البناء.",
+                messageEn = "Release MSAL signing signature hash is not configured in this build.",
+                diagnosticDetail = "Missing MSAL_RELEASE_SIGNATURE_HASH for package=$PACKAGE_NAME"
+            )
+        }
         val clientId = resolveClientId(overrideClientId)
         if (clientId.isBlank()) {
             return OAuthExchangeResult.Error(
@@ -387,6 +402,13 @@ class MicrosoftOAuthManager(
         overrideClientId: String = "",
         forceRefresh: Boolean = true
     ): OAuthExchangeResult {
+        if (!isRedirectConfigured()) {
+            return OAuthExchangeResult.Error(
+                messageAr = "بصمة توقيع Microsoft للإصدار الرسمي غير مهيأة في هذا البناء.",
+                messageEn = "Release MSAL signing signature hash is not configured in this build.",
+                diagnosticDetail = "Missing MSAL_RELEASE_SIGNATURE_HASH on silent refresh for package=$PACKAGE_NAME"
+            )
+        }
         val existing = tokenStore.loadSession()
         val clientId = resolveClientId(overrideClientId)
         if (clientId.isBlank()) {
@@ -513,10 +535,18 @@ class MicrosoftOAuthManager(
     }
 
     companion object {
-        const val PACKAGE_NAME = "com.aistudio.emeraldestate.k9x4mp"
-        const val SIGNATURE_HASH = "1OR/zj0IfZIrT/zVV55JvMWeOa0="
-        const val REDIRECT_URI = "msauth://com.aistudio.emeraldestate.k9x4mp/1OR%2Fzj0IfZIrT%2FzVV55JvMWeOa0%3D"
+        const val PACKAGE_NAME = BuildConfig.APPLICATION_ID
+        const val SIGNATURE_HASH = BuildConfig.MSAL_SIGNATURE_HASH
+        val REDIRECT_URI: String = buildRedirectUri(PACKAGE_NAME, SIGNATURE_HASH)
         const val DEFAULT_AUTHORITY = "https://login.microsoftonline.com/common"
+
+        fun buildRedirectUri(packageName: String, signatureHash: String): String {
+            val cleanPkg = packageName.trim()
+            val cleanHash = signatureHash.trim().removePrefix("/")
+            if (cleanPkg.isEmpty() || cleanHash.isEmpty()) return ""
+            val encodedHash = URLEncoder.encode(cleanHash, "UTF-8").replace("+", "%20")
+            return "msauth://$cleanPkg/$encodedHash"
+        }
 
         /**
          * Strictly read-only Microsoft Graph permissions.

@@ -15,10 +15,13 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.example.data.local.AppDatabase
 import com.example.data.local.NotificationCategory
 import com.example.data.local.NotificationLogEntity
 import com.example.data.local.SettingsDataStore
+import com.example.domain.payments.FinancialStatusRefreshOutcome
+import com.example.domain.payments.RiyadhDate
 import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.ui.components.NavRoutes
 import kotlinx.coroutines.CoroutineScope
@@ -42,8 +45,37 @@ object LocalNotificationScheduler {
 
     private const val UNIQUE_PERIODIC_WORK = "aqar_plus_periodic_notifications"
     private const val UNIQUE_IMMEDIATE_WORK = "aqar_plus_immediate_notification_sync"
+    const val UNIQUE_PERIODIC_STATUS_WORK = "aqar_plus_periodic_financial_status_refresh"
+    const val UNIQUE_IMMEDIATE_STATUS_WORK = "aqar_plus_immediate_financial_status_refresh"
     private const val ALARM_REQUEST_CODE = 4401
+    private const val MIDNIGHT_STATUS_ALARM_REQUEST_CODE = 4402
+    private const val KEY_FORCE_REFRESH = "force_refresh"
     private val syncMutex = Mutex()
+
+    suspend fun refreshFinancialStatusesOnly(
+        context: Context,
+        triggerSource: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        database: AppDatabase = AppDatabase.getInstance(context),
+        scheduleMidnightAlarm: Boolean = true,
+        ensurePeriodicWork: Boolean = true,
+        forceRefresh: Boolean = false
+    ): FinancialStatusRefreshOutcome {
+        val appContext = context.applicationContext
+        val outcome = TimeStatusRefreshHelper.refreshIfDue(
+            context = appContext,
+            database = database,
+            nowMillis = nowMillis,
+            force = forceRefresh
+        )
+        if (ensurePeriodicWork) {
+            ensurePeriodicStatusRefreshWork(appContext)
+        }
+        if (scheduleMidnightAlarm) {
+            scheduleNextMidnightStatusAlarm(appContext, nowMillis)
+        }
+        return outcome
+    }
 
     suspend fun syncAndDispatch(
         context: Context,
@@ -52,18 +84,25 @@ object LocalNotificationScheduler {
         poster: SystemNotificationPoster = AndroidSystemNotificationPoster,
         database: AppDatabase = AppDatabase.getInstance(context),
         settingsStore: SettingsDataStore = SettingsDataStore(context),
-        schedulePlatformAlarm: Boolean = true
+        schedulePlatformAlarm: Boolean = true,
+        skipTimeStatusRefresh: Boolean = false
     ): NotificationDispatchSummary = syncMutex.withLock {
         val appContext = context.applicationContext
-        TimeStatusRefreshHelper.refreshTimeDependentStatuses(database, nowMillis)
+        if (!skipTimeStatusRefresh) {
+            TimeStatusRefreshHelper.refreshTimeDependentStatuses(database, nowMillis)
+        }
+        if (schedulePlatformAlarm) {
+            ensurePeriodicStatusRefreshWork(appContext)
+            scheduleNextMidnightStatusAlarm(appContext, nowMillis)
+        }
         val settings = settingsStore.settingsFlow.first()
-        NotificationChannelHelper.ensureChannels(appContext, settings.languageCode)
         if (!settings.notificationsEnabled) {
             if (schedulePlatformAlarm) {
                 cancelScheduledAlarm(appContext)
             }
             return@withLock NotificationDispatchSummary()
         }
+        NotificationChannelHelper.ensureChannels(appContext, settings.languageCode)
 
         val properties = database.propertyDao().getAllProperties().first()
         val units = database.unitDao().getAllUnits().first()
@@ -183,10 +222,86 @@ object LocalNotificationScheduler {
         }
     }
 
-    fun scheduleNextAlarm(context: Context, triggerAtMillis: Long) {
+    fun ensurePeriodicStatusRefreshWork(context: Context) {
+        val appContext = context.applicationContext
+        val request = PeriodicWorkRequestBuilder<FinancialStatusRefreshWorker>(4, TimeUnit.HOURS)
+            .addTag("aqar_financial_status_periodic")
+            .build()
+        try {
+            WorkManager.getInstance(appContext).enqueueUniquePeriodicWork(
+                UNIQUE_PERIODIC_STATUS_WORK,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        } catch (_: IllegalStateException) {
+            // WorkManager may not be initialized in isolated unit test setups
+        }
+    }
+
+    fun enqueueImmediateStatusRefreshWork(context: Context, force: Boolean = false) {
+        val appContext = context.applicationContext
+        val request = OneTimeWorkRequestBuilder<FinancialStatusRefreshWorker>()
+            .setInputData(workDataOf(KEY_FORCE_REFRESH to force))
+            .addTag("aqar_financial_status_immediate")
+            .build()
+        try {
+            WorkManager.getInstance(appContext).enqueueUniqueWork(
+                UNIQUE_IMMEDIATE_STATUS_WORK,
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+        } catch (_: IllegalStateException) {
+            // WorkManager may not be initialized in isolated unit test setups
+        }
+    }
+
+    fun scheduleNextMidnightStatusAlarm(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long {
+        val appContext = context.applicationContext
+        val nextMidnight = RiyadhDate.nextMidnightMillis(nowMillis)
+        scheduleAlarmAt(
+            appContext = appContext,
+            triggerAtMillis = nextMidnight,
+            pendingIntent = buildMidnightStatusAlarmPendingIntent(appContext)
+        )
+        return nextMidnight
+    }
+
+    fun cancelMidnightStatusAlarm(context: Context) {
         val appContext = context.applicationContext
         val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val pendingIntent = buildAlarmPendingIntent(appContext)
+        val intent = Intent(appContext, NotificationAlarmReceiver::class.java).apply {
+            action = ACTION_REFRESH_FINANCIAL_STATUSES
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            appContext,
+            MIDNIGHT_STATUS_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pendingIntent != null) {
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        }
+    }
+
+    fun scheduleNextAlarm(context: Context, triggerAtMillis: Long) {
+        val appContext = context.applicationContext
+        scheduleAlarmAt(
+            appContext = appContext,
+            triggerAtMillis = triggerAtMillis,
+            pendingIntent = buildAlarmPendingIntent(appContext)
+        )
+    }
+
+    private fun scheduleAlarmAt(
+        appContext: Context,
+        triggerAtMillis: Long,
+        pendingIntent: PendingIntent
+    ) {
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
         } else {
@@ -256,6 +371,18 @@ object LocalNotificationScheduler {
         )
     }
 
+    private fun buildMidnightStatusAlarmPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, NotificationAlarmReceiver::class.java).apply {
+            action = ACTION_REFRESH_FINANCIAL_STATUSES
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            MIDNIGHT_STATUS_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     suspend fun cancelNotificationsForPrefixes(
         context: Context,
         prefixes: List<String>,
@@ -276,13 +403,22 @@ object LocalNotificationScheduler {
         poster: SystemNotificationPoster = AndroidSystemNotificationPoster
     ): NotificationDispatchSummary {
         val appContext = context.applicationContext
+        refreshFinancialStatusesOnly(
+            context = appContext,
+            triggerSource = "boot_or_time_reschedule",
+            nowMillis = nowMillis,
+            scheduleMidnightAlarm = true,
+            ensurePeriodicWork = true,
+            forceRefresh = true
+        )
         NotificationChannelHelper.ensureChannels(appContext)
         ensurePeriodicWork(appContext)
         return syncAndDispatch(
             context = appContext,
             triggerSource = "boot_reschedule",
             nowMillis = nowMillis,
-            poster = poster
+            poster = poster,
+            skipTimeStatusRefresh = true
         )
     }
 
@@ -310,6 +446,29 @@ object LocalNotificationScheduler {
     }
 
     const val ACTION_DISPATCH_REMINDERS = "com.example.notifications.ACTION_DISPATCH_REMINDERS"
+    const val ACTION_REFRESH_FINANCIAL_STATUSES = "com.example.notifications.ACTION_REFRESH_FINANCIAL_STATUSES"
+
+    internal fun shouldForceRefreshFromInput(workerParams: WorkerParameters): Boolean =
+        workerParams.inputData.getBoolean(KEY_FORCE_REFRESH, false)
+}
+
+class FinancialStatusRefreshWorker(
+    appContext: Context,
+    private val workerParams: WorkerParameters
+) : CoroutineWorker(appContext, workerParams) {
+
+    override suspend fun doWork(): Result {
+        return try {
+            LocalNotificationScheduler.refreshFinancialStatusesOnly(
+                context = applicationContext,
+                triggerSource = "status_work_manager",
+                forceRefresh = LocalNotificationScheduler.shouldForceRefreshFromInput(workerParams)
+            )
+            Result.success()
+        } catch (_: Exception) {
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
+        }
+    }
 }
 
 class NotificationSyncWorker(
@@ -332,14 +491,23 @@ class NotificationSyncWorker(
 
 class NotificationAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action
         val pendingResult: PendingResult? = goAsync()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
-                LocalNotificationScheduler.syncAndDispatch(
-                    context = context.applicationContext,
-                    triggerSource = "alarm_receiver"
-                )
+                if (action == LocalNotificationScheduler.ACTION_REFRESH_FINANCIAL_STATUSES) {
+                    LocalNotificationScheduler.refreshFinancialStatusesOnly(
+                        context = context.applicationContext,
+                        triggerSource = "midnight_status_alarm",
+                        forceRefresh = true
+                    )
+                } else {
+                    LocalNotificationScheduler.syncAndDispatch(
+                        context = context.applicationContext,
+                        triggerSource = "alarm_receiver"
+                    )
+                }
             } finally {
                 pendingResult?.finish()
             }
@@ -355,6 +523,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_DATE_CHANGED,
             "android.intent.action.QUICKBOOT_POWERON"
         )
         if (action !in supported) return

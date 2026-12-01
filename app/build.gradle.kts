@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.emeraldestate.k9x4mp"
+    applicationId = "com.aqarplus.app"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
@@ -42,6 +42,16 @@ android {
 
   buildTypes {
     release {
+      val releaseMsalSignatureHash = System.getenv("MSAL_RELEASE_SIGNATURE_HASH")?.trim().orEmpty()
+      buildConfigField("String", "MSAL_SIGNATURE_HASH", "\"$releaseMsalSignatureHash\"")
+      manifestPlaceholders["msalRedirectHost"] = "com.aqarplus.app"
+      manifestPlaceholders["msalRedirectPath"] =
+          if (releaseMsalSignatureHash.isNotEmpty()) {
+            if (releaseMsalSignatureHash.startsWith("/")) releaseMsalSignatureHash
+            else "/$releaseMsalSignatureHash"
+          } else {
+            "/UNCONFIGURED_RELEASE_SIGNATURE_HASH"
+          }
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -50,6 +60,10 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      val debugMsalSignatureHash = "1OR/zj0IfZIrT/zVV55JvMWeOa0="
+      buildConfigField("String", "MSAL_SIGNATURE_HASH", "\"$debugMsalSignatureHash\"")
+      manifestPlaceholders["msalRedirectHost"] = "com.aqarplus.app"
+      manifestPlaceholders["msalRedirectPath"] = "/$debugMsalSignatureHash"
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

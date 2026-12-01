@@ -1891,8 +1891,8 @@ fun DashboardAlertsDrawerSheet(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
-                                        onMarkPaymentPaid(payment)
                                         onCloseDrawer()
+                                        onMarkPaymentPaid(payment)
                                     }
                             ) {
                                 Text(

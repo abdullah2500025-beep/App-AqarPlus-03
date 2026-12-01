@@ -5,11 +5,20 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Proleptic Gregorian local calendar date using the device's default [TimeZone].
+ * Proleptic Gregorian civil local calendar date (`LocalDate` equivalent) using the device's
+ * current default [TimeZone] (`TimeZone.getDefault()`).
+ *
+ * Architectural distinction:
+ * - Civil dates ([RiyadhDate] / [AppLocalDate], `dueDateIso`) represent calendar dates
+ *   (`yyyy-MM-dd`) evaluated in the device's active local timezone.
+ * - Epoch timestamps (`nowMillis`, `paidDateMillis`, `createdAt`, `deliveredAtMillis`) represent
+ *   actual instants (`Instant`).
  *
  * Compatible with Android minSdk 24 without requiring core-library desugaring and immune to
  * Hijri/non-Gregorian locale calendars while staying unified with device report & date filters.
  */
+typealias AppLocalDate = RiyadhDate
+
 data class RiyadhDate(
     val year: Int,
     val month: Int,
@@ -58,6 +67,22 @@ data class RiyadhDate(
         return (other.toEpochDay() - toEpochDay()).toInt()
     }
 
+    fun toStartOfDayMillis(): Long = createCalendar(year, month, dayOfMonth, 0, 0, 0, 0).timeInMillis
+
+    fun toNoonMillis(): Long = createCalendar(year, month, dayOfMonth, 12, 0, 0, 0).timeInMillis
+
+    fun toEndOfDayMillis(): Long = createCalendar(year, month, dayOfMonth, 23, 59, 59, 999).timeInMillis
+
+    fun toAtHourMillis(hourOfDay: Int, minute: Int = 0): Long = createCalendar(
+        year = year,
+        month = month,
+        day = dayOfMonth,
+        hour = hourOfDay.coerceIn(0, 23),
+        minute = minute.coerceIn(0, 59),
+        second = 0,
+        millis = 0
+    ).timeInMillis
+
     /**
      * Howard Hinnant's exact civil-to-days algorithm (days since 1970-01-01).
      */
@@ -71,12 +96,6 @@ data class RiyadhDate(
         return era * 146097L + doe - 719468L
     }
 
-    fun toStartOfDayMillis(): Long = createCalendar(year, month, dayOfMonth, 0, 0, 0, 0).timeInMillis
-
-    fun toNoonMillis(): Long = createCalendar(year, month, dayOfMonth, 12, 0, 0, 0).timeInMillis
-
-    fun toEndOfDayMillis(): Long = createCalendar(year, month, dayOfMonth, 23, 59, 59, 999).timeInMillis
-
     fun toIsoDate(): String {
         val yStr = year.toString().padStart(4, '0')
         val mStr = month.toString().padStart(2, '0')
@@ -89,6 +108,8 @@ data class RiyadhDate(
             get() = TimeZone.getDefault().id
         val RIYADH_TIME_ZONE: TimeZone
             get() = TimeZone.getDefault()
+
+        fun deviceTimeZone(): TimeZone = TimeZone.getDefault()
 
         fun isLeapYear(year: Int): Boolean {
             return (year % 4 == 0) && (year % 100 != 0 || year % 400 == 0)
@@ -114,6 +135,62 @@ data class RiyadhDate(
                 month = cal.get(GregorianCalendar.MONTH) + 1,
                 dayOfMonth = cal.get(GregorianCalendar.DAY_OF_MONTH)
             )
+        }
+
+        fun parseIsoDate(isoDate: String): RiyadhDate? {
+            val trimmed = isoDate.trim()
+            if (trimmed.length < 10) return null
+            val datePart = trimmed.substring(0, 10)
+            val parts = datePart.split('-')
+            if (parts.size != 3) return null
+            val y = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            val d = parts[2].toIntOrNull() ?: return null
+            return runCatching { RiyadhDate(y, m, d) }.getOrNull()
+        }
+
+        fun startOfDayMillis(epochMillis: Long = System.currentTimeMillis()): Long {
+            return fromEpochMillis(epochMillis).toStartOfDayMillis()
+        }
+
+        fun endOfDayMillis(epochMillis: Long = System.currentTimeMillis()): Long {
+            return fromEpochMillis(epochMillis).toEndOfDayMillis()
+        }
+
+        fun nextMidnightMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+            return fromEpochMillis(nowMillis).plusDays(1).toStartOfDayMillis()
+        }
+
+        fun atHourOfDayMillis(
+            epochMillis: Long,
+            hourOfDay: Int,
+            minute: Int = 0
+        ): Long {
+            return fromEpochMillis(epochMillis).toAtHourMillis(hourOfDay, minute)
+        }
+
+        fun daysBetween(startMillis: Long, endMillis: Long): Int {
+            return fromEpochMillis(startMillis).daysUntil(fromEpochMillis(endMillis))
+        }
+
+        fun daysRemainingFrom(
+            endMillis: Long,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Int {
+            return fromEpochMillis(nowMillis).daysUntil(fromEpochMillis(endMillis))
+        }
+
+        fun isSameLocalDay(firstMillis: Long, secondMillis: Long): Boolean {
+            return fromEpochMillis(firstMillis) == fromEpochMillis(secondMillis)
+        }
+
+        fun isMidnightLocalTime(epochMillis: Long): Boolean {
+            val cal = GregorianCalendar(TimeZone.getDefault(), Locale.US).apply {
+                timeInMillis = epochMillis
+            }
+            return cal.get(GregorianCalendar.HOUR_OF_DAY) == 0 &&
+                cal.get(GregorianCalendar.MINUTE) == 0 &&
+                cal.get(GregorianCalendar.SECOND) == 0
         }
 
         fun fromEpochDay(epochDay: Long): RiyadhDate {

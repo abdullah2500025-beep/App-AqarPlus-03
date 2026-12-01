@@ -106,6 +106,8 @@ class MicrosoftToDoMigrationRobolectricTest {
 
     @Test
     fun `MSAL manifest BrowserTabActivity and auth_config match Entra registration without client secret`() {
+        assertEquals("com.aqarplus.app", BuildConfig.APPLICATION_ID)
+        assertEquals(BuildConfig.APPLICATION_ID, MicrosoftOAuthManager.PACKAGE_NAME)
         assertEquals(MicrosoftOAuthManager.PACKAGE_NAME, context.packageName)
 
         // Verify exact Android Uri.Builder signature-hash encoding (both '/' -> %2F, '=' -> %3D)
@@ -116,7 +118,7 @@ class MicrosoftToDoMigrationRobolectricTest {
             .build()
             .toString()
         assertEquals(
-            "msauth://com.aistudio.emeraldestate.k9x4mp/1OR%2Fzj0IfZIrT%2FzVV55JvMWeOa0%3D",
+            "msauth://com.aqarplus.app/1OR%2Fzj0IfZIrT%2FzVV55JvMWeOa0%3D",
             builtEntraUri
         )
         assertEquals(builtEntraUri, MicrosoftOAuthManager.REDIRECT_URI)
@@ -168,7 +170,7 @@ class MicrosoftToDoMigrationRobolectricTest {
             msalApp.configuration.clientId
         )
         assertEquals(
-            "msauth://com.aistudio.emeraldestate.k9x4mp/1OR%2Fzj0IfZIrT%2FzVV55JvMWeOa0%3D",
+            "msauth://com.aqarplus.app/1OR%2Fzj0IfZIrT%2FzVV55JvMWeOa0%3D",
             msalApp.configuration.redirectUri
         )
     }

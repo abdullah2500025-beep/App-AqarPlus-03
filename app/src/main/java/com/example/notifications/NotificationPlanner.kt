@@ -12,11 +12,10 @@ import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.RiyadhDate
 import com.example.localization.localizedLabel
 import com.example.ui.components.NavRoutes
 import com.example.utils.Formatters
-import java.util.Calendar
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 data class ScheduledNotificationItem(
@@ -43,8 +42,6 @@ data class NotificationPlan(
 
 object NotificationPlanner {
 
-    private const val DAY_MILLIS = 86_400_000L
-
     fun stableNotificationId(dedupKey: String): Int {
         var hash = 0x811C9DC5.toInt()
         for (ch in dedupKey) {
@@ -56,43 +53,19 @@ object NotificationPlanner {
     }
 
     fun dayEpoch(millis: Long): Long {
-        val cal = Calendar.getInstance().apply {
-            timeInMillis = millis
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        return TimeUnit.MILLISECONDS.toDays(cal.timeInMillis)
+        return RiyadhDate.fromEpochMillis(millis).toEpochDay()
     }
 
     fun startOfDay(millis: Long): Long {
-        return Calendar.getInstance().apply {
-            timeInMillis = millis
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        return RiyadhDate.startOfDayMillis(millis)
     }
 
     fun atHourOfDay(millis: Long, hourOfDay: Int): Long {
-        val safeHour = hourOfDay.coerceIn(0, 23)
-        return Calendar.getInstance().apply {
-            timeInMillis = millis
-            set(Calendar.HOUR_OF_DAY, safeHour)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        return RiyadhDate.atHourOfDayMillis(millis, hourOfDay)
     }
 
     fun resolveTaskTriggerMillis(dueDateMillis: Long, defaultHour: Int): Long {
-        val cal = Calendar.getInstance().apply { timeInMillis = dueDateMillis }
-        val hour = cal.get(Calendar.HOUR_OF_DAY)
-        val minute = cal.get(Calendar.MINUTE)
-        val second = cal.get(Calendar.SECOND)
-        return if (hour == 0 && minute == 0 && second == 0) {
+        return if (RiyadhDate.isMidnightLocalTime(dueDateMillis)) {
             atHourOfDay(dueDateMillis, defaultHour)
         } else {
             dueDateMillis
@@ -114,8 +87,9 @@ object NotificationPlanner {
         }
 
         val items = mutableListOf<ScheduledNotificationItem>()
-        val todayStart = startOfDay(nowMillis)
-        val todayDay = dayEpoch(nowMillis)
+        val todayDate = RiyadhDate.fromEpochMillis(nowMillis)
+        val todayStart = todayDate.toStartOfDayMillis()
+        val todayDay = todayDate.toEpochDay()
         val reminderHour = settings.reminderHourOfDay.coerceIn(0, 23)
         val currency = settings.currencySymbol
         val lang = settings.languageCode
@@ -128,8 +102,9 @@ object NotificationPlanner {
             payments.asSequence()
                 .filter { it.statusEnum != PaymentStatus.PAID }
                 .forEach { payment ->
-                    val dueDayStart = startOfDay(payment.dueDateMillis)
-                    val dueDayEpoch = dayEpoch(payment.dueDateMillis)
+                    val dueDate = RiyadhDate.fromEpochMillis(payment.dueDateMillis)
+                    val dueDayStart = dueDate.toStartOfDayMillis()
+                    val dueDayEpoch = dueDate.toEpochDay()
                     val unitTag = payment.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {
                         if (isEn) " • Unit $it" else " • وحدة $it"
                     } ?: ""
@@ -139,16 +114,12 @@ object NotificationPlanner {
                     val categoryLabel = payment.categoryEnum.localizedLabel(lang)
 
                     // Overdue check (status marked OVERDUE OR calendar day is strictly before today)
-                    if (payment.statusEnum == PaymentStatus.OVERDUE || dueDayStart < todayStart) {
-                        val daysOverdue = ((todayStart - dueDayStart) / DAY_MILLIS).coerceAtLeast(1)
+                    if (payment.statusEnum == PaymentStatus.OVERDUE || dueDate < todayDate) {
+                        val daysOverdue = dueDate.daysUntil(todayDate).coerceAtLeast(1)
                         val overdueBucket = (daysOverdue - 1) / 3
                         val key = "pay_overdue_${payment.id}_b$overdueBucket"
-                        val nextBucketDayStart = dueDayStart + ((overdueBucket + 1) * 3 + 1) * DAY_MILLIS
-                        val trigger = if (payment.statusEnum == PaymentStatus.OVERDUE || daysOverdue >= 1) {
-                            minOf(nowMillis, atHourOfDay(todayStart, reminderHour).let { if (it > nowMillis) nowMillis else it })
-                        } else {
-                            atHourOfDay(todayStart, reminderHour)
-                        }
+                        val nextBucketDayStart = dueDate.plusDays((overdueBucket + 1) * 3 + 1).toStartOfDayMillis()
+                        val trigger = minOf(nowMillis, atHourOfDay(todayStart, reminderHour))
                         items.add(
                             ScheduledNotificationItem(
                                 dedupKey = key,
@@ -186,27 +157,9 @@ object NotificationPlanner {
                     } else {
                         // Upcoming advance reminder
                         if (leadDays > 0) {
-                            val upcomingMillis = payment.dueDateMillis - leadDays * DAY_MILLIS
-                            val upcomingDayStart = startOfDay(upcomingMillis)
-                            if (upcomingDayStart in todayStart until dueDayStart) {
-                                val upKey = "pay_upcoming_${payment.id}_${dueDayEpoch}_$leadDays"
-                                items.add(
-                                    ScheduledNotificationItem(
-                                        dedupKey = upKey,
-                                        notificationId = stableNotificationId(upKey),
-                                        category = NotificationCategory.RENT_PAYMENT,
-                                        title = if (isEn) "Upcoming Due: $categoryLabel" else "اقترب موعد استحقاق $categoryLabel",
-                                        body = if (isEn) {
-                                            "${payment.tenantNameSnapshot}$unitTag$propTag • Amount $formattedAmount due on $formattedDueDate"
-                                        } else {
-                                            "${payment.tenantNameSnapshot}$unitTag$propTag • مبلغ $formattedAmount يستحق في $formattedDueDate"
-                                        },
-                                        triggerAtMillis = atHourOfDay(upcomingDayStart, reminderHour),
-                                        targetRoute = NavRoutes.FINANCIALS,
-                                        targetEntityId = payment.id
-                                    )
-                                )
-                            } else if (upcomingDayStart > todayStart) {
+                            val upcomingDate = dueDate.minusDays(leadDays)
+                            if (upcomingDate >= todayDate) {
+                                val upcomingDayStart = upcomingDate.toStartOfDayMillis()
                                 val upKey = "pay_upcoming_${payment.id}_${dueDayEpoch}_$leadDays"
                                 items.add(
                                     ScheduledNotificationItem(
@@ -260,8 +213,8 @@ object NotificationPlanner {
             tenants.asSequence()
                 .filter { it.isActive }
                 .forEach { tenant ->
-                    val leaseEndDayStart = startOfDay(tenant.leaseEndMillis)
-                    val leaseEndDayEpoch = dayEpoch(tenant.leaseEndMillis)
+                    val leaseEndDate = RiyadhDate.fromEpochMillis(tenant.leaseEndMillis)
+                    val leaseEndDayEpoch = leaseEndDate.toEpochDay()
                     val formattedEndDate = Formatters.formatDate(tenant.leaseEndMillis)
                     val linkedUnits = tenant.allUnitIds.mapNotNull { uid -> units.find { it.id == uid } }
                     val propInfo = (tenant.propertyId ?: linkedUnits.firstOrNull()?.propertyId)?.let { pid -> propertyById[pid] }
@@ -273,8 +226,8 @@ object NotificationPlanner {
                         if (propInfo != null) append(" (${propInfo.name})")
                     }
 
-                    if (leaseEndDayStart < todayStart) {
-                        val daysExpired = ((todayStart - leaseEndDayStart) / DAY_MILLIS).coerceAtLeast(1)
+                    if (leaseEndDate < todayDate) {
+                        val daysExpired = leaseEndDate.daysUntil(todayDate).coerceAtLeast(1)
                         val weekBucket = (daysExpired - 1) / 7
                         val key = "contract_expired_${tenant.id}_w$weekBucket"
                         items.add(
@@ -294,21 +247,21 @@ object NotificationPlanner {
                             )
                         )
                     } else {
-                        val daysRemaining = ((leaseEndDayStart - todayStart) / DAY_MILLIS).toInt()
+                        val daysRemaining = todayDate.daysUntil(leaseEndDate)
                         // Pick milestones that are >= today OR already missed within active lead window
                         val nextOrCurrentMilestones = candidateMilestones.filter { milestone ->
-                            val triggerDayStart = leaseEndDayStart - milestone * DAY_MILLIS
-                            triggerDayStart >= todayStart || daysRemaining <= milestone
+                            val triggerDate = leaseEndDate.minusDays(milestone)
+                            triggerDate >= todayDate || daysRemaining <= milestone
                         }
                         // Post the tightest already-due milestone immediately once, and schedule future milestones
                         val alreadyDueMilestone = nextOrCurrentMilestones
-                            .filter { leaseEndDayStart - it * DAY_MILLIS <= todayStart }
+                            .filter { leaseEndDate.minusDays(it) <= todayDate }
                             .minOrNull()
 
                         if (alreadyDueMilestone != null) {
                             val key = "contract_${tenant.id}_${alreadyDueMilestone}d_$leaseEndDayEpoch"
-                            val triggerDayStart = leaseEndDayStart - alreadyDueMilestone * DAY_MILLIS
-                            val triggerMillis = if (triggerDayStart < todayStart) {
+                            val triggerDate = leaseEndDate.minusDays(alreadyDueMilestone)
+                            val triggerMillis = if (triggerDate < todayDate) {
                                 minOf(nowMillis, atHourOfDay(todayStart, reminderHour))
                             } else {
                                 atHourOfDay(todayStart, reminderHour)
@@ -339,9 +292,9 @@ object NotificationPlanner {
 
                         // Future upcoming milestones
                         nextOrCurrentMilestones
-                            .filter { leaseEndDayStart - it * DAY_MILLIS > todayStart }
+                            .filter { leaseEndDate.minusDays(it) > todayDate }
                             .forEach { milestone ->
-                                val triggerDayStart = leaseEndDayStart - milestone * DAY_MILLIS
+                                val triggerDayStart = leaseEndDate.minusDays(milestone).toStartOfDayMillis()
                                 val key = "contract_${tenant.id}_${milestone}d_$leaseEndDayEpoch"
                                 items.add(
                                     ScheduledNotificationItem(
@@ -373,12 +326,12 @@ object NotificationPlanner {
             tasks.asSequence()
                 .filter { !it.isCompleted }
                 .forEach { task ->
-                    val dueDayStart = startOfDay(task.dueDateMillis)
-                    val dueDayEpoch = dayEpoch(task.dueDateMillis)
+                    val dueDate = RiyadhDate.fromEpochMillis(task.dueDateMillis)
+                    val dueDayEpoch = dueDate.toEpochDay()
                     val notesLine = task.notes.trim().takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""
                     val taskCatLabel = task.categoryEnum.localizedLabel(lang)
-                    if (dueDayStart < todayStart) {
-                        val daysOverdue = ((todayStart - dueDayStart) / DAY_MILLIS).coerceAtLeast(1)
+                    if (dueDate < todayDate) {
+                        val daysOverdue = dueDate.daysUntil(todayDate).coerceAtLeast(1)
                         val bucket = (daysOverdue - 1) / 3
                         val key = "task_overdue_${task.id}_b$bucket"
                         items.add(
@@ -425,8 +378,8 @@ object NotificationPlanner {
             expenses.asSequence()
                 .filter { it.statusEnum == ExpenseStatus.PENDING }
                 .forEach { expense ->
-                    val expenseDayStart = startOfDay(expense.dateMillis)
-                    val expenseDayEpoch = dayEpoch(expense.dateMillis)
+                    val expenseDate = RiyadhDate.fromEpochMillis(expense.dateMillis)
+                    val expenseDayEpoch = expenseDate.toEpochDay()
                     val unitInfo = expense.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {
                         if (isEn) " • Unit $it" else " • وحدة $it"
                     } ?: ""
@@ -438,10 +391,10 @@ object NotificationPlanner {
                         if (isMaint) "صيانة مستحقة" else "مصروف مستحق"
                     }
                     val key = "expense_${expense.id}_$expenseDayEpoch"
-                    val triggerMillis = if (expenseDayStart <= todayStart) {
+                    val triggerMillis = if (expenseDate <= todayDate) {
                         minOf(nowMillis, atHourOfDay(todayStart, reminderHour))
                     } else {
-                        atHourOfDay(expenseDayStart, reminderHour)
+                        atHourOfDay(expenseDate.toStartOfDayMillis(), reminderHour)
                     }
                     items.add(
                         ScheduledNotificationItem(

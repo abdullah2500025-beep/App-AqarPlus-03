@@ -641,4 +641,48 @@ class ProductionStabilityFixesRobolectricTest {
         assertNotNull(updatedLog)
         assertTrue(updatedLog!!.isRead)
     }
+
+    @Test
+    fun `8 syncAndDispatch skipTimeStatusRefresh avoids duplicate status update and themeAppearanceState stays stable across data writes`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val pastDue = now - 3L * 86_400_000L
+        val payId = db.paymentDao().insertPayment(
+            PaymentEntity(
+                receiptNumber = "REC-SKIP-8",
+                tenantNameSnapshot = "فهد",
+                amount = 1800.0,
+                dueDateMillis = pastDue,
+                status = PaymentStatus.PENDING.name
+            )
+        )
+
+        // When skipTimeStatusRefresh=true, syncAndDispatch does not re-scan/update payment status
+        LocalNotificationScheduler.syncAndDispatch(
+            context = context,
+            triggerSource = "app_init_test",
+            nowMillis = now,
+            database = db,
+            settingsStore = settingsStore,
+            schedulePlatformAlarm = false,
+            skipTimeStatusRefresh = true
+        )
+        assertEquals(PaymentStatus.PENDING.name, db.paymentDao().getAllPaymentsOnce().first { it.id == payId }.status)
+
+        // Default (skipTimeStatusRefresh=false) still upgrades stale PENDING to OVERDUE
+        LocalNotificationScheduler.syncAndDispatch(
+            context = context,
+            triggerSource = "worker_test",
+            nowMillis = now,
+            database = db,
+            settingsStore = settingsStore,
+            schedulePlatformAlarm = false
+        )
+        assertEquals(PaymentStatus.OVERDUE.name, db.paymentDao().getAllPaymentsOnce().first { it.id == payId }.status)
+
+        // themeAppearanceState only tracks appearance/language fields and ignores unrelated DB inserts
+        val vm = MainViewModel(context)
+        val initialAppearance = vm.themeAppearanceState.value
+        vm.saveProperty(PropertyEntity(name = "عقار اختباري", location = "الرياض"), autoGenerateUnits = false)
+        assertEquals(initialAppearance, vm.themeAppearanceState.value)
+    }
 }

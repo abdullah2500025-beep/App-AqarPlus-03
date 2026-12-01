@@ -103,8 +103,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="msauth"
-                    android:host="com.aistudio.emeraldestate.k9x4mp"
-                    android:path="/1OR/zj0IfZIrT/zVV55JvMWeOa0=" />
+                    android:host="${msalRedirectHost}"
+                    android:path="${msalRedirectPath}" />
             </intent-filter>
         </activity>
 

@@ -113,9 +113,44 @@ class NotificationsSystemRobolectricTest {
 
     @After
     fun tearDown() {
+        drainNotificationBackgroundWork()
         db.close()
         val notifManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notifManager.cancelAll()
+    }
+
+    private fun drainNotificationBackgroundWork() {
+        runCatching {
+            WorkManager.getInstance(context).cancelAllWork().result.get()
+        }
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            val active = runCatching {
+                WorkManager.getInstance(context)
+                    .getWorkInfosForUniqueWork("aqar_plus_periodic_notifications")
+                    .get() +
+                    WorkManager.getInstance(context)
+                        .getWorkInfosForUniqueWork("aqar_plus_immediate_notification_sync")
+                        .get()
+            }.getOrDefault(emptyList())
+            if (active.none { it.state == WorkInfo.State.RUNNING }) break
+            Thread.sleep(20)
+        }
+        runBlocking {
+            runCatching {
+                LocalNotificationScheduler.syncAndDispatch(
+                    context = context,
+                    triggerSource = "test_drain_barrier",
+                    nowMillis = System.currentTimeMillis(),
+                    database = AppDatabase.getInstance(context),
+                    settingsStore = settingsStore,
+                    schedulePlatformAlarm = false
+                )
+            }
+        }
+        runCatching {
+            WorkManager.getInstance(context).pruneWork().result.get()
+        }
     }
 
     private fun fixedTime(year: Int, monthZeroBased: Int, day: Int, hour: Int, minute: Int = 0): Long {
@@ -478,6 +513,7 @@ class NotificationsSystemRobolectricTest {
         assertNotNull(pendingIntent)
         val savedIntent = Shadows.shadowOf(pendingIntent).savedIntent
         assertEquals(NavRoutes.CALENDAR_TASKS, savedIntent.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE))
+        drainNotificationBackgroundWork()
     }
 
     @Test
@@ -546,6 +582,7 @@ class NotificationsSystemRobolectricTest {
         // WorkManager periodic work re-enqueued
         val workInfos = WorkManager.getInstance(context).getWorkInfosForUniqueWork("aqar_plus_periodic_notifications").get()
         assertTrue(workInfos.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING })
+        drainNotificationBackgroundWork()
     }
 
     @Test

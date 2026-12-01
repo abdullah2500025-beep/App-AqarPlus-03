@@ -10,7 +10,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
@@ -18,7 +21,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.CompanySettings
@@ -32,7 +39,10 @@ import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.theme.EmeraldEstateTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -49,13 +59,18 @@ class PostFixVerificationRobolectricTest {
     val composeTestRule = createComposeRule()
 
     private lateinit var context: Application
+    private lateinit var viewModelStore: ViewModelStore
     private lateinit var viewModel: MainViewModel
 
     @Before
     fun setUp() {
         AppDatabase.resetInstanceForTest()
         context = ApplicationProvider.getApplicationContext()
-        viewModel = MainViewModel(context)
+        viewModelStore = ViewModelStore()
+        viewModel = ViewModelProvider(
+            viewModelStore,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(context)
+        )[MainViewModel::class.java]
         viewModel.completeOnboarding(
             ownerName = "فيصل",
             officeName = "مكتب النخبة العقاري",
@@ -67,6 +82,14 @@ class PostFixVerificationRobolectricTest {
 
     @After
     fun tearDown() {
+        val vmJob = viewModel.viewModelScope.coroutineContext[Job]
+        viewModelStore.clear()
+        runBlocking {
+            vmJob?.children?.toList()?.forEach { child -> runCatching { child.join() } }
+        }
+        runCatching {
+            androidx.work.WorkManager.getInstance(context).cancelAllWork().result.get()
+        }
         AppDatabase.resetInstanceForTest()
     }
 
@@ -282,5 +305,99 @@ class PostFixVerificationRobolectricTest {
         composeTestRule.onNodeWithTag("tab_debts").performClick()
         waitForTag("debts_summary_card")
         composeTestRule.onNodeWithTag("debts_summary_card").assertIsDisplayed()
+    }
+
+    @Test
+    fun `drawer vacant unit assignment closes drawer completely before showing tenant form`() {
+        var backDispatcher: OnBackPressedDispatcher? = null
+
+        composeTestRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            EmeraldEstateRoot(viewModel = viewModel)
+        }
+
+        waitForTag("dashboard_alerts_menu_button")
+        composeTestRule.waitUntil(timeoutMillis = 8_000L) {
+            viewModel.uiState.value.units.any { it.statusEnum == UnitStatus.VACANT }
+        }
+
+        composeTestRule.onNodeWithTag("dashboard_alerts_menu_button").performClick()
+        waitForTag("drawer_marketing_button")
+
+        // Scroll drawer LazyColumn (scoped to dashboard_drawer_sheet) and click "تسكين" on a vacant unit
+        composeTestRule.onNode(
+            hasScrollToIndexAction().and(hasAnyAncestor(hasTestTag("dashboard_drawer_sheet"))),
+            useUnmergedTree = true
+        ).performScrollToNode(hasText("تسكين"))
+        composeTestRule.onAllNodes(
+            hasText("تسكين").and(hasAnyAncestor(hasTestTag("dashboard_drawer_sheet"))),
+            useUnmergedTree = true
+        )
+            .onFirst()
+            .performClick()
+
+        waitForTag("tenant_form_title")
+        composeTestRule.onNodeWithTag("tenant_form_title").assertIsDisplayed()
+
+        // Drawer must already be completely closed and inactive behind TenantFormScreen
+        waitForTagGone("drawer_marketing_button")
+        composeTestRule.onNodeWithTag("dashboard_drawer_sheet", useUnmergedTree = true)
+            .assertIsNotDisplayed()
+
+        // Dismiss TenantFormScreen via system Back -> Dashboard shows cleanly with drawer closed
+        composeTestRule.runOnUiThread { backDispatcher?.onBackPressed() }
+        waitForTagGone("tenant_form_title")
+        waitForTag("dashboard_alerts_menu_button")
+        composeTestRule.onNodeWithTag("dashboard_drawer_sheet", useUnmergedTree = true)
+            .assertIsNotDisplayed()
+    }
+
+    @Test
+    fun `switching primary bottom tabs resets scroll and display filters without restoring stale tab state`() {
+        composeTestRule.setContent {
+            EmeraldEstateRoot(viewModel = viewModel)
+        }
+
+        waitForTag("nav_dashboard")
+        composeTestRule.waitUntil(timeoutMillis = 8_000L) {
+            viewModel.uiState.value.properties.isNotEmpty()
+        }
+        val firstPropId = viewModel.uiState.value.properties.first().id
+
+        // 1. Dashboard: scroll down past hero card, switch to More, return to Dashboard -> starts fresh at top
+        composeTestRule.onNodeWithTag("hero_view_financials").assertIsDisplayed()
+        composeTestRule.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(4)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_more").performClick()
+        waitForTag("more_company_banner")
+
+        composeTestRule.onNodeWithTag("nav_dashboard").performClick()
+        waitForTag("hero_view_financials")
+        composeTestRule.onNodeWithTag("hero_view_financials").assertIsDisplayed()
+
+        // 2. Properties: switch to grid view -> switch to Financials (Expenses tab) -> back to Properties -> grid NOT restored
+        composeTestRule.onNodeWithTag("nav_properties").performClick()
+        waitForTag("units_view_grid")
+        composeTestRule.onNodeWithTag("units_view_grid").performClick()
+        composeTestRule.waitForIdle()
+        assertFalse(
+            composeTestRule.onAllNodesWithTag("property_toggle_$firstPropId", useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        )
+
+        composeTestRule.onNodeWithTag("nav_financials").performClick()
+        waitForTag("tab_expenses")
+        composeTestRule.onNodeWithTag("tab_expenses").performClick()
+        waitForTag("add_expense_button")
+
+        composeTestRule.onNodeWithTag("nav_properties").performClick()
+        waitForTag("property_toggle_$firstPropId")
+        composeTestRule.onNodeWithTag("property_toggle_$firstPropId").assertIsDisplayed()
+
+        // 3. Return to Financials -> Expenses tab was NOT restored; defaults back to Receipts
+        composeTestRule.onNodeWithTag("nav_financials").performClick()
+        waitForTag("add_payment_button")
+        composeTestRule.onNodeWithTag("add_payment_button").assertIsDisplayed()
     }
 }

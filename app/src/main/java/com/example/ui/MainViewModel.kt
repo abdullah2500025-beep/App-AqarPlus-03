@@ -1,7 +1,15 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.Bundle
+import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
@@ -61,6 +69,7 @@ import com.example.domain.payments.PaymentSequenceResolution
 import com.example.domain.payments.PaymentSequenceResolver
 import com.example.domain.payments.PortfolioCollectionMetrics
 import com.example.domain.payments.RiyadhDate
+import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.domain.receipts.DocumentLanguage
 import com.example.domain.receipts.ReceiptContextResolver
 import com.example.domain.receipts.ReceiptTemplateType
@@ -87,6 +96,8 @@ import com.example.utils.Formatters
 import com.example.utils.ReportExporter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -98,7 +109,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -106,6 +119,7 @@ import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
+@Immutable
 data class DashboardMetrics(
     val totalProperties: Int = 0,
     val totalUnits: Int = 0,
@@ -145,6 +159,7 @@ data class ExportedFileInfo(
     val recipientEmail: String = ""
 )
 
+@Immutable
 sealed class InstallmentOperationState {
     data object Idle : InstallmentOperationState()
     data object Loading : InstallmentOperationState()
@@ -162,6 +177,18 @@ sealed class InstallmentOperationState {
     ) : InstallmentOperationState()
 }
 
+@Immutable
+data class ThemeAppearanceState(
+    val themeMode: String = CompanySettings().themeMode,
+    val useDynamicColor: Boolean = CompanySettings().useDynamicColor,
+    val themeKey: String = CompanySettings().themeKey,
+    val languageCode: String = CompanySettings().languageCode,
+    val appFontKey: String = CompanySettings().appFontKey,
+    val customFontPath: String = CompanySettings().customFontPath,
+    val fontScale: Float = CompanySettings().fontScale
+)
+
+@Immutable
 data class MainUiState(
     val isReady: Boolean = false,
     val isUnlocked: Boolean = false,
@@ -265,31 +292,115 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastMessage = _toastMessage.asSharedFlow()
 
+    val themeAppearanceState: StateFlow<ThemeAppearanceState> = repository.companySettings
+        .catch { emit(CompanySettings()) }
+        .map { s ->
+            ThemeAppearanceState(
+                themeMode = s.themeMode,
+                useDynamicColor = s.useDynamicColor,
+                themeKey = s.themeKey,
+                languageCode = s.languageCode,
+                appFontKey = s.appFontKey,
+                customFontPath = s.customFontPath,
+                fontScale = s.fontScale
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = ThemeAppearanceState()
+        )
+
     private fun lang(): String = uiState.value.settings.languageCode
     private fun isEn(): Boolean = lang() == "en"
     private fun m(ar: String, en: String): String = if (isEn()) en else ar
 
+    private var midnightRefreshJob: Job? = null
+    private var timeChangeReceiverRegistered = false
+    private var lifecycleCallbacksRegistered = false
+
+    private val systemTimeChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_TIME_CHANGED ||
+                action == Intent.ACTION_TIMEZONE_CHANGED ||
+                action == Intent.ACTION_DATE_CHANGED
+            ) {
+                refreshFinancialStatusesAndReschedule(
+                    triggerSource = "system_broadcast_$action",
+                    forceRefresh = true,
+                    resyncNotifications = true
+                )
+                restartMidnightWatcher()
+            }
+        }
+    }
+
+    private val appLifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityResumed(activity: Activity) {
+            if (activity.javaClass.name == "com.example.MainActivity") {
+                refreshFinancialStatusesAndReschedule(
+                    triggerSource = "app_resume",
+                    forceRefresh = false,
+                    resyncNotifications = false
+                )
+                restartMidnightWatcher()
+            }
+        }
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
     init {
-        LocalNotificationScheduler.ensurePeriodicWork(application)
-        viewModelScope.launch {
+        val app = getApplication<Application>()
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                addAction(Intent.ACTION_DATE_CHANGED)
+            }
+            ContextCompat.registerReceiver(
+                app,
+                systemTimeChangeReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            timeChangeReceiverRegistered = true
+        }
+        runCatching {
+            app.registerActivityLifecycleCallbacks(appLifecycleCallbacks)
+            lifecycleCallbacksRegistered = true
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
             try {
-                withContext(Dispatchers.IO) {
-                    repository.reclassifyLegacyFeeBondsSafely()
-                    repository.refreshTimeDependentStatuses()
-                }
                 val initialSettings = repository.companySettings.first()
-                repository.seedDefaultTemplatesIfEmpty(initialSettings.languageCode)
-                repository.seedDefaultContactExportTemplateIfEmpty(initialSettings.languageCode)
                 if (initialSettings.hasCompletedOnboarding && !initialSettings.pinEnabled) {
                     _isUnlocked.value = true
                 }
+                LocalNotificationScheduler.ensurePeriodicWork(app)
+                repository.reclassifyLegacyFeeBondsSafely()
+                LocalNotificationScheduler.refreshFinancialStatusesOnly(
+                    context = app,
+                    triggerSource = "app_init",
+                    database = database,
+                    scheduleMidnightAlarm = true,
+                    ensurePeriodicWork = true,
+                    forceRefresh = true
+                )
+                repository.seedDefaultTemplatesIfEmpty(initialSettings.languageCode)
+                repository.seedDefaultContactExportTemplateIfEmpty(initialSettings.languageCode)
                 if (initialSettings.hasCompletedOnboarding) {
-                    withContext(Dispatchers.IO) {
-                        LocalNotificationScheduler.syncAndDispatch(
-                            context = getApplication(),
-                            triggerSource = "app_init"
-                        )
-                    }
+                    LocalNotificationScheduler.syncAndDispatch(
+                        context = app,
+                        triggerSource = "app_init",
+                        skipTimeStatusRefresh = true
+                    )
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -297,6 +408,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // Keep initialization resilient so uiState can still emit safely.
             }
         }
+        restartMidnightWatcher()
+    }
+
+    fun refreshFinancialStatusesAndReschedule(
+        triggerSource: String = "manual",
+        forceRefresh: Boolean = false,
+        resyncNotifications: Boolean = false
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val app = getApplication<Application>()
+                LocalNotificationScheduler.refreshFinancialStatusesOnly(
+                    context = app,
+                    triggerSource = triggerSource,
+                    database = database,
+                    scheduleMidnightAlarm = true,
+                    ensurePeriodicWork = true,
+                    forceRefresh = forceRefresh
+                )
+                if (resyncNotifications) {
+                    val currentSettings = repository.companySettings.first()
+                    if (currentSettings.hasCompletedOnboarding) {
+                        LocalNotificationScheduler.syncAndDispatch(
+                            context = app,
+                            triggerSource = triggerSource,
+                            database = database,
+                            settingsStore = settingsStore,
+                            skipTimeStatusRefresh = true
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep background catch-up resilient.
+            }
+        }
+    }
+
+    private fun restartMidnightWatcher() {
+        midnightRefreshJob?.cancel()
+        midnightRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                val nextMidnight = RiyadhDate.nextMidnightMillis(now)
+                val waitMillis = (nextMidnight - now).coerceAtLeast(1_000L)
+                delay(waitMillis)
+                val afterWake = System.currentTimeMillis()
+                runCatching {
+                    LocalNotificationScheduler.refreshFinancialStatusesOnly(
+                        context = getApplication(),
+                        triggerSource = "in_app_midnight",
+                        nowMillis = afterWake,
+                        database = database,
+                        scheduleMidnightAlarm = true,
+                        ensurePeriodicWork = true,
+                        forceRefresh = true
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        midnightRefreshJob?.cancel()
+        val app = getApplication<Application>()
+        if (timeChangeReceiverRegistered) {
+            runCatching { app.unregisterReceiver(systemTimeChangeReceiver) }
+            timeChangeReceiverRegistered = false
+        }
+        if (lifecycleCallbacksRegistered) {
+            runCatching { app.unregisterActivityLifecycleCallbacks(appLifecycleCallbacks) }
+            lifecycleCallbacksRegistered = false
+        }
+        super.onCleared()
     }
 
     private fun triggerNotificationResync(
@@ -413,8 +599,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val uiControlFlow = combine(
         _isExporting,
-        _installmentOperationState
-    ) { exporting, operationState ->
+        _installmentOperationState,
+        TimeStatusRefreshHelper.refreshStateFlow
+    ) { exporting, operationState, _ ->
         exporting to operationState
     }
 

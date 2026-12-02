@@ -95,6 +95,8 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1031,14 +1033,22 @@ internal object HeroChartGeometry {
         metrics: DashboardMetrics,
         currency: String,
         isRtl: Boolean,
-        isEn: Boolean
+        isEn: Boolean,
+        plotTopOverride: Float? = null,
+        plotBottomOverride: Float? = null
     ): HeroChartLayout {
         val safeWidth = width.coerceAtLeast(1f)
         val safeHeight = height.coerceAtLeast(1f)
         val plotLeft = (safeWidth * 0.06f).coerceIn(14f, safeWidth * 0.16f)
         val plotRight = (safeWidth - plotLeft).coerceAtLeast(plotLeft + 24f)
-        val plotTop = (safeHeight * 0.38f).coerceIn(50f, safeHeight * 0.48f)
-        val plotBottom = (safeHeight * 0.69f).coerceAtLeast(plotTop + 28f)
+        val defaultPlotTop = (safeHeight * 0.38f).coerceIn(50f, safeHeight * 0.48f)
+        val defaultPlotBottom = (safeHeight * 0.69f).coerceAtLeast(defaultPlotTop + 28f)
+        val plotTop = plotTopOverride?.coerceIn(0f, (safeHeight - 8f).coerceAtLeast(0f)) ?: defaultPlotTop
+        val plotBottom = if (plotBottomOverride != null) {
+            plotBottomOverride.coerceIn(plotTop + 4f, safeHeight.coerceAtLeast(plotTop + 4f))
+        } else {
+            defaultPlotBottom
+        }
         val plotWidth = (plotRight - plotLeft).coerceAtLeast(1f)
         val plotHeight = (plotBottom - plotTop).coerceAtLeast(1f)
 
@@ -1147,7 +1157,10 @@ internal object HeroChartGeometry {
             val rawX = radarCenter.x + (cos(rad) * dist).toFloat()
             val rawY = radarCenter.y + (sin(rad) * dist).toFloat()
             val clampedX = rawX.coerceIn(plotLeft + 8f, plotRight - 8f)
-            val clampedY = rawY.coerceIn(plotTop + 8f, plotBottom - 8f)
+            val verticalInset = min(8f, plotHeight * 0.20f)
+            val minRadarY = plotTop + verticalInset
+            val maxRadarY = (plotBottom - verticalInset).coerceAtLeast(minRadarY)
+            val clampedY = rawY.coerceIn(minRadarY, maxRadarY)
             val actualAngleDeg = (
                 (atan2((clampedY - radarCenter.y).toDouble(), (clampedX - radarCenter.x).toDouble()) * 180.0 / PI).toFloat() +
                     360f
@@ -1304,6 +1317,13 @@ internal fun HeroFinancialOverviewCard(
     var selectedPeriod by rememberSaveable { mutableStateOf(HeroIncomePeriod.MONTHLY) }
     var handledPeriodResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var headerRowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var subMetricsCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var dividerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var measuredPlotTop by remember { mutableStateOf<Float?>(null) }
+    var measuredPlotBottom by remember { mutableStateOf<Float?>(null) }
+    val density = LocalDensity.current
 
     LaunchedEffect(resetTick) {
         if (resetTick != handledPeriodResetTick) {
@@ -1494,8 +1514,37 @@ internal fun HeroFinancialOverviewCard(
         else -> MaterialTheme.typography.displaySmall.fontSize
     }
 
-    val chartLayout = remember(cardSize, snapshot.periodStats, metrics, cleanCurrency, isRtl, isEn) {
-        if (cardSize.width <= 0 || cardSize.height <= 0) {
+    val curveTopGapPx = with(density) { 4.dp.toPx() }
+    fun recomputeCurveBounds() {
+        val root = cardCoords ?: return
+        val hdr = headerRowCoords ?: return
+        val sub = subMetricsCoords ?: return
+        val div = dividerCoords ?: return
+        if (!root.isAttached || !hdr.isAttached || !sub.isAttached || !div.isAttached) return
+        val hdrBottom = root.localPositionOf(hdr, Offset.Zero).y + hdr.size.height.toFloat()
+        val subBottom = root.localPositionOf(sub, Offset.Zero).y + sub.size.height.toFloat()
+        val divTop = root.localPositionOf(div, Offset.Zero).y
+        val targetPlotBottom = ((subBottom + divTop) * 0.5f).coerceAtLeast(subBottom + 2f)
+        val targetPlotTop = (hdrBottom + curveTopGapPx).coerceAtMost(targetPlotBottom - 16f)
+        if (measuredPlotTop == null || abs((measuredPlotTop ?: 0f) - targetPlotTop) > 0.5f) {
+            measuredPlotTop = targetPlotTop
+        }
+        if (measuredPlotBottom == null || abs((measuredPlotBottom ?: 0f) - targetPlotBottom) > 0.5f) {
+            measuredPlotBottom = targetPlotBottom
+        }
+    }
+
+    val chartLayout = remember(
+        cardSize,
+        snapshot.periodStats,
+        metrics,
+        cleanCurrency,
+        isRtl,
+        isEn,
+        measuredPlotTop,
+        measuredPlotBottom
+    ) {
+        if (cardSize.width <= 0 || cardSize.height <= 0 || measuredPlotTop == null || measuredPlotBottom == null) {
             null
         } else {
             HeroChartGeometry.computeLayout(
@@ -1505,7 +1554,9 @@ internal fun HeroFinancialOverviewCard(
                 metrics = metrics,
                 currency = cleanCurrency,
                 isRtl = isRtl,
-                isEn = isEn
+                isEn = isEn,
+                plotTopOverride = measuredPlotTop,
+                plotBottomOverride = measuredPlotBottom
             )
         }
     }
@@ -1526,6 +1577,10 @@ internal fun HeroFinancialOverviewCard(
                     cardSize = newSize
                 }
             }
+            .onGloballyPositioned { coords ->
+                cardCoords = coords
+                recomputeCurveBounds()
+            }
     ) {
         HeroFinTechCanvasBackdrop(
             heroTheme = heroTheme,
@@ -1539,11 +1594,17 @@ internal fun HeroFinancialOverviewCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                    .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 18.dp)
             ) {
                 // Header: Wallet + Main Total on Start, Frosted Segmented Period Pill on End
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            headerRowCoords = coords
+                            recomputeCurveBounds()
+                        }
+                        .testTag("hero_header_row"),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.Top
                 ) {
@@ -1759,7 +1820,13 @@ internal fun HeroFinancialOverviewCard(
 
                 // 2-Column Income Breakdown Grid
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            subMetricsCoords = coords
+                            recomputeCurveBounds()
+                        }
+                        .testTag("hero_submetrics_row"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     HeroSubMetric(
@@ -1808,7 +1875,13 @@ internal fun HeroFinancialOverviewCard(
             // Darker Theme-Tinted Translucent Footer Action Strip
             HorizontalDivider(
                 thickness = 1.dp,
-                color = heroTheme.pillDivider
+                color = heroTheme.pillDivider,
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        dividerCoords = coords
+                        recomputeCurveBounds()
+                    }
+                    .testTag("hero_footer_divider")
             )
             Row(
                 modifier = Modifier
@@ -2297,8 +2370,8 @@ private fun HeroFinTechCanvasBackdrop(
             }
             val collectedAreaBrush = Brush.verticalGradient(
                 colors = listOf(
-                    accentPrimary.copy(alpha = 0.14f),
-                    accentPrimary.copy(alpha = 0.025f),
+                    accentPrimary.copy(alpha = 0.18f),
+                    accentPrimary.copy(alpha = 0.04f),
                     Color.Transparent
                 ),
                 startY = plotTop,
@@ -2320,7 +2393,7 @@ private fun HeroFinTechCanvasBackdrop(
             }
             val pendingAreaBrush = Brush.verticalGradient(
                 colors = listOf(
-                    pendingAccent.copy(alpha = 0.075f),
+                    pendingAccent.copy(alpha = 0.085f),
                     Color.Transparent
                 ),
                 startY = plotTop,
@@ -2332,7 +2405,7 @@ private fun HeroFinTechCanvasBackdrop(
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.5f * unit, 4f * unit))
             )
             val collectedLineStroke = Stroke(
-                width = 2.1f * unit,
+                width = 2.2f * unit,
                 cap = StrokeCap.Round
             )
             val gaugeDashEffect = PathEffect.dashPathEffect(floatArrayOf(3f * unit, 3.5f * unit))
@@ -2428,12 +2501,12 @@ private fun HeroFinTechCanvasBackdrop(
                     drawPath(path = pendingAreaPath, brush = pendingAreaBrush)
                     drawPath(
                         path = pendingLinePath,
-                        color = pendingAccent.copy(alpha = 0.32f),
+                        color = pendingAccent.copy(alpha = 0.36f),
                         style = pendingLineStroke
                     )
                     drawPath(
                         path = collectedLinePath,
-                        color = accentPrimary.copy(alpha = 0.42f),
+                        color = accentPrimary.copy(alpha = 0.48f),
                         style = collectedLineStroke
                     )
                 }

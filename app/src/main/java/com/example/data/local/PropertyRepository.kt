@@ -3973,7 +3973,60 @@ class PropertyRepository(
         userAccountDao.deleteUser(user)
     }
 
-    suspend fun restoreBackupSnapshot(snapshot: BackupSnapshot) {
+    suspend fun restoreBackupSnapshot(
+        snapshot: BackupSnapshot,
+        onProgress: ((fraction: Float, processedCount: Int, totalCount: Int, stageAr: String, stageEn: String) -> Unit)? = null
+    ) = withContext(Dispatchers.IO) {
+        val totalRecords = (
+            snapshot.properties.size +
+                snapshot.units.size +
+                snapshot.tenants.size +
+                snapshot.customSchedules.size +
+                snapshot.payments.size +
+                snapshot.expenses.size +
+                snapshot.marketingOffers.size +
+                snapshot.marketingLeads.size +
+                snapshot.tasks.size +
+                snapshot.communicationTemplates.size +
+                snapshot.contactExportTemplates.size +
+                snapshot.userAccounts.size +
+                snapshot.leaseGroups.size +
+                snapshot.leaseGroupUnits.size +
+                snapshot.personUnitRoles.size +
+                snapshot.importedAttachments.size +
+                snapshot.importBatches.size +
+                snapshot.importItemLogs.size +
+                snapshot.formDrafts.size +
+                snapshot.legalActions.size +
+                snapshot.legalActionEvents.size +
+                snapshot.paymentSchedules.size +
+                snapshot.scheduledInstallments.size +
+                snapshot.paymentCollectionTransactions.size +
+                snapshot.contractScheduleAuditLogs.size
+            ).coerceAtLeast(1)
+
+        var restoredRecords = 0
+        var maxFraction = 0f
+        fun emitDbProgress(fraction: Float, stageAr: String, stageEn: String) {
+            if (onProgress == null) return
+            val clamped = fraction.coerceIn(maxFraction, 1f)
+            maxFraction = clamped
+            onProgress(clamped, restoredRecords.coerceAtMost(totalRecords), totalRecords, stageAr, stageEn)
+        }
+
+        fun advanceRecords(count: Int, stageAr: String, stageEn: String) {
+            if (count <= 0) return
+            restoredRecords = (restoredRecords + count).coerceAtMost(totalRecords)
+            val ratio = (restoredRecords.toFloat() / totalRecords.toFloat()).coerceIn(0f, 1f)
+            emitDbProgress(0.06f + ratio * 0.84f, stageAr, stageEn)
+        }
+
+        emitDbProgress(
+            fraction = 0.02f,
+            stageAr = "جاري تجهيز قاعدة البيانات للاستعادة...",
+            stageEn = "Preparing local database for restore..."
+        )
+
         database.withTransaction {
             Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
 
@@ -4007,31 +4060,113 @@ class PropertyRepository(
             unitDao.deleteAll()
             propertyDao.deleteAll()
 
-            snapshot.properties.forEach { propertyDao.insertProperty(it) }
-            if (snapshot.units.isNotEmpty()) unitDao.insertUnits(snapshot.units)
-            snapshot.tenants.forEach { tenantDao.insertTenant(it) }
-            if (snapshot.customSchedules.isNotEmpty()) customScheduleDao.insertAll(snapshot.customSchedules)
-            if (snapshot.payments.isNotEmpty()) paymentDao.insertPayments(snapshot.payments)
-            if (snapshot.expenses.isNotEmpty()) expenseDao.insertExpenses(snapshot.expenses)
-            if (snapshot.marketingOffers.isNotEmpty()) marketingOfferDao.insertOffers(snapshot.marketingOffers)
-            if (snapshot.marketingLeads.isNotEmpty()) marketingLeadDao.insertLeads(snapshot.marketingLeads)
-            if (snapshot.tasks.isNotEmpty()) taskEventDao.insertTasks(snapshot.tasks)
-            if (snapshot.communicationTemplates.isNotEmpty()) communicationTemplateDao.insertTemplates(snapshot.communicationTemplates)
+            emitDbProgress(
+                fraction = 0.06f,
+                stageAr = "جاري استعادة العقارات والوحدات والمستأجرين...",
+                stageEn = "Restoring properties, units & tenants..."
+            )
+
+            val chunkSize = 40
+            snapshot.properties.forEachIndexed { idx, prop ->
+                propertyDao.insertProperty(prop)
+                if ((idx + 1) % 20 == 0 || idx == snapshot.properties.lastIndex) {
+                    val doneInBatch = (idx % 20) + 1
+                    advanceRecords(doneInBatch, "جاري استعادة العقارات والوحدات...", "Restoring properties & units...")
+                }
+            }
+            snapshot.units.chunked(chunkSize).forEach { chunk ->
+                unitDao.insertUnits(chunk)
+                advanceRecords(chunk.size, "جاري استعادة العقارات والوحدات...", "Restoring properties & units...")
+            }
+            snapshot.tenants.forEachIndexed { idx, tenant ->
+                tenantDao.insertTenant(tenant)
+                if ((idx + 1) % 20 == 0 || idx == snapshot.tenants.lastIndex) {
+                    val doneInBatch = (idx % 20) + 1
+                    advanceRecords(doneInBatch, "جاري استعادة بيانات المستأجرين...", "Restoring tenant records...")
+                }
+            }
+            if (snapshot.customSchedules.isNotEmpty()) {
+                snapshot.customSchedules.chunked(chunkSize).forEach { chunk ->
+                    customScheduleDao.insertAll(chunk)
+                    advanceRecords(chunk.size, "جاري استعادة الجداول المخصصة...", "Restoring custom schedules...")
+                }
+            }
+            if (snapshot.payments.isNotEmpty()) {
+                snapshot.payments.chunked(chunkSize).forEach { chunk ->
+                    paymentDao.insertPayments(chunk)
+                    advanceRecords(chunk.size, "جاري استعادة السندات والدفعات...", "Restoring receipts & payments...")
+                }
+            }
+            if (snapshot.expenses.isNotEmpty()) {
+                snapshot.expenses.chunked(chunkSize).forEach { chunk ->
+                    expenseDao.insertExpenses(chunk)
+                    advanceRecords(chunk.size, "جاري استعادة المصروفات...", "Restoring expenses...")
+                }
+            }
+            if (snapshot.marketingOffers.isNotEmpty()) {
+                snapshot.marketingOffers.chunked(chunkSize).forEach { chunk ->
+                    marketingOfferDao.insertOffers(chunk)
+                    advanceRecords(chunk.size, "جاري استعادة العروض والمهام...", "Restoring offers & tasks...")
+                }
+            }
+            if (snapshot.marketingLeads.isNotEmpty()) {
+                snapshot.marketingLeads.chunked(chunkSize).forEach { chunk ->
+                    marketingLeadDao.insertLeads(chunk)
+                    advanceRecords(chunk.size, "جاري استعادة العروض والمهام...", "Restoring offers & tasks...")
+                }
+            }
+            if (snapshot.tasks.isNotEmpty()) {
+                snapshot.tasks.chunked(chunkSize).forEach { chunk ->
+                    taskEventDao.insertTasks(chunk)
+                    advanceRecords(chunk.size, "جاري استعادة العروض والمهام...", "Restoring offers & tasks...")
+                }
+            }
+            if (snapshot.communicationTemplates.isNotEmpty()) {
+                communicationTemplateDao.insertTemplates(snapshot.communicationTemplates)
+                advanceRecords(snapshot.communicationTemplates.size, "جاري استعادة القوالب والإعدادات...", "Restoring templates & accounts...")
+            }
             if (snapshot.contactExportTemplates.isNotEmpty()) {
                 contactExportTemplateDao.insertTemplates(snapshot.contactExportTemplates)
                 ensureSingleDefaultContactExportTemplateLocked(
                     contactExportTemplateDao.getAllTemplatesOnce(),
                     System.currentTimeMillis()
                 )
+                advanceRecords(snapshot.contactExportTemplates.size, "جاري استعادة القوالب والإعدادات...", "Restoring templates & accounts...")
             }
-            if (snapshot.userAccounts.isNotEmpty()) userAccountDao.insertUsers(snapshot.userAccounts)
-            if (snapshot.leaseGroups.isNotEmpty()) leaseGroupDao.insertLeaseGroups(snapshot.leaseGroups)
-            if (snapshot.leaseGroupUnits.isNotEmpty()) leaseGroupDao.insertCrossRefs(snapshot.leaseGroupUnits)
-            if (snapshot.personUnitRoles.isNotEmpty()) personUnitRoleDao.insertRoles(snapshot.personUnitRoles)
-            if (snapshot.importedAttachments.isNotEmpty()) importedAttachmentDao.insertAttachments(snapshot.importedAttachments)
-            if (snapshot.importBatches.isNotEmpty()) importBatchDao.insertBatches(snapshot.importBatches)
-            if (snapshot.importItemLogs.isNotEmpty()) importBatchDao.insertItemLogs(snapshot.importItemLogs)
-            if (snapshot.formDrafts.isNotEmpty()) formDraftDao.insertDrafts(snapshot.formDrafts)
+            if (snapshot.userAccounts.isNotEmpty()) {
+                userAccountDao.insertUsers(snapshot.userAccounts)
+                advanceRecords(snapshot.userAccounts.size, "جاري استعادة القوالب والإعدادات...", "Restoring templates & accounts...")
+            }
+            if (snapshot.leaseGroups.isNotEmpty()) {
+                leaseGroupDao.insertLeaseGroups(snapshot.leaseGroups)
+                advanceRecords(snapshot.leaseGroups.size, "جاري استعادة مجموعات العقود والمرفقات...", "Restoring lease groups & attachments...")
+            }
+            if (snapshot.leaseGroupUnits.isNotEmpty()) {
+                leaseGroupDao.insertCrossRefs(snapshot.leaseGroupUnits)
+                advanceRecords(snapshot.leaseGroupUnits.size, "جاري استعادة مجموعات العقود والمرفقات...", "Restoring lease groups & attachments...")
+            }
+            if (snapshot.personUnitRoles.isNotEmpty()) {
+                personUnitRoleDao.insertRoles(snapshot.personUnitRoles)
+                advanceRecords(snapshot.personUnitRoles.size, "جاري استعادة مجموعات العقود والمرفقات...", "Restoring lease groups & attachments...")
+            }
+            if (snapshot.importedAttachments.isNotEmpty()) {
+                importedAttachmentDao.insertAttachments(snapshot.importedAttachments)
+                advanceRecords(snapshot.importedAttachments.size, "جاري استعادة مجموعات العقود والمرفقات...", "Restoring lease groups & attachments...")
+            }
+            if (snapshot.importBatches.isNotEmpty()) {
+                importBatchDao.insertBatches(snapshot.importBatches)
+                advanceRecords(snapshot.importBatches.size, "جاري استعادة سجلات الاستيراد...", "Restoring import logs...")
+            }
+            if (snapshot.importItemLogs.isNotEmpty()) {
+                snapshot.importItemLogs.chunked(chunkSize).forEach { chunk ->
+                    importBatchDao.insertItemLogs(chunk)
+                    advanceRecords(chunk.size, "جاري استعادة سجلات الاستيراد...", "Restoring import logs...")
+                }
+            }
+            if (snapshot.formDrafts.isNotEmpty()) {
+                formDraftDao.insertDrafts(snapshot.formDrafts)
+                advanceRecords(snapshot.formDrafts.size, "جاري استعادة المسودات...", "Restoring saved drafts...")
+            }
 
             if (snapshot.legalActions.isNotEmpty()) {
                 val validTenantIds = tenantDao.getAllTenantsOnce().mapTo(mutableSetOf()) { it.id }
@@ -4042,6 +4177,7 @@ class PropertyRepository(
                     val finalId = if (la.id > 0L) la.id else insertedId
                     legalActionIdMap[la.id] = finalId
                 }
+                advanceRecords(snapshot.legalActions.size, "جاري استعادة الإجراءات القانونية...", "Restoring legal actions...")
                 if (snapshot.legalActionEvents.isNotEmpty()) {
                     val validEvents = snapshot.legalActionEvents.mapNotNull { ev ->
                         val resolvedActionId = legalActionIdMap[ev.legalActionId] ?: return@mapNotNull null
@@ -4051,6 +4187,7 @@ class PropertyRepository(
                     if (validEvents.isNotEmpty()) {
                         legalActionEventDao.insertEvents(validEvents)
                     }
+                    advanceRecords(snapshot.legalActionEvents.size, "جاري استعادة الإجراءات القانونية...", "Restoring legal actions...")
                 }
             }
 
@@ -4064,6 +4201,11 @@ class PropertyRepository(
                 )
 
             if (isLegacyBackup) {
+                emitDbProgress(
+                    fraction = 0.85f,
+                    stageAr = "جاري مصالحة جداول الأقساط للنسخة القديمة...",
+                    stageEn = "Reconciling legacy installment schedules..."
+                )
                 val dbProperties = propertyDao.getAllPropertiesOnce()
                 val dbUnits = unitDao.getAllUnitsOnce()
                 val dbTenants = tenantDao.getAllTenantsOnce()
@@ -4094,16 +4236,19 @@ class PropertyRepository(
             } else {
                 val scheduleIdByKey = linkedMapOf<String, Long>()
                 val scheduleIdByOldId = linkedMapOf<Long, Long>()
-                for (sch in snapshot.paymentSchedules) {
+                snapshot.paymentSchedules.forEachIndexed { idx, sch ->
                     val rowId = paymentScheduleDao.insertSchedule(sch)
                     val finalId = if (sch.id > 0L) sch.id else rowId
                     scheduleIdByKey[sch.scheduleKey] = finalId
                     if (sch.id > 0L) scheduleIdByOldId[sch.id] = finalId
+                    if ((idx + 1) % 25 == 0 || idx == snapshot.paymentSchedules.lastIndex) {
+                        advanceRecords((idx % 25) + 1, "جاري استعادة جداول الأقساط...", "Restoring payment schedules...")
+                    }
                 }
 
                 val installmentIdByKey = linkedMapOf<String, Long>()
                 val installmentIdByOldId = linkedMapOf<Long, Long>()
-                for (inst in snapshot.scheduledInstallments) {
+                snapshot.scheduledInstallments.forEachIndexed { idx, inst ->
                     val resolvedScheduleId = scheduleIdByKey[inst.scheduleKey] ?: inst.scheduleId
                     val insertedId = scheduledInstallmentDao.insertInstallment(
                         inst.copy(scheduleId = resolvedScheduleId)
@@ -4111,6 +4256,9 @@ class PropertyRepository(
                     val finalId = if (inst.id > 0L) inst.id else insertedId
                     installmentIdByKey[inst.installmentKey] = finalId
                     if (inst.id > 0L) installmentIdByOldId[inst.id] = finalId
+                    if ((idx + 1) % 25 == 0 || idx == snapshot.scheduledInstallments.lastIndex) {
+                        advanceRecords((idx % 25) + 1, "جاري استعادة الأقساط المجدولة...", "Restoring scheduled installments...")
+                    }
                 }
 
                 for (p in snapshot.payments) {
@@ -4128,7 +4276,7 @@ class PropertyRepository(
 
                 midRestoreFailureHook?.invoke()
 
-                for (tx in snapshot.paymentCollectionTransactions) {
+                snapshot.paymentCollectionTransactions.forEachIndexed { idx, tx ->
                     val isAllocated = tx.allocationStatus == CollectionAllocationStatus.ALLOCATED.name
                     val resolvedInstId = if (isAllocated) {
                         tx.installmentKey?.let { installmentIdByKey[it] }
@@ -4142,20 +4290,37 @@ class PropertyRepository(
                             installmentKey = resolvedInstKey
                         )
                     )
+                    if ((idx + 1) % 25 == 0 || idx == snapshot.paymentCollectionTransactions.lastIndex) {
+                        advanceRecords((idx % 25) + 1, "جاري استعادة عمليات التحصيل...", "Restoring collection transactions...")
+                    }
                 }
 
-                for (log in snapshot.contractScheduleAuditLogs) {
+                snapshot.contractScheduleAuditLogs.forEachIndexed { idx, log ->
                     val resolvedScheduleId = scheduleIdByKey[log.scheduleKey] ?: log.scheduleId
                     contractScheduleAuditDao.insertAuditLog(
                         log.copy(scheduleId = resolvedScheduleId)
                     )
+                    if ((idx + 1) % 25 == 0 || idx == snapshot.contractScheduleAuditLogs.lastIndex) {
+                        advanceRecords((idx % 25) + 1, "جاري استعادة سجل التدقيق...", "Restoring schedule audit logs...")
+                    }
                 }
             }
 
+            emitDbProgress(
+                fraction = 0.93f,
+                stageAr = "جاري التحقق النهائي من سلامة قاعدة البيانات...",
+                stageEn = "Verifying final database integrity..."
+            )
             verifyDatabaseIntegrityLocked()
         }
         settingsDataStore.restoreFromBackup(snapshot.settings)
         settingsDataStore.updateLastBackupMillis(System.currentTimeMillis())
+        restoredRecords = totalRecords
+        emitDbProgress(
+            fraction = 1.0f,
+            stageAr = "تمت استعادة قاعدة البيانات والتحقق من سلامتها",
+            stageEn = "Database restored and verified"
+        )
     }
 
     private suspend fun persistReconciliationPlanLocked(

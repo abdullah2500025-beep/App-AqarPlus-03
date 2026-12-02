@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Aqar Plus</string>
+    <string name="splash_emblem_desc">AqarPlus architectural brand emblem</string>
+    <string name="splash_loading_desc">Loading AqarPlus workspace</string>
 </resources>

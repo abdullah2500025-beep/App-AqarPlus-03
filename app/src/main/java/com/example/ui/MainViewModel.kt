@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -569,7 +570,21 @@ data class ThemeAppearanceState(
     val languageCode: String = CompanySettings().languageCode,
     val appFontKey: String = CompanySettings().appFontKey,
     val customFontPath: String = CompanySettings().customFontPath,
-    val fontScale: Float = CompanySettings().fontScale
+    val fontScale: Float = CompanySettings().fontScale,
+    val isLoaded: Boolean = false
+)
+
+@Immutable
+data class BackupProgressState(
+    val isActive: Boolean = false,
+    val isRestore: Boolean = false,
+    val progressFraction: Float = 0f,
+    val processedCount: Int = 0,
+    val totalCount: Int = 0,
+    val processedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val stageAr: String = "",
+    val stageEn: String = ""
 )
 
 @Immutable
@@ -674,6 +689,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastBackupExportResult = MutableStateFlow<BackupArchiveExportResult?>(null)
     val lastBackupExportResult: StateFlow<BackupArchiveExportResult?> = _lastBackupExportResult.asStateFlow()
 
+    private val backupOperationLock = AtomicBoolean(false)
+    private val _backupProgress = MutableStateFlow(BackupProgressState())
+    val backupProgress: StateFlow<BackupProgressState> = _backupProgress.asStateFlow()
+
+    private val _backupErrorMessage = MutableStateFlow<String?>(null)
+    val backupErrorMessage: StateFlow<String?> = _backupErrorMessage.asStateFlow()
+
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastMessage = _toastMessage.asSharedFlow()
 
@@ -687,7 +709,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 languageCode = s.languageCode,
                 appFontKey = s.appFontKey,
                 customFontPath = s.customFontPath,
-                fontScale = s.fontScale
+                fontScale = s.fontScale,
+                isLoaded = true
             )
         }
         .distinctUntilChanged()
@@ -2888,10 +2911,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun dismissBackupError() {
+        _backupErrorMessage.value = null
+    }
+
+    private fun tryAcquireBackupOperationLock(): Boolean {
+        if (!backupOperationLock.compareAndSet(false, true)) {
+            _toastMessage.tryEmit(
+                m(
+                    "توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ حالياً، يرجى الانتظار حتى اكتمالها",
+                    "A backup or restore operation is already in progress. Please wait for it to finish."
+                )
+            )
+            return false
+        }
+        return true
+    }
+
+    private fun updateBackupProgressMonotonic(candidate: BackupProgressState) {
+        val current = _backupProgress.value
+        val clampedFraction = if (current.isActive && current.isRestore == candidate.isRestore) {
+            candidate.progressFraction.coerceIn(current.progressFraction, 1.0f)
+        } else {
+            candidate.progressFraction.coerceIn(0f, 1.0f)
+        }
+        _backupProgress.value = candidate.copy(progressFraction = clampedFraction)
+    }
+
+    private fun buildBackupFailureReason(t: Throwable, isRestore: Boolean): String {
+        val rawDetail = t.localizedMessage?.trim().orEmpty().take(160)
+        val lower = rawDetail.lowercase()
+        val preservedSuffix = if (isRestore) {
+            m(" بقيت بياناتك الحالية سليمة دون أي تغيير.", " Your existing data remains intact.")
+        } else {
+            ""
+        }
+        return when {
+            t is BackupPassphraseRequiredException -> m(
+                "هذه النسخة مشفرة وتتطلب إدخال كلمة المرور لفك التشفير.",
+                "This backup archive is encrypted and requires a passphrase."
+            )
+            t is BackupInvalidPassphraseOrCorruptException -> m(
+                "كلمة مرور فك التشفير غير صحيحة أو أن ملف التشفير تالف.",
+                "Incorrect decryption passphrase or corrupted encrypted archive."
+            ) + preservedSuffix
+            lower.contains("checksum mismatch") -> m(
+                "فشل التحقق من تطابق البصمة الرقمية (SHA-256) لبعض مرفقات النسخة الاحتياطية.",
+                "SHA-256 checksum verification failed for one or more backup attachments."
+            ) + preservedSuffix
+            lower.contains("missing backup.json") || lower.contains("missing file entry") || lower.contains("unrecognized") || lower.contains("unsupported") -> m(
+                "ملف النسخة الاحتياطية غير مكتمل أو بصيغة غير صالحة.",
+                "Backup archive is incomplete or in an unsupported format."
+            ) + preservedSuffix
+            lower.contains("enospc") || lower.contains("no space") -> m(
+                "لا توجد مساحة تخزين كافية لإتمام العملية.",
+                "Insufficient storage space to complete the operation."
+            ) + preservedSuffix
+            rawDetail.isNotBlank() -> {
+                val base = if (isRestore) {
+                    m("تعذرت استعادة النسخة الاحتياطية", "Backup restore failed")
+                } else {
+                    m("تعذر حفظ النسخة الاحتياطية", "Backup creation failed")
+                }
+                "$base: $rawDetail.$preservedSuffix"
+            }
+            else -> {
+                val base = if (isRestore) {
+                    m("تعذرت استعادة النسخة الاحتياطية لسبب غير متوقع.", "Backup restore failed due to an unexpected error.")
+                } else {
+                    m("تعذر حفظ النسخة الاحتياطية لسبب غير متوقع.", "Backup creation failed due to an unexpected error.")
+                }
+                "$base$preservedSuffix"
+            }
+        }
+    }
+
+    private fun queryUriSize(context: Context, uri: Uri): Long {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) c.getLong(idx) else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
+    }
+
     fun refreshBackupSizeEstimate() {
+        if (backupOperationLock.get()) return
         viewModelScope.launch {
             val est = runCatching {
-                val snapshot = buildCurrentBackupSnapshot(System.currentTimeMillis())
+                val snapshot = withContext(Dispatchers.IO) {
+                    buildCurrentBackupSnapshot(System.currentTimeMillis())
+                }
                 withContext(Dispatchers.IO) {
                     BackupManager.estimateBackupArchive(snapshot)
                 }
@@ -2903,23 +3013,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportBackupToUri(uri: Uri, passphrase: String? = null) {
+        if (!tryAcquireBackupOperationLock()) return
         val context = getApplication<Application>()
+        _backupErrorMessage.value = null
+        _isExporting.value = true
+        _backupProgress.value = BackupProgressState(
+            isActive = true,
+            isRestore = false,
+            progressFraction = 0.02f,
+            stageAr = "جاري تجهيز البيانات للنسخ الاحتياطي...",
+            stageEn = "Preparing backup snapshot..."
+        )
         viewModelScope.launch {
-            _isExporting.value = true
+            var operationSucceeded = false
             try {
                 val now = System.currentTimeMillis()
-                val snapshot = buildCurrentBackupSnapshot(now)
                 val exportResult = withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        if (!passphrase.isNullOrBlank()) {
-                            BackupManager.writeEncryptedBackupArchive(outputStream, snapshot, passphrase)
-                        } else {
-                            BackupManager.writeBackupArchive(outputStream, snapshot)
+                    val snapshot = buildCurrentBackupSnapshot(now)
+                    val writeResult = context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+                        val progressMapper: (com.example.utils.BackupProgressUpdate) -> Unit = { upd ->
+                            updateBackupProgressMonotonic(
+                                BackupProgressState(
+                                    isActive = true,
+                                    isRestore = false,
+                                    progressFraction = (0.04f + upd.fraction * 0.86f).coerceIn(0.04f, 0.90f),
+                                    processedCount = upd.processedCount,
+                                    totalCount = upd.totalCount,
+                                    processedBytes = upd.processedBytes,
+                                    totalBytes = upd.totalBytes,
+                                    stageAr = upd.stageAr,
+                                    stageEn = upd.stageEn
+                                )
+                            )
                         }
-                    } ?: error("Cannot open output stream")
+                        if (!passphrase.isNullOrBlank()) {
+                            BackupManager.writeEncryptedBackupArchive(outputStream, snapshot, passphrase, onProgress = progressMapper)
+                        } else {
+                            BackupManager.writeBackupArchive(outputStream, snapshot, onProgress = progressMapper)
+                        }
+                    } ?: error("Cannot open output stream for destination file")
+
+                    if (writeResult.compressedArchiveBytes <= 0L) {
+                        error("Written backup archive is empty")
+                    }
+
+                    updateBackupProgressMonotonic(
+                        BackupProgressState(
+                            isActive = true,
+                            isRestore = false,
+                            progressFraction = 0.94f,
+                            processedCount = writeResult.includedFilesCount.coerceAtLeast(1),
+                            totalCount = writeResult.includedFilesCount.coerceAtLeast(1),
+                            processedBytes = writeResult.compressedArchiveBytes,
+                            totalBytes = writeResult.compressedArchiveBytes,
+                            stageAr = "جاري التحقق النهائي من سلامة الملف المحفوظ...",
+                            stageEn = "Verifying saved backup archive integrity..."
+                        )
+                    )
+
+                    val streamCheck = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { readBack ->
+                            BackupManager.verifyBackupStreamHeader(
+                                inputStream = readBack,
+                                expectEncrypted = !passphrase.isNullOrBlank()
+                            )
+                        }
+                    }.getOrNull()
+                    if (streamCheck == false) {
+                        error("Saved backup file header verification failed")
+                    }
+                    writeResult
                 }
+
                 _lastBackupExportResult.value = exportResult
                 repository.updateLastBackupMillis(now)
+                updateBackupProgressMonotonic(
+                    BackupProgressState(
+                        isActive = true,
+                        isRestore = false,
+                        progressFraction = 1.0f,
+                        processedCount = exportResult.includedFilesCount.coerceAtLeast(1),
+                        totalCount = exportResult.includedFilesCount.coerceAtLeast(1),
+                        processedBytes = exportResult.compressedArchiveBytes,
+                        totalBytes = exportResult.compressedArchiveBytes,
+                        stageAr = "اكتمل حفظ النسخة الاحتياطية والتحقق منها",
+                        stageEn = "Backup saved and verified"
+                    )
+                )
+                operationSucceeded = true
+
                 val savedBytes = (exportResult.originalPayloadBytes - exportResult.compressedArchiveBytes).coerceAtLeast(0L)
                 val msg = if (exportResult.isEncrypted) {
                     m(
@@ -2935,69 +3117,194 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     m("تم حفظ النسخة الاحتياطية بنجاح", "Backup saved successfully")
                 }
                 _toastMessage.emit(msg)
-                refreshBackupSizeEstimate()
-            } catch (_: Throwable) {
-                _toastMessage.emit(m("تعذر حفظ النسخة الاحتياطية", "Failed to save backup"))
+            } catch (t: Throwable) {
+                val reason = buildBackupFailureReason(t, isRestore = false)
+                _backupErrorMessage.value = reason
+                _toastMessage.emit(reason)
             } finally {
+                _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
+                backupOperationLock.set(false)
+                if (operationSucceeded) {
+                    refreshBackupSizeEstimate()
+                }
             }
         }
     }
 
     fun shareBackupToGoogleDrive(passphrase: String? = null) {
+        if (!tryAcquireBackupOperationLock()) return
         val state = uiState.value
         val context = getApplication<Application>()
+        _backupErrorMessage.value = null
+        _isExporting.value = true
+        _backupProgress.value = BackupProgressState(
+            isActive = true,
+            isRestore = false,
+            progressFraction = 0.02f,
+            stageAr = "جاري تجهيز ملف النسخة للمشاركة...",
+            stageEn = "Preparing backup archive for upload..."
+        )
         viewModelScope.launch {
-            _isExporting.value = true
             try {
                 val now = System.currentTimeMillis()
-                val snapshot = buildCurrentBackupSnapshot(now)
                 val ext = if (!passphrase.isNullOrBlank()) "aqarenc" else "zip"
                 val (file, exportResult) = withContext(Dispatchers.IO) {
+                    val snapshot = buildCurrentBackupSnapshot(now)
                     val dir = File(context.cacheDir, "backups").apply { if (!exists()) mkdirs() }
                     val outFile = File(dir, "AqarPlus_Backup_${Formatters.formatFileTimestamp(now)}.$ext")
+                    val progressMapper: (com.example.utils.BackupProgressUpdate) -> Unit = { upd ->
+                        updateBackupProgressMonotonic(
+                            BackupProgressState(
+                                isActive = true,
+                                isRestore = false,
+                                progressFraction = (0.04f + upd.fraction * 0.84f).coerceIn(0.04f, 0.88f),
+                                processedCount = upd.processedCount,
+                                totalCount = upd.totalCount,
+                                processedBytes = upd.processedBytes,
+                                totalBytes = upd.totalBytes,
+                                stageAr = upd.stageAr,
+                                stageEn = upd.stageEn
+                            )
+                        )
+                    }
                     val res = outFile.outputStream().use { out ->
                         if (!passphrase.isNullOrBlank()) {
-                            BackupManager.writeEncryptedBackupArchive(out, snapshot, passphrase)
+                            BackupManager.writeEncryptedBackupArchive(out, snapshot, passphrase, onProgress = progressMapper)
                         } else {
-                            BackupManager.writeBackupArchive(out, snapshot)
+                            BackupManager.writeBackupArchive(out, snapshot, onProgress = progressMapper)
                         }
                     }
+                    if (!outFile.exists() || outFile.length() <= 0L || res.compressedArchiveBytes <= 0L) {
+                        error("Generated backup file is empty")
+                    }
+                    updateBackupProgressMonotonic(
+                        BackupProgressState(
+                            isActive = true,
+                            isRestore = false,
+                            progressFraction = 0.93f,
+                            processedCount = res.includedFilesCount.coerceAtLeast(1),
+                            totalCount = res.includedFilesCount.coerceAtLeast(1),
+                            processedBytes = outFile.length(),
+                            totalBytes = outFile.length(),
+                            stageAr = "جاري التحقق من سلامة النسخة قبل الرفع...",
+                            stageEn = "Verifying archive integrity before upload..."
+                        )
+                    )
+                    BackupManager.inspectBackupFile(outFile, passphrase = passphrase)
                     outFile to res
                 }
+
                 _lastBackupExportResult.value = exportResult
                 repository.updateLastBackupMillis(now)
+                updateBackupProgressMonotonic(
+                    BackupProgressState(
+                        isActive = true,
+                        isRestore = false,
+                        progressFraction = 1.0f,
+                        processedCount = exportResult.includedFilesCount.coerceAtLeast(1),
+                        totalCount = exportResult.includedFilesCount.coerceAtLeast(1),
+                        processedBytes = file.length(),
+                        totalBytes = file.length(),
+                        stageAr = "اكتمل تجهيز النسخة والتحقق منها",
+                        stageEn = "Backup verified and ready to share"
+                    )
+                )
+
                 val shared = ReportExporter.shareToGoogleDriveOrChooser(
                     context = context,
                     file = file,
                     title = m("نسخة احتياطية - ${state.settings.officeName}", "Backup - ${state.settings.officeName}")
                 )
                 if (!shared) {
-                    _toastMessage.emit(m("تعذر فتح تطبيق المشاركة لرفع النسخة الاحتياطية", "Unable to open share sheet for backup upload"))
+                    val shareErr = m("تعذر فتح تطبيق المشاركة لرفع النسخة الاحتياطية", "Unable to open share sheet for backup upload")
+                    _backupErrorMessage.value = shareErr
+                    _toastMessage.emit(shareErr)
                 }
-            } catch (_: Exception) {
-                _toastMessage.emit(m("تعذر تجهيز ملف النسخة الاحتياطية", "Unable to prepare backup file"))
+            } catch (t: Throwable) {
+                val reason = buildBackupFailureReason(t, isRestore = false)
+                _backupErrorMessage.value = reason
+                _toastMessage.emit(reason)
             } finally {
+                _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
+                backupOperationLock.set(false)
             }
         }
     }
 
     fun restoreBackupFromUri(uri: Uri, passphrase: String? = null) {
+        if (!tryAcquireBackupOperationLock()) return
         val context = getApplication<Application>()
+        _backupErrorMessage.value = null
+        _isExporting.value = true
+        _backupProgress.value = BackupProgressState(
+            isActive = true,
+            isRestore = true,
+            progressFraction = 0.02f,
+            stageAr = "جاري قراءة ملف النسخة الاحتياطية...",
+            stageEn = "Reading backup file..."
+        )
         viewModelScope.launch {
-            _isExporting.value = true
             var stagingFile: File? = null
             var keepStagingForConfirmation = false
             try {
+                val totalStreamBytes = withContext(Dispatchers.IO) { queryUriSize(context, uri) }
                 stagingFile = withContext(Dispatchers.IO) {
                     val stagingDir = File(context.cacheDir, "restore_staging").apply { if (!exists()) mkdirs() }
                     val target = File(stagingDir, "pending_restore_${System.currentTimeMillis()}_${System.nanoTime()}.bak")
                     context.contentResolver.openInputStream(uri)?.use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
+                        target.outputStream().buffered(16 * 1024).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            var copied = 0L
+                            var sinceReport = 0L
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                copied += read
+                                sinceReport += read
+                                if (sinceReport >= 64L * 1024L) {
+                                    sinceReport = 0L
+                                    val copyRatio = if (totalStreamBytes > 0L) {
+                                        (copied.toFloat() / totalStreamBytes.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        0.5f
+                                    }
+                                    updateBackupProgressMonotonic(
+                                        BackupProgressState(
+                                            isActive = true,
+                                            isRestore = true,
+                                            progressFraction = 0.02f + copyRatio * 0.12f,
+                                            processedCount = 0,
+                                            totalCount = 1,
+                                            processedBytes = copied,
+                                            totalBytes = maxOf(totalStreamBytes, copied),
+                                            stageAr = "جاري نسخ وقراءة ملف النسخة...",
+                                            stageEn = "Copying & reading backup file..."
+                                        )
+                                    )
+                                }
+                            }
+                        }
                     } ?: error("Cannot read backup file")
                     target
                 }
+
+                updateBackupProgressMonotonic(
+                    BackupProgressState(
+                        isActive = true,
+                        isRestore = true,
+                        progressFraction = 0.16f,
+                        processedCount = 0,
+                        totalCount = 1,
+                        processedBytes = stagingFile.length(),
+                        totalBytes = stagingFile.length(),
+                        stageAr = "جاري فحص محتويات النسخة والتوقيع...",
+                        stageEn = "Inspecting backup format & envelope..."
+                    )
+                )
+
                 val archiveInspection = withContext(Dispatchers.IO) {
                     BackupManager.inspectBackupFile(stagingFile!!, passphrase = passphrase)
                 }
@@ -3008,39 +3315,115 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     keepStagingForConfirmation = true
                     return@launch
                 }
+
                 val snapshot = withContext(Dispatchers.IO) {
-                    BackupManager.readBackupArchiveFromFile(stagingFile!!, context.filesDir, passphrase = passphrase)
+                    BackupManager.readBackupArchiveFromFile(
+                        file = stagingFile!!,
+                        targetFilesDir = context.filesDir,
+                        passphrase = passphrase,
+                        onProgress = { upd ->
+                            updateBackupProgressMonotonic(
+                                BackupProgressState(
+                                    isActive = true,
+                                    isRestore = true,
+                                    progressFraction = (0.18f + upd.fraction * 0.48f).coerceIn(0.18f, 0.66f),
+                                    processedCount = upd.processedCount,
+                                    totalCount = upd.totalCount,
+                                    processedBytes = upd.processedBytes,
+                                    totalBytes = upd.totalBytes,
+                                    stageAr = upd.stageAr,
+                                    stageEn = upd.stageEn
+                                )
+                            )
+                        }
+                    )
                 }
-                repository.restoreBackupSnapshot(snapshot)
+
+                repository.restoreBackupSnapshot(snapshot) { frac, processed, total, stageAr, stageEn ->
+                    updateBackupProgressMonotonic(
+                        BackupProgressState(
+                            isActive = true,
+                            isRestore = true,
+                            progressFraction = (0.66f + frac * 0.30f).coerceIn(0.66f, 0.96f),
+                            processedCount = processed,
+                            totalCount = total,
+                            processedBytes = stagingFile?.length() ?: 0L,
+                            totalBytes = stagingFile?.length() ?: 0L,
+                            stageAr = stageAr,
+                            stageEn = stageEn
+                        )
+                    )
+                }
+
+                updateBackupProgressMonotonic(
+                    BackupProgressState(
+                        isActive = true,
+                        isRestore = true,
+                        progressFraction = 0.98f,
+                        processedCount = 1,
+                        totalCount = 1,
+                        processedBytes = stagingFile.length(),
+                        totalBytes = stagingFile.length(),
+                        stageAr = "جاري مزامنة الإشعارات والتحقق النهائي...",
+                        stageEn = "Syncing schedules & finalizing verification..."
+                    )
+                )
                 triggerNotificationResync(triggerSource = "restore_backup")
                 refreshStorageOptimizationStats(includeOrphanScan = true)
+                updateBackupProgressMonotonic(
+                    BackupProgressState(
+                        isActive = true,
+                        isRestore = true,
+                        progressFraction = 1.0f,
+                        processedCount = 1,
+                        totalCount = 1,
+                        processedBytes = stagingFile.length(),
+                        totalBytes = stagingFile.length(),
+                        stageAr = "تمت استعادة النسخة الاحتياطية والتحقق منها",
+                        stageEn = "Backup restored and verified"
+                    )
+                )
                 _toastMessage.emit(m("تمت استعادة النسخة الاحتياطية بنجاح", "Backup restored successfully"))
             } catch (_: BackupPassphraseRequiredException) {
                 _pendingEncryptedBackupFile?.delete()
                 _pendingEncryptedBackupFile = stagingFile
                 _pendingEncryptedRestorePrompt.value = true
                 keepStagingForConfirmation = true
-            } catch (_: BackupInvalidPassphraseOrCorruptException) {
-                _toastMessage.emit(m("كلمة مرور فك التشفير غير صحيحة أو الملف تالف", "Incorrect decryption passphrase or corrupted archive"))
-            } catch (_: Exception) {
-                _toastMessage.emit(m("ملف النسخة الاحتياطية غير صالح أو تالف", "Backup file is invalid or corrupted"))
+            } catch (t: Throwable) {
+                val reason = buildBackupFailureReason(t, isRestore = true)
+                _backupErrorMessage.value = reason
+                _toastMessage.emit(reason)
             } finally {
                 if (!keepStagingForConfirmation) {
                     stagingFile?.delete()
                 }
+                _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
+                backupOperationLock.set(false)
             }
         }
     }
 
     fun submitPendingEncryptedRestorePassphrase(passphrase: String) {
+        if (!tryAcquireBackupOperationLock()) return
         val stagingFile = _pendingEncryptedBackupFile ?: run {
             _pendingEncryptedRestorePrompt.value = false
+            backupOperationLock.set(false)
             return
         }
         val context = getApplication<Application>()
+        _backupErrorMessage.value = null
+        _isExporting.value = true
+        _backupProgress.value = BackupProgressState(
+            isActive = true,
+            isRestore = true,
+            progressFraction = 0.05f,
+            processedBytes = 0L,
+            totalBytes = stagingFile.length(),
+            stageAr = "جاري التحقق من كلمة المرور وفك التشفير...",
+            stageEn = "Verifying passphrase & decrypting archive..."
+        )
         viewModelScope.launch {
-            _isExporting.value = true
             var keepStagingForLegacy = false
             try {
                 val archiveInspection = withContext(Dispatchers.IO) {
@@ -3056,70 +3439,176 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val snapshot = withContext(Dispatchers.IO) {
-                    BackupManager.readBackupArchiveFromFile(stagingFile, context.filesDir, passphrase = passphrase)
+                    BackupManager.readBackupArchiveFromFile(
+                        file = stagingFile,
+                        targetFilesDir = context.filesDir,
+                        passphrase = passphrase,
+                        onProgress = { upd ->
+                            updateBackupProgressMonotonic(
+                                BackupProgressState(
+                                    isActive = true,
+                                    isRestore = true,
+                                    progressFraction = (0.12f + upd.fraction * 0.54f).coerceIn(0.12f, 0.66f),
+                                    processedCount = upd.processedCount,
+                                    totalCount = upd.totalCount,
+                                    processedBytes = upd.processedBytes,
+                                    totalBytes = upd.totalBytes,
+                                    stageAr = upd.stageAr,
+                                    stageEn = upd.stageEn
+                                )
+                            )
+                        }
+                    )
                 }
-                repository.restoreBackupSnapshot(snapshot)
+                repository.restoreBackupSnapshot(snapshot) { frac, processed, total, stageAr, stageEn ->
+                    updateBackupProgressMonotonic(
+                        BackupProgressState(
+                            isActive = true,
+                            isRestore = true,
+                            progressFraction = (0.66f + frac * 0.30f).coerceIn(0.66f, 0.96f),
+                            processedCount = processed,
+                            totalCount = total,
+                            processedBytes = stagingFile.length(),
+                            totalBytes = stagingFile.length(),
+                            stageAr = stageAr,
+                            stageEn = stageEn
+                        )
+                    )
+                }
                 triggerNotificationResync(triggerSource = "restore_encrypted_backup")
                 refreshStorageOptimizationStats(includeOrphanScan = true)
+                updateBackupProgressMonotonic(
+                    BackupProgressState(
+                        isActive = true,
+                        isRestore = true,
+                        progressFraction = 1.0f,
+                        processedCount = 1,
+                        totalCount = 1,
+                        processedBytes = stagingFile.length(),
+                        totalBytes = stagingFile.length(),
+                        stageAr = "تم فك التشفير واستعادة النسخة بنجاح",
+                        stageEn = "Encrypted backup decrypted and verified"
+                    )
+                )
                 _toastMessage.emit(m("تم فك التشفير واستعادة النسخة الاحتياطية بنجاح", "Encrypted backup decrypted and restored"))
-            } catch (_: BackupInvalidPassphraseOrCorruptException) {
-                _toastMessage.emit(m("كلمة المرور غير صحيحة أو الملف تالف", "Incorrect passphrase or corrupted archive"))
-            } catch (_: Exception) {
-                _toastMessage.emit(m("تعذر استعادة النسخة المشفرة؛ بقيت بياناتك دون تغيير", "Failed to restore encrypted backup; data unchanged"))
+            } catch (t: Throwable) {
+                val reason = buildBackupFailureReason(t, isRestore = true)
+                _backupErrorMessage.value = reason
+                _toastMessage.emit(reason)
             } finally {
                 if (!keepStagingForLegacy && _pendingEncryptedBackupFile == null) {
                     stagingFile.delete()
                 }
+                _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
+                backupOperationLock.set(false)
             }
         }
     }
 
     fun cancelPendingEncryptedRestore() {
+        if (backupOperationLock.get()) return
         _pendingEncryptedBackupFile?.delete()
         _pendingEncryptedBackupFile = null
         _pendingEncryptedRestorePrompt.value = false
     }
 
     fun confirmPendingLegacyRestore() {
+        if (!tryAcquireBackupOperationLock()) return
         val stagingFile = _pendingLegacyBackupFile ?: run {
             _pendingLegacyBackupRestore.value = null
+            backupOperationLock.set(false)
             return
         }
         val legacyVersion = _pendingLegacyBackupRestore.value?.schemaVersion ?: 7
         _pendingLegacyBackupFile = null
         _pendingLegacyBackupRestore.value = null
         val context = getApplication<Application>()
+        _backupErrorMessage.value = null
+        _isExporting.value = true
+        _backupProgress.value = BackupProgressState(
+            isActive = true,
+            isRestore = true,
+            progressFraction = 0.05f,
+            processedBytes = 0L,
+            totalBytes = stagingFile.length(),
+            stageAr = "جاري فك واستعادة النسخة القديمة (v$legacyVersion)...",
+            stageEn = "Extracting legacy backup (v$legacyVersion)..."
+        )
         viewModelScope.launch {
-            _isExporting.value = true
             try {
                 val snapshot = withContext(Dispatchers.IO) {
-                    BackupManager.readBackupArchiveFromFile(stagingFile, context.filesDir)
+                    BackupManager.readBackupArchiveFromFile(
+                        file = stagingFile,
+                        targetFilesDir = context.filesDir,
+                        onProgress = { upd ->
+                            updateBackupProgressMonotonic(
+                                BackupProgressState(
+                                    isActive = true,
+                                    isRestore = true,
+                                    progressFraction = (0.05f + upd.fraction * 0.50f).coerceIn(0.05f, 0.55f),
+                                    processedCount = upd.processedCount,
+                                    totalCount = upd.totalCount,
+                                    processedBytes = upd.processedBytes,
+                                    totalBytes = upd.totalBytes,
+                                    stageAr = upd.stageAr,
+                                    stageEn = upd.stageEn
+                                )
+                            )
+                        }
+                    )
                 }
-                repository.restoreBackupSnapshot(snapshot)
+                repository.restoreBackupSnapshot(snapshot) { frac, processed, total, stageAr, stageEn ->
+                    updateBackupProgressMonotonic(
+                        BackupProgressState(
+                            isActive = true,
+                            isRestore = true,
+                            progressFraction = (0.55f + frac * 0.41f).coerceIn(0.55f, 0.96f),
+                            processedCount = processed,
+                            totalCount = total,
+                            processedBytes = stagingFile.length(),
+                            totalBytes = stagingFile.length(),
+                            stageAr = stageAr,
+                            stageEn = stageEn
+                        )
+                    )
+                }
                 triggerNotificationResync(triggerSource = "restore_legacy_backup_v$legacyVersion")
                 refreshStorageOptimizationStats(includeOrphanScan = true)
+                updateBackupProgressMonotonic(
+                    BackupProgressState(
+                        isActive = true,
+                        isRestore = true,
+                        progressFraction = 1.0f,
+                        processedCount = 1,
+                        totalCount = 1,
+                        processedBytes = stagingFile.length(),
+                        totalBytes = stagingFile.length(),
+                        stageAr = "تمت استعادة النسخة القديمة ومصالحة الجداول",
+                        stageEn = "Legacy backup restored and verified"
+                    )
+                )
                 _toastMessage.emit(
                     m(
                         "تمت استعادة النسخة القديمة (v$legacyVersion) ومصالحة جدول الأقساط بنجاح",
                         "Legacy backup (v$legacyVersion) restored and schedules reconciled successfully"
                     )
                 )
-            } catch (_: Exception) {
-                _toastMessage.emit(
-                    m(
-                        "تعذر استعادة النسخة الاحتياطية القديمة؛ تم الإبقاء على بياناتك الحالية دون تغيير",
-                        "Failed to restore legacy backup; your current data remains unchanged"
-                    )
-                )
+            } catch (t: Throwable) {
+                val reason = buildBackupFailureReason(t, isRestore = true)
+                _backupErrorMessage.value = reason
+                _toastMessage.emit(reason)
             } finally {
                 stagingFile.delete()
+                _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
+                backupOperationLock.set(false)
             }
         }
     }
 
     fun cancelPendingLegacyRestore() {
+        if (backupOperationLock.get()) return
         _pendingLegacyBackupFile?.delete()
         _pendingLegacyBackupFile = null
         _pendingLegacyBackupRestore.value = null

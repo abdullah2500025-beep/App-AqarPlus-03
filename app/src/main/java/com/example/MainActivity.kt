@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,7 +32,6 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
@@ -125,6 +125,7 @@ import com.example.ui.screens.TenantsScreen
 import com.example.ui.screens.UnitDetailScreen
 import com.example.ui.screens.UnitFormSheet
 import com.example.ui.screens.UserAccountScreen
+import com.example.ui.screens.LaunchSplashScreen
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.LocalAppLanguage
@@ -132,6 +133,7 @@ import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemeProvider
 import com.example.utils.Formatters
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -145,10 +147,12 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             applyNotificationIntent(intent)
         }
+        val isColdNormalLaunch = savedInstanceState == null && pendingNotificationRequest == null
         setContent {
             EmeraldEstateRoot(
                 pendingNotificationRequest = pendingNotificationRequest,
                 pendingNotificationEventId = pendingNotificationEventId,
+                minimumSplashMs = if (isColdNormalLaunch) 750L else 0L,
                 onConsumeNotificationRoute = {
                     pendingNotificationRequest = null
                 }
@@ -217,11 +221,17 @@ fun EmeraldEstateRoot(
     pendingNotificationDedupKey: String? = null,
     pendingNotificationRequest: NotificationDeepLinkRequest? = null,
     pendingNotificationEventId: Long = 0L,
+    minimumSplashMs: Long = 0L,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     val appearance by viewModel.themeAppearanceState.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkTheme()
     val themePreset = AppThemePreset.fromKey(appearance.themeKey)
-    val themeMode = ThemeMode.fromKey(appearance.themeMode)
+    val themeMode = if (!appearance.isLoaded) {
+        if (systemDark) ThemeMode.DARK else ThemeMode.LIGHT
+    } else {
+        ThemeMode.fromKey(appearance.themeMode)
+    }
     val onThemeModeChange = remember(viewModel) { { mode: ThemeMode -> viewModel.updateThemeMode(mode.name) } }
     val onDynamicColorChange = remember(viewModel) { { enabled: Boolean -> viewModel.updateUseDynamicColor(enabled) } }
     val onPresetChange = remember(viewModel) { { preset: AppThemePreset -> viewModel.updateTheme(preset.name) } }
@@ -244,6 +254,7 @@ fun EmeraldEstateRoot(
             pendingNotificationDedupKey = pendingNotificationDedupKey,
             pendingNotificationRequest = pendingNotificationRequest,
             pendingNotificationEventId = pendingNotificationEventId,
+            minimumSplashMs = minimumSplashMs,
             onConsumeNotificationRoute = onConsumeNotificationRoute
         )
     }
@@ -256,6 +267,7 @@ private fun EmeraldEstateApp(
     pendingNotificationDedupKey: String? = null,
     pendingNotificationRequest: NotificationDeepLinkRequest? = null,
     pendingNotificationEventId: Long = 0L,
+    minimumSplashMs: Long = 0L,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -264,6 +276,8 @@ private fun EmeraldEstateApp(
     val storageStats by viewModel.storageOptimizationStats.collectAsStateWithLifecycle()
     val backupSizeEstimate by viewModel.backupSizeEstimate.collectAsStateWithLifecycle()
     val pendingEncryptedRestorePrompt by viewModel.pendingEncryptedRestorePrompt.collectAsStateWithLifecycle()
+    val backupProgress by viewModel.backupProgress.collectAsStateWithLifecycle()
+    val backupErrorMessage by viewModel.backupErrorMessage.collectAsStateWithLifecycle()
     val colors = AppColors.current
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -341,15 +355,18 @@ private fun EmeraldEstateApp(
         }
     }
 
-    if (!uiState.isReady) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.canvasBg),
-            contentAlignment = Alignment.Center
-        ) {
-            CircularProgressIndicator(color = colors.primaryAccent)
+    var splashMinimumElapsed by remember(minimumSplashMs) {
+        mutableStateOf(minimumSplashMs <= 0L)
+    }
+    LaunchedEffect(minimumSplashMs) {
+        if (minimumSplashMs > 0L) {
+            delay(minimumSplashMs)
+            splashMinimumElapsed = true
         }
+    }
+
+    if (!uiState.isReady || !splashMinimumElapsed) {
+        LaunchSplashScreen(isDark = colors.isDark)
         return
     }
 
@@ -574,6 +591,7 @@ private fun EmeraldEstateApp(
     ) {
         val request = effectiveNotificationRequest
         if (request != null && uiState.isReady && uiState.isUnlocked) {
+            snapshotFlow { navController.currentBackStackEntry != null }.first { it }
             request.dedupKey?.let { viewModel.markNotificationReadByDedupKey(it) }
             val resolved = NotificationDeepLinkResolver.resolve(
                 request = request,
@@ -612,7 +630,8 @@ private fun EmeraldEstateApp(
         pendingPaymentsForConfirmation.isNotEmpty() ||
         showExpenseForm ||
         showTaskForm ||
-        exportedFileSheet != null
+        exportedFileSheet != null ||
+        backupProgress.isActive
 
     LaunchedEffect(anyModalOverlayOpen) {
         if (anyModalOverlayOpen && (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open || drawerState.isAnimationRunning)) {
@@ -672,14 +691,16 @@ private fun EmeraldEstateApp(
                 if (dy < -0.5f) {
                     if (bottomBarScrollAccumulator > 0f) bottomBarScrollAccumulator = 0f
                     bottomBarScrollAccumulator += dy
-                    if (bottomBarScrollAccumulator <= -16f && !isBottomBarCompact) {
+                    if (bottomBarScrollAccumulator <= -8f && !isBottomBarCompact) {
                         isBottomBarCompact = true
+                        bottomBarScrollAccumulator = 0f
                     }
                 } else if (dy > 0.5f) {
                     if (bottomBarScrollAccumulator < 0f) bottomBarScrollAccumulator = 0f
                     bottomBarScrollAccumulator += dy
-                    if (bottomBarScrollAccumulator >= 16f && isBottomBarCompact) {
+                    if (bottomBarScrollAccumulator >= 8f && isBottomBarCompact) {
                         isBottomBarCompact = false
+                        bottomBarScrollAccumulator = 0f
                     }
                 }
                 return Offset.Zero
@@ -1508,7 +1529,10 @@ private fun EmeraldEstateApp(
                                             onShareBackupWithPassphrase = { pass -> viewModel.shareBackupToGoogleDrive(pass) },
                                             pendingEncryptedRestorePrompt = pendingEncryptedRestorePrompt,
                                             onSubmitEncryptedRestorePassphrase = viewModel::submitPendingEncryptedRestorePassphrase,
-                                            onCancelEncryptedRestore = viewModel::cancelPendingEncryptedRestore
+                                            onCancelEncryptedRestore = viewModel::cancelPendingEncryptedRestore,
+                                            backupProgress = backupProgress,
+                                            backupErrorMessage = backupErrorMessage,
+                                            onDismissBackupError = viewModel::dismissBackupError
                                         )
                                     }
                                 }

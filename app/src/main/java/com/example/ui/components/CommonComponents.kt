@@ -3,8 +3,10 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -157,6 +159,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -822,6 +825,13 @@ private fun buildFloatingNotchedBottomBarPath(
     }
 }
 
+private val BottomBarShadowLayers = listOf(
+    12f to 0.022f,
+    7f to 0.034f,
+    3.5f to 0.048f,
+    1.5f to 0.060f
+)
+
 @Composable
 fun EmeraldBottomBar(
     currentRoute: String,
@@ -831,57 +841,25 @@ fun EmeraldBottomBar(
 ) {
     val colors = AppColors.current
     val isEn = LocalAppLanguage.current == "en"
-    val animSpec = tween<androidx.compose.ui.unit.Dp>(durationMillis = 220, easing = FastOutSlowInEasing)
-    val topShoulderOffset by animateDpAsState(
-        targetValue = if (compact) 18.dp else 24.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_shoulder"
+    val compactProgress by animateFloatAsState(
+        targetValue = if (compact) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 1400f
+        ),
+        label = "bottom_bar_compact_progress"
     )
-    val fabDiameter by animateDpAsState(
-        targetValue = if (compact) 48.dp else 56.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_fab"
-    )
-    val fabIconSize by animateDpAsState(
-        targetValue = if (compact) 24.dp else 28.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_fab_icon"
-    )
-    val cradleRadiusDp by animateDpAsState(
-        targetValue = if (compact) 28.dp else 34.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_cradle_r"
-    )
-    val cradleCenterOffset by animateDpAsState(
-        targetValue = if (compact) 23.dp else 28.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_cradle_cy"
-    )
-    val shoulderSpanDp by animateDpAsState(
-        targetValue = if (compact) 11.dp else 13.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_shoulder_span"
-    )
-    val rowHeight by animateDpAsState(
-        targetValue = if (compact) 52.dp else 64.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_row_height"
-    )
-    val centerSpacerWidth by animateDpAsState(
-        targetValue = if (compact) 66.dp else 78.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_center_gap"
-    )
-    val horizontalMargin by animateDpAsState(
-        targetValue = if (compact) 24.dp else 16.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_h_margin"
-    )
-    val bottomMargin by animateDpAsState(
-        targetValue = if (compact) 4.dp else 5.dp,
-        animationSpec = animSpec,
-        label = "bottom_bar_b_margin"
-    )
+    val clampedProgress = compactProgress.coerceIn(0f, 1f)
+    val topShoulderOffset = androidx.compose.ui.unit.lerp(24.dp, 18.dp, clampedProgress)
+    val fabDiameter = androidx.compose.ui.unit.lerp(56.dp, 48.dp, clampedProgress)
+    val fabIconSize = androidx.compose.ui.unit.lerp(28.dp, 24.dp, clampedProgress)
+    val cradleRadiusDp = androidx.compose.ui.unit.lerp(34.dp, 28.dp, clampedProgress)
+    val cradleCenterOffset = androidx.compose.ui.unit.lerp(28.dp, 23.dp, clampedProgress)
+    val shoulderSpanDp = androidx.compose.ui.unit.lerp(13.dp, 11.dp, clampedProgress)
+    val rowHeight = androidx.compose.ui.unit.lerp(64.dp, 52.dp, clampedProgress)
+    val centerSpacerWidth = androidx.compose.ui.unit.lerp(78.dp, 66.dp, clampedProgress)
+    val horizontalMargin = androidx.compose.ui.unit.lerp(16.dp, 24.dp, clampedProgress)
+    val bottomMargin = androidx.compose.ui.unit.lerp(5.dp, 4.dp, clampedProgress)
     // Match EmeraldShapes.large (16.dp) corner radius across all four corners
     val cornerRadiusDp = 16.dp
 
@@ -916,17 +894,12 @@ fun EmeraldBottomBar(
                 // Soft multi-pass floating shadow wrapping all four corners and the notched cradle
                 val shadowBase = colors.shadowColor
                 translate(top = 2.dp.toPx()) {
-                    listOf(
-                        12.dp to 0.022f,
-                        7.dp to 0.034f,
-                        3.5.dp to 0.048f,
-                        1.5.dp to 0.060f
-                    ).forEach { (strokeDp, alpha) ->
+                    BottomBarShadowLayers.forEach { (strokeDpValue, alpha) ->
                         drawPath(
                             path = barPath,
                             color = shadowBase.copy(alpha = alpha),
                             style = Stroke(
-                                width = strokeDp.toPx(),
+                                width = strokeDpValue.dp.toPx(),
                                 cap = StrokeCap.Round,
                                 join = StrokeJoin.Round
                             )
@@ -969,6 +942,7 @@ fun EmeraldBottomBar(
                     unselectedIcon = Icons.Outlined.Dashboard,
                     testTag = "nav_dashboard",
                     compact = compact,
+                    compactProgress = clampedProgress,
                     onClick = { onNavigate(NavRoutes.DASHBOARD) },
                     modifier = Modifier.weight(1f)
                 )
@@ -979,6 +953,7 @@ fun EmeraldBottomBar(
                     unselectedIcon = Icons.Outlined.Apartment,
                     testTag = "nav_properties",
                     compact = compact,
+                    compactProgress = clampedProgress,
                     onClick = { onNavigate(NavRoutes.PROPERTIES) },
                     modifier = Modifier.weight(1f)
                 )
@@ -992,6 +967,7 @@ fun EmeraldBottomBar(
                     unselectedIcon = Icons.Outlined.AccountBalanceWallet,
                     testTag = "nav_financials",
                     compact = compact,
+                    compactProgress = clampedProgress,
                     onClick = { onNavigate(NavRoutes.FINANCIALS) },
                     modifier = Modifier.weight(1f)
                 )
@@ -1002,6 +978,7 @@ fun EmeraldBottomBar(
                     unselectedIcon = Icons.Outlined.GridView,
                     testTag = "nav_more",
                     compact = compact,
+                    compactProgress = clampedProgress,
                     onClick = { onNavigate(NavRoutes.MORE) },
                     modifier = Modifier.weight(1f)
                 )
@@ -1050,42 +1027,18 @@ private fun BottomNavItem(
     unselectedIcon: ImageVector,
     testTag: String,
     compact: Boolean = false,
+    compactProgress: Float = if (compact) 1f else 0f,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = AppColors.current
-    val animSpec = tween<androidx.compose.ui.unit.Dp>(durationMillis = 220, easing = FastOutSlowInEasing)
-    val pillWidth by animateDpAsState(
-        targetValue = if (compact) 42.dp else 50.dp,
-        animationSpec = animSpec,
-        label = "nav_pill_w"
-    )
-    val pillHeight by animateDpAsState(
-        targetValue = if (compact) 25.dp else 30.dp,
-        animationSpec = animSpec,
-        label = "nav_pill_h"
-    )
-    val iconSize by animateDpAsState(
-        targetValue = if (compact) 19.dp else 22.dp,
-        animationSpec = animSpec,
-        label = "nav_icon_size"
-    )
-    val verticalPad by animateDpAsState(
-        targetValue = if (compact) 2.dp else 4.dp,
-        animationSpec = animSpec,
-        label = "nav_v_pad"
-    )
-    val labelGap by animateDpAsState(
-        targetValue = if (compact) 1.dp else 2.dp,
-        animationSpec = animSpec,
-        label = "nav_label_gap"
-    )
-    val labelScale by animateFloatAsState(
-        targetValue = if (compact) 0.88f else 1f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "nav_label_scale"
-    )
-    val baseLabelSize = MaterialTheme.typography.labelSmall.fontSize
+    val progress = compactProgress.coerceIn(0f, 1f)
+    val pillWidth = androidx.compose.ui.unit.lerp(50.dp, 42.dp, progress)
+    val pillHeight = androidx.compose.ui.unit.lerp(30.dp, 25.dp, progress)
+    val iconSize = androidx.compose.ui.unit.lerp(22.dp, 19.dp, progress)
+    val verticalPad = androidx.compose.ui.unit.lerp(4.dp, 2.dp, progress)
+    val labelGap = androidx.compose.ui.unit.lerp(2.dp, 1.dp, progress)
+    val labelScale = androidx.compose.ui.util.lerp(1f, 0.88f, progress)
 
     Column(
         modifier = modifier
@@ -1115,13 +1068,16 @@ private fun BottomNavItem(
         Spacer(modifier = Modifier.height(labelGap))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = (baseLabelSize.value * labelScale).sp
-            ),
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) colors.primaryAccent else colors.textMuted,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.graphicsLayer {
+                scaleX = labelScale
+                scaleY = labelScale
+                transformOrigin = TransformOrigin.Center
+            }
         )
     }
 }

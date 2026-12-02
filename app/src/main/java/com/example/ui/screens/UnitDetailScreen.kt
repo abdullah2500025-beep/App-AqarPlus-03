@@ -82,11 +82,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
+import com.example.data.local.PaymentCycle
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.UnitAnnualRentResolver
+import com.example.domain.payments.UnitContractHistoryItem
+import com.example.domain.payments.UnitRentSource
 import com.example.localization.formatFloorDisplay
 import com.example.localization.formatUnitDisplayNumber
 import com.example.localization.lLang
@@ -167,6 +171,38 @@ fun UnitDetailScreen(
 
     val property = uiState.properties.find { it.id == unit.propertyId }
     val activeTenant = uiState.tenants.find { it.isActive && unit.id in it.allUnitIds }
+    val annualRentResolution = remember(
+        unit,
+        uiState.tenants,
+        uiState.paymentSchedules,
+        uiState.scheduledInstallments,
+        uiState.customSchedules,
+        uiState.payments
+    ) {
+        UnitAnnualRentResolver.resolve(
+            unit = unit,
+            tenants = uiState.tenants,
+            schedules = uiState.paymentSchedules,
+            installments = uiState.scheduledInstallments,
+            customSchedules = uiState.customSchedules,
+            payments = uiState.payments
+        )
+    }
+    val contractHistory = remember(
+        unit,
+        uiState.tenants,
+        uiState.paymentSchedules,
+        uiState.scheduledInstallments,
+        uiState.contractScheduleAuditLogs
+    ) {
+        UnitAnnualRentResolver.resolveContractHistory(
+            unit = unit,
+            tenants = uiState.tenants,
+            schedules = uiState.paymentSchedules,
+            installments = uiState.scheduledInstallments,
+            auditLogs = uiState.contractScheduleAuditLogs
+        )
+    }
     val unitExpenses = remember(uiState.expenses, unit.id) {
         uiState.expenses.filter { it.unitId == unit.id }
     }
@@ -282,15 +318,113 @@ fun UnitDetailScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Column {
-                            Text(tr("القيمة الإيجارية", "Rent Amount"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            val rentLabel = if (annualRentResolution.isAskingPrice) {
+                                tr("الإيجار السنوي المعروض", "Asking Annual Rent")
+                            } else {
+                                tr("الإيجار السنوي", "Annual Rent")
+                            }
                             Text(
-                                "${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.primaryAccent
+                                text = rentLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted,
+                                modifier = Modifier.testTag("unit_detail_annual_rent_label")
                             )
+                            val rentValueText = when {
+                                annualRentResolution.annualRentAmount != null ->
+                                    Formatters.formatAmount(annualRentResolution.annualRentAmount, currency)
+                                annualRentResolution.source == UnitRentSource.UNAVAILABLE_NOT_ELIGIBLE ->
+                                    tr("غير مؤهلة للتأجير", "Not Eligible")
+                                unit.statusEnum == UnitStatus.MAINTENANCE ->
+                                    tr("غير مؤجرة (صيانة)", "Unleased (Maintenance)")
+                                else ->
+                                    tr("غير مؤجرة — غير محدد", "Unleased — Not Set")
+                            }
+                            Text(
+                                text = rentValueText,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (annualRentResolution.isActiveLease) colors.primaryAccent else colors.textPrimary,
+                                modifier = Modifier.testTag("unit_detail_annual_rent_value")
+                            )
+                            val rentSourceSubtitle = when {
+                                annualRentResolution.isActiveLease -> {
+                                    val cycle = annualRentResolution.cycle
+                                    val perInst = annualRentResolution.perInstallmentAmount
+                                    val periods = annualRentResolution.periodsPerYear
+                                    when {
+                                        cycle == PaymentCycle.CUSTOM -> {
+                                            if (isEn) {
+                                                "Active lease • Custom (${Formatters.formatCount(annualRentResolution.installmentCount)} rent payments)"
+                                            } else {
+                                                "من العقد النشط • دفعات مخصصة (${annualRentResolution.installmentCount} دفعات إيجار)"
+                                            }
+                                        }
+                                        cycle != null && perInst != null && periods != null && periods > 1 -> {
+                                            if (isEn) {
+                                                "Active lease • ${cycle.localizedLabel("en")} (${Formatters.formatAmount(perInst, currency)} × $periods)"
+                                            } else {
+                                                "من العقد النشط • ${cycle.arabicLabel} (${Formatters.formatAmount(perInst, currency)} × $periods)"
+                                            }
+                                        }
+                                        cycle != null -> {
+                                            if (isEn) "Active lease • ${cycle.localizedLabel("en")}" else "من العقد النشط • ${cycle.arabicLabel}"
+                                        }
+                                        else -> tr("من العقد النشط", "From active lease")
+                                    }
+                                }
+                                annualRentResolution.isAskingPrice ->
+                                    tr("سعر معروض للوحدة الشاغرة (غير مؤجرة)", "Configured asking price (unleased)")
+                                unit.statusEnum == UnitStatus.MAINTENANCE ->
+                                    tr("الوحدة قيد الصيانة ولا يوجد عقد نشط", "Under maintenance — no active lease")
+                                else ->
+                                    tr("لا يوجد عقد إيجار نشط", "No active lease contract")
+                            }
+                            Text(
+                                text = rentSourceSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted,
+                                modifier = Modifier.testTag("unit_detail_rent_source_label")
+                            )
+                            val contractTotal = annualRentResolution.contractTotalRentAmount
+                            val annualVal = annualRentResolution.annualRentAmount
+                            val showContractTotalNote = annualRentResolution.isActiveLease &&
+                                contractTotal != null &&
+                                annualVal != null &&
+                                kotlin.math.abs(contractTotal - annualVal) >= 1.0
+                            if (annualRentResolution.isMultiUnitSharedLease || showContractTotalNote) {
+                                val noteParts = buildList {
+                                    if (annualRentResolution.isMultiUnitSharedLease) {
+                                        add(
+                                            if (isEn) "Shared lease across ${annualRentResolution.sharedUnitCount} units"
+                                            else "عقد مشترك يشمل ${annualRentResolution.sharedUnitCount} وحدات"
+                                        )
+                                    }
+                                    if (showContractTotalNote && contractTotal != null) {
+                                        add(
+                                            if (isEn) {
+                                                "Contract rent (${Formatters.formatCount(annualRentResolution.installmentCount)} payments): ${Formatters.formatAmount(contractTotal, currency)}"
+                                            } else {
+                                                "إجمالي إيجار العقد (${annualRentResolution.installmentCount} دفعات): ${Formatters.formatAmount(contractTotal, currency)}"
+                                            }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = noteParts.joinToString(" • "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primaryAccent,
+                                    modifier = Modifier.testTag("unit_detail_contract_total_note")
+                                )
+                            }
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(tr("حالات الصيانة", "Maintenance"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
@@ -611,10 +745,16 @@ fun UnitDetailScreen(
                                     WhatsAppIcon(contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                                 },
                                 onClick = {
+                                    val pricePartEn = annualRentResolution.annualRentAmount?.let {
+                                        " at ${Formatters.formatAmount(it, currency)} / year"
+                                    } ?: ""
+                                    val pricePartAr = annualRentResolution.annualRentAmount?.let {
+                                        " بإيجار سنوي ${Formatters.formatAmount(it, currency)}"
+                                    } ?: ""
                                     val msg = if (isEn) {
-                                        "Unit available for rent: ${property?.name ?: ""} - Unit ${unit.unitNumber} (${formatFloorDisplay(unit.floor, lang)}) at ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.localizedLabel(lang)})"
+                                        "Unit available for rent: ${property?.name ?: ""} - Unit ${unit.unitNumber} (${formatFloorDisplay(unit.floor, lang)})$pricePartEn"
                                     } else {
-                                        "وحدة متاحة للإيجار: ${property?.name ?: ""} - وحدة ${unit.unitNumber} (الدور ${unit.floor}) بقيمة ${Formatters.formatAmount(unit.rentAmount, currency)} (${unit.rentBasisEnum.arabicLabel})"
+                                        "وحدة متاحة للإيجار: ${property?.name ?: ""} - وحدة ${unit.unitNumber} (الدور ${unit.floor})$pricePartAr"
                                     }
                                     ReportExporter.shareTextToWhatsApp(context, msg)
                                 },
@@ -622,6 +762,189 @@ fun UnitDetailScreen(
                                     .weight(1f)
                                     .testTag("unit_detail_share_offer_button")
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2A. Preserved Previous Contracts & Schedule Change Audit History
+        if (contractHistory.isNotEmpty()) {
+            item(key = "unit_previous_contracts_section") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unit_detail_previous_contracts_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = colors.primaryAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = tr("سجل العقود السابقة وتعديلات العقد", "Previous Contracts & Lease History"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                        }
+
+                        contractHistory.take(8).forEach { historyItem ->
+                            when (historyItem) {
+                                is UnitContractHistoryItem.PreviousTenantContract -> {
+                                    val t = historyItem.tenant
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.canvasBg,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onOpenTenantDetail(t) }
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = t.fullName,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = colors.textPrimary,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                StatusPill(
+                                                    text = tr("عقد سابق", "Previous Lease"),
+                                                    containerColor = colors.surfaceSubtle,
+                                                    contentColor = colors.textMuted,
+                                                    borderColor = colors.border
+                                                )
+                                            }
+                                            Text(
+                                                text = if (isEn) {
+                                                    "${Formatters.formatDate(t.leaseStartMillis)} - ${Formatters.formatDate(t.leaseEndMillis)} • ${historyItem.cycle.localizedLabel("en")}"
+                                                } else {
+                                                    "${Formatters.formatDate(t.leaseStartMillis)} - ${Formatters.formatDate(t.leaseEndMillis)} • ${historyItem.cycle.arabicLabel}"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted
+                                            )
+                                            historyItem.annualizedRentAmount?.let { annualHist ->
+                                                Text(
+                                                    text = if (isEn) {
+                                                        "Annual Rent: ${Formatters.formatAmount(annualHist, currency)}"
+                                                    } else {
+                                                        "الإيجار السنوي السابق: ${Formatters.formatAmount(annualHist, currency)}"
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.primaryAccent
+                                                )
+                                            }
+                                            if (historyItem.preservedTotalInstallmentsCount > 0) {
+                                                Text(
+                                                    text = if (isEn) {
+                                                        "Preserved installments: ${historyItem.preservedPaidInstallmentsCount}/${historyItem.preservedTotalInstallmentsCount} paid"
+                                                    } else {
+                                                        "الدفعات المحفوظة: ${historyItem.preservedPaidInstallmentsCount} مدفوعة من ${historyItem.preservedTotalInstallmentsCount}"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textMuted
+                                                )
+                                            }
+                                            if (t.evictionReason.isNotBlank()) {
+                                                Text(
+                                                    text = if (isEn) "Reason: ${t.evictionReason}" else "السبب: ${t.evictionReason}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textMuted
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                is UnitContractHistoryItem.ContractAuditRecord -> {
+                                    val log = historyItem.auditLog
+                                    val actionLabel = when (log.actionType) {
+                                        "MODIFY_OR_RENEW" -> tr("تجديد / تعديل عقد", "Contract Renewed / Modified")
+                                        "TERMINATE" -> tr("إنهاء عقد", "Contract Terminated")
+                                        else -> tr("تحديث جدولة", "Schedule Update")
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.canvasBg,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = listOfNotNull(
+                                                        actionLabel,
+                                                        historyItem.tenantName.takeIf { it.isNotBlank() }
+                                                    ).joinToString(" • "),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.textPrimary,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = Formatters.formatDate(log.createdAtMillis),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textMuted
+                                                )
+                                            }
+                                            if (historyItem.previousRentAmount != null || historyItem.newRentAmount != null) {
+                                                val prevPart = historyItem.previousRentAmount?.let { Formatters.formatAmount(it, currency) } ?: "-"
+                                                val newPart = historyItem.newRentAmount?.let { Formatters.formatAmount(it, currency) } ?: "-"
+                                                Text(
+                                                    text = if (isEn) {
+                                                        "Rent: $prevPart -> $newPart" + (historyItem.previousEndIso?.let { " • Prev end: $it" } ?: "")
+                                                    } else {
+                                                        "الإيجار: $prevPart ← $newPart" + (historyItem.previousEndIso?.let { " • نهاية سابقة: $it" } ?: "")
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.textMuted
+                                                )
+                                            }
+                                            if (log.preservedPaidCount > 0 || log.preservedPartialCount > 0) {
+                                                Text(
+                                                    text = if (isEn) {
+                                                        "Preserved ${log.preservedPaidCount} paid, ${log.preservedPartialCount} partial installments"
+                                                    } else {
+                                                        "تم الحفاظ على ${log.preservedPaidCount} دفعة مسددة و${log.preservedPartialCount} جزئية"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.primaryAccent
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

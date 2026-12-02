@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Autorenew
@@ -37,10 +38,12 @@ import androidx.compose.material.icons.rounded.EventBusy
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -56,8 +59,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,11 +79,16 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.PaymentCategory
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentMethod
@@ -86,10 +97,17 @@ import com.example.data.local.PropertyCardColor
 import com.example.data.local.TenantEntity
 import com.example.domain.legal.LegalLinkBadgeState
 import com.example.domain.legal.LegalLinkLookup
+import com.example.domain.payments.InstallmentStatus
+import com.example.domain.payments.InstallmentStatusAutoUpdater
+import com.example.domain.payments.RiyadhDate
+import com.example.domain.payments.TimeStatusRefreshHelper
+import com.example.domain.payments.TodaysDueItem
+import com.example.domain.payments.TodaysDueSummary
 import com.example.domain.receipts.DocumentLanguage
 import com.example.domain.receipts.ReceiptContextResolver
 import com.example.domain.receipts.ReceiptTemplateType
 import com.example.ui.MainUiState
+import com.example.ui.components.EmeraldFormBottomSheet
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
@@ -105,7 +123,9 @@ import com.example.localization.localizedLabel
 import com.example.localization.tr
 import com.example.ui.theme.LocalAppLanguage
 import com.example.utils.Formatters
+import kotlinx.coroutines.delay
 import java.util.Calendar
+import java.util.TimeZone
 
 private enum class ContractArchiveTab(val arabicLabel: String, val englishLabel: String) {
     ACTIVE("النشطة", "Active"),
@@ -662,13 +682,18 @@ fun ExpectedCollectionsScreen(
     onRevertPayment: ((PaymentEntity, String, () -> Unit) -> Unit)? = null,
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit = { _, _ -> },
     onExportSingleReceiptPdfWithOptions: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
-    onExportSingleReceiptImage: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null
+    onExportSingleReceiptImage: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
+    referenceTimeMillis: Long? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
     val currency = uiState.settings.currencySymbol
     val metrics = uiState.metrics
     val listState = rememberLazyListState()
+    val effectiveNowMillis = rememberCurrentLocalDayMillis(referenceTimeMillis)
+    val todaysDueSummary = rememberTodaysDueSummary(uiState, effectiveNowMillis)
+    var showTodaysDueDetails by rememberSaveable { mutableStateOf(false) }
+
     val legalLookup = remember(
         uiState.legalActions,
         uiState.scheduledInstallments,
@@ -886,6 +911,14 @@ fun ExpectedCollectionsScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                TodaysDueExpectedItemCard(
+                    summary = todaysDueSummary,
+                    currency = currency,
+                    onClick = { showTodaysDueDetails = true }
+                )
             }
 
             item {
@@ -1347,4 +1380,488 @@ fun ExpectedCollectionsScreen(
             }
         )
     }
+
+    if (showTodaysDueDetails) {
+        TodaysDueDetailsSheet(
+            summary = todaysDueSummary,
+            currency = currency,
+            onDismiss = { showTodaysDueDetails = false },
+            onCollectItem = { item ->
+                showTodaysDueDetails = false
+                onMarkPaid(item.actionPayment)
+            }
+        )
+    }
 }
+
+@Composable
+internal fun rememberCurrentLocalDayMillis(referenceTimeMillis: Long? = null): Long {
+    if (referenceTimeMillis != null) {
+        return referenceTimeMillis
+    }
+    val refreshSnapshot by TimeStatusRefreshHelper.refreshStateFlow.collectAsStateWithLifecycle()
+    val initialSeq = remember { refreshSnapshot.sequence }
+    var clockTickMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                clockTickMillis = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(clockTickMillis) {
+        val waitMs = (RiyadhDate.nextMidnightMillis(clockTickMillis) - clockTickMillis + 50L)
+            .coerceIn(50L, 86_400_050L)
+        delay(waitMs)
+        clockTickMillis = System.currentTimeMillis()
+    }
+
+    return if (refreshSnapshot.sequence > initialSeq && refreshSnapshot.lastRefreshedAtMillis > clockTickMillis) {
+        refreshSnapshot.lastRefreshedAtMillis
+    } else {
+        clockTickMillis
+    }
+}
+
+@Composable
+internal fun rememberTodaysDueSummary(
+    uiState: MainUiState,
+    effectiveNowMillis: Long
+): TodaysDueSummary {
+    val activeDayIso = RiyadhDate.fromEpochMillis(effectiveNowMillis).toIsoDate()
+    val activeTzId = TimeZone.getDefault().id
+    return remember(
+        uiState.scheduledInstallments,
+        uiState.paymentCollectionTransactions,
+        uiState.payments,
+        uiState.tenants,
+        uiState.properties,
+        uiState.units,
+        uiState.paymentSequenceResolution,
+        activeDayIso,
+        activeTzId
+    ) {
+        InstallmentStatusAutoUpdater.computeTodaysDueSummary(
+            scheduledInstallments = uiState.scheduledInstallments,
+            collectionTransactions = uiState.paymentCollectionTransactions,
+            payments = uiState.payments,
+            tenants = uiState.tenants,
+            properties = uiState.properties,
+            units = uiState.units,
+            sequenceResolution = uiState.paymentSequenceResolution,
+            nowMillis = effectiveNowMillis
+        )
+    }
+}
+
+@Composable
+internal fun TodaysDueExpectedItemCard(
+    summary: TodaysDueSummary,
+    currency: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppColors.current
+    val lang = LocalAppLanguage.current
+    val hasDueToday = summary.duePaymentsCount > 0 && summary.totalDueHalalas > 0L
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasDueToday) colors.primaryAccent.copy(alpha = 0.45f) else colors.border
+        ),
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag("todays_due_expected_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (hasDueToday) colors.primaryAccent.copy(alpha = 0.14f) else colors.surfaceSubtle
+                    ) {
+                        Box(
+                            modifier = Modifier.size(40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Today,
+                                contentDescription = tr("مستحق اليوم", "Today's Due"),
+                                tint = if (hasDueToday) colors.primaryAccent else colors.textMuted,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = tr("مستحق اليوم", "Today's Due"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = summary.localDate.toIsoDate(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+
+                StatusPill(
+                    text = if (hasDueToday) {
+                        tr("عرض القائمة", "View List")
+                    } else {
+                        tr("محدّث", "Up to date")
+                    },
+                    containerColor = if (hasDueToday) colors.amberBackground else colors.successBg,
+                    contentColor = if (hasDueToday) colors.amberText else colors.successText,
+                    borderColor = if (hasDueToday) colors.amberBorder else colors.successBorder
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = tr("إجمالي المستحق اليوم", "Total Due Today"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted
+                    )
+                    Text(
+                        text = Formatters.formatAmount(summary.totalDueAmount, currency),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (hasDueToday) colors.primaryAccent else colors.textPrimary,
+                        modifier = Modifier.testTag("todays_due_total_amount")
+                    )
+                }
+
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = tr("فتح تفاصيل مستحق اليوم", "Open Today's Due Details"),
+                    tint = colors.primaryAccent,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.canvasBg,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Payments,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column {
+                            Text(
+                                text = tr("عدد الدفعات", "Due Payments"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                            Text(
+                                text = if (lang == "en") "${summary.duePaymentsCount}" else "${summary.duePaymentsCount} دفعة",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                modifier = Modifier.testTag("todays_due_payments_count")
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.canvasBg,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.People,
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column {
+                            Text(
+                                text = tr("عدد المستأجرين", "Due Tenants"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                            Text(
+                                text = if (lang == "en") "${summary.dueTenantsCount}" else "${summary.dueTenantsCount} مستأجر",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                modifier = Modifier.testTag("todays_due_tenants_count")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TodaysDueDetailsSheet(
+    summary: TodaysDueSummary,
+    currency: String,
+    onDismiss: () -> Unit,
+    onCollectItem: (TodaysDueItem) -> Unit
+) {
+    val colors = AppColors.current
+    val lang = LocalAppLanguage.current
+
+    EmeraldFormBottomSheet(
+        onDismiss = onDismiss,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tr("مستحق اليوم", "Today's Due"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary,
+                    modifier = Modifier.testTag("todays_due_sheet_title")
+                )
+                Text(
+                    text = if (lang == "en") {
+                        "${summary.localDate.toIsoDate()} • ${summary.duePaymentsCount} payments • ${summary.dueTenantsCount} tenants"
+                    } else {
+                        "${summary.localDate.toIsoDate()} • ${summary.duePaymentsCount} دفعة • ${summary.dueTenantsCount} مستأجر"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("todays_due_sheet_close")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = tr("إغلاق", "Close"),
+                    tint = colors.textMuted
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.primary,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = tr("إجمالي المتبقي المستحق اليوم", "Total Remaining Due Today"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onPrimary.copy(alpha = 0.85f)
+                    )
+                    Text(
+                        text = Formatters.formatAmount(summary.totalDueAmount, currency),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onPrimary
+                    )
+                }
+                Text(
+                    text = if (lang == "en") {
+                        "${summary.duePaymentsCount} / ${summary.dueTenantsCount} tenants"
+                    } else {
+                        "${summary.duePaymentsCount} دفعة / ${summary.dueTenantsCount} مستأجر"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onPrimary.copy(alpha = 0.92f)
+                )
+            }
+        }
+
+        if (summary.items.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Rounded.EventAvailable,
+                title = tr("لا توجد دفعات مستحقة اليوم", "No Payments Due Today"),
+                subtitle = tr(
+                    "جميع أقساط الإيجار المستحقة لهذا اليوم مسددة بالكامل أو لا توجد مستحقات مجدولة اليوم.",
+                    "All rent installments due today are settled or none are scheduled for today."
+                )
+            )
+        } else {
+            summary.items.forEach { item ->
+                val isPartial = item.status == InstallmentStatus.PARTIALLY_PAID
+                val statusLabel = if (isPartial) {
+                    tr("محصل جزئياً", "Partially Collected")
+                } else {
+                    tr("غير محصل (مستحق اليوم)", "Uncollected (Due Today)")
+                }
+                val locationLine = listOfNotNull(
+                    item.propertyName.takeIf { it.isNotBlank() },
+                    item.unitNumber.takeIf { it.isNotBlank() }?.let { formatUnitDisplayNumber(it, lang) }
+                ).joinToString(" • ")
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.canvasBg,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("todays_due_detail_item_${item.uniqueKey}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = item.tenantName.ifBlank { tr("مستأجر غير محدد", "Unknown Tenant") },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                                if (locationLine.isNotBlank()) {
+                                    Text(
+                                        text = locationLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                                Text(
+                                    text = item.installmentLabel(lang),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.primaryAccent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            StatusPill(
+                                text = statusLabel,
+                                containerColor = if (isPartial) colors.amberBackground else colors.primaryAccent.copy(alpha = 0.14f),
+                                contentColor = if (isPartial) colors.amberText else colors.primaryAccent,
+                                borderColor = if (isPartial) colors.amberBorder else colors.primaryAccent.copy(alpha = 0.3f)
+                            )
+                        }
+
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = tr("المبلغ المستحق", "Due Amount"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    text = Formatters.formatAmount(item.expectedAmount, currency),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = tr("المبلغ المتبقي", "Remaining Amount"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    text = Formatters.formatAmount(item.remainingAmount, currency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.primaryAccent
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = { onCollectItem(item) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("todays_due_collect_button_${item.uniqueKey}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr("تحصيل المستحق", "Collect Due Payment"),
+                                color = colors.onPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

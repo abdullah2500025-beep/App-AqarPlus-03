@@ -141,6 +141,7 @@ import com.example.domain.legal.LegalLinkLookup
 import com.example.domain.payments.BondClassification
 import com.example.domain.payments.PaymentBondClassifier
 import com.example.ui.MainUiState
+import com.example.ui.components.CompactExpandableNavChip
 import com.example.ui.components.DetailTopBar
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
@@ -699,7 +700,8 @@ fun TenantDetailScreen(
                     .fillMaxWidth()
                     .horizontalScroll(sectionStripScrollState)
                     .testTag("tenant_sections_bar"),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 TenantDetailSection.entries.forEach { sec ->
                     val isSelected = selectedSection == sec
@@ -715,15 +717,12 @@ fun TenantDetailScreen(
                         TenantDetailSection.LEGAL_ACTIONS -> if (tenantLegalActions.isNotEmpty()) " (${tenantLegalActions.size})" else ""
                         else -> ""
                     }
-                    FilterChip(
+                    CompactExpandableNavChip(
                         selected = isSelected,
+                        label = "${sec.localizedLabel(lang)}$badgeSuffix",
+                        icon = sec.icon,
+                        iconSize = 16.dp,
                         onClick = { selectedSection = sec },
-                        label = { Text("${sec.localizedLabel(lang)}$badgeSuffix", maxLines = 1) },
-                        leadingIcon = {
-                            Icon(sec.icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        colors = emeraldFilterChipColors(),
-                        border = emeraldFilterChipBorder(isSelected),
                         modifier = Modifier.testTag("tenant_section_${sec.name}")
                     )
                 }

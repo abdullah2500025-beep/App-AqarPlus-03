@@ -1,5 +1,15 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -227,6 +237,97 @@ fun emeraldFilterChipBorder(selected: Boolean) = FilterChipDefaults.filterChipBo
     borderWidth = 1.dp,
     selectedBorderWidth = 1.dp
 )
+
+@Composable
+fun CompactExpandableNavChip(
+    selected: Boolean,
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selectedContainerColor: Color = AppColors.current.primary,
+    selectedContentColor: Color = AppColors.current.onPrimary,
+    unselectedContainerColor: Color = AppColors.current.surfaceSubtle,
+    unselectedContentColor: Color = AppColors.current.textMuted,
+    selectedBorderColor: Color = selectedContainerColor,
+    unselectedBorderColor: Color = AppColors.current.inputBorder.copy(alpha = 0.7f),
+    iconSize: Dp = 18.dp,
+    labelTestTag: String? = null
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) selectedContainerColor else unselectedContainerColor,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "compactNavChipContainer"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) selectedContentColor else unselectedContentColor,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "compactNavChipContent"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) selectedBorderColor else unselectedBorderColor,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "compactNavChipBorder"
+    )
+    val horizontalPadding by animateDpAsState(
+        targetValue = if (selected) 14.dp else 12.dp,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "compactNavChipPadding"
+    )
+
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+            .height(40.dp)
+            .minimumInteractiveComponentSize()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = horizontalPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(iconSize)
+            )
+            AnimatedVisibility(
+                visible = selected,
+                enter = fadeIn(animationSpec = tween(durationMillis = 190, delayMillis = 30)) +
+                    expandHorizontally(
+                        animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Start
+                    ),
+                exit = fadeOut(animationSpec = tween(durationMillis = 140)) +
+                    shrinkHorizontally(
+                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Start
+                    )
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Visible,
+                        modifier = if (labelTestTag != null) Modifier.testTag(labelTestTag) else Modifier
+                    )
+                }
+            }
+        }
+    }
+}
 
 object NavRoutes {
     const val DASHBOARD = "dashboard"
@@ -725,15 +826,62 @@ private fun buildFloatingNotchedBottomBarPath(
 fun EmeraldBottomBar(
     currentRoute: String,
     onNavigate: (String) -> Unit,
-    onCenterFabClick: () -> Unit
+    onCenterFabClick: () -> Unit,
+    compact: Boolean = false
 ) {
     val colors = AppColors.current
     val isEn = LocalAppLanguage.current == "en"
-    val topShoulderOffset = 24.dp
-    val fabDiameter = 56.dp
-    val cradleRadiusDp = 34.dp
-    val cradleCenterOffset = 28.dp
-    val shoulderSpanDp = 13.dp
+    val animSpec = tween<androidx.compose.ui.unit.Dp>(durationMillis = 220, easing = FastOutSlowInEasing)
+    val topShoulderOffset by animateDpAsState(
+        targetValue = if (compact) 18.dp else 24.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_shoulder"
+    )
+    val fabDiameter by animateDpAsState(
+        targetValue = if (compact) 48.dp else 56.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_fab"
+    )
+    val fabIconSize by animateDpAsState(
+        targetValue = if (compact) 24.dp else 28.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_fab_icon"
+    )
+    val cradleRadiusDp by animateDpAsState(
+        targetValue = if (compact) 28.dp else 34.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_cradle_r"
+    )
+    val cradleCenterOffset by animateDpAsState(
+        targetValue = if (compact) 23.dp else 28.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_cradle_cy"
+    )
+    val shoulderSpanDp by animateDpAsState(
+        targetValue = if (compact) 11.dp else 13.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_shoulder_span"
+    )
+    val rowHeight by animateDpAsState(
+        targetValue = if (compact) 52.dp else 64.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_row_height"
+    )
+    val centerSpacerWidth by animateDpAsState(
+        targetValue = if (compact) 66.dp else 78.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_center_gap"
+    )
+    val horizontalMargin by animateDpAsState(
+        targetValue = if (compact) 24.dp else 16.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_h_margin"
+    )
+    val bottomMargin by animateDpAsState(
+        targetValue = if (compact) 4.dp else 5.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_b_margin"
+    )
     // Match EmeraldShapes.large (16.dp) corner radius across all four corners
     val cornerRadiusDp = 16.dp
 
@@ -741,7 +889,7 @@ fun EmeraldBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, bottom = 5.dp)
+            .padding(start = horizontalMargin, end = horizontalMargin, bottom = bottomMargin)
     ) {
         Box(
             modifier = Modifier
@@ -809,7 +957,7 @@ fun EmeraldBottomBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = topShoulderOffset)
-                    .height(64.dp)
+                    .height(rowHeight)
                     .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -820,6 +968,7 @@ fun EmeraldBottomBar(
                     selectedIcon = Icons.Rounded.Dashboard,
                     unselectedIcon = Icons.Outlined.Dashboard,
                     testTag = "nav_dashboard",
+                    compact = compact,
                     onClick = { onNavigate(NavRoutes.DASHBOARD) },
                     modifier = Modifier.weight(1f)
                 )
@@ -829,11 +978,12 @@ fun EmeraldBottomBar(
                     selectedIcon = Icons.Rounded.Apartment,
                     unselectedIcon = Icons.Outlined.Apartment,
                     testTag = "nav_properties",
+                    compact = compact,
                     onClick = { onNavigate(NavRoutes.PROPERTIES) },
                     modifier = Modifier.weight(1f)
                 )
 
-                Spacer(modifier = Modifier.width(78.dp))
+                Spacer(modifier = Modifier.width(centerSpacerWidth))
 
                 BottomNavItem(
                     label = if (isEn) "Financials" else "المالية",
@@ -841,6 +991,7 @@ fun EmeraldBottomBar(
                     selectedIcon = Icons.Rounded.AccountBalanceWallet,
                     unselectedIcon = Icons.Outlined.AccountBalanceWallet,
                     testTag = "nav_financials",
+                    compact = compact,
                     onClick = { onNavigate(NavRoutes.FINANCIALS) },
                     modifier = Modifier.weight(1f)
                 )
@@ -850,6 +1001,7 @@ fun EmeraldBottomBar(
                     selectedIcon = Icons.Rounded.GridView,
                     unselectedIcon = Icons.Outlined.GridView,
                     testTag = "nav_more",
+                    compact = compact,
                     onClick = { onNavigate(NavRoutes.MORE) },
                     modifier = Modifier.weight(1f)
                 )
@@ -883,7 +1035,7 @@ fun EmeraldBottomBar(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = if (isEn) "Quick add" else "إضافة سريعة",
                     tint = colors.onPrimary,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(fabIconSize)
                 )
             }
         }
@@ -897,24 +1049,58 @@ private fun BottomNavItem(
     selectedIcon: ImageVector,
     unselectedIcon: ImageVector,
     testTag: String,
+    compact: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = AppColors.current
+    val animSpec = tween<androidx.compose.ui.unit.Dp>(durationMillis = 220, easing = FastOutSlowInEasing)
+    val pillWidth by animateDpAsState(
+        targetValue = if (compact) 42.dp else 50.dp,
+        animationSpec = animSpec,
+        label = "nav_pill_w"
+    )
+    val pillHeight by animateDpAsState(
+        targetValue = if (compact) 25.dp else 30.dp,
+        animationSpec = animSpec,
+        label = "nav_pill_h"
+    )
+    val iconSize by animateDpAsState(
+        targetValue = if (compact) 19.dp else 22.dp,
+        animationSpec = animSpec,
+        label = "nav_icon_size"
+    )
+    val verticalPad by animateDpAsState(
+        targetValue = if (compact) 2.dp else 4.dp,
+        animationSpec = animSpec,
+        label = "nav_v_pad"
+    )
+    val labelGap by animateDpAsState(
+        targetValue = if (compact) 1.dp else 2.dp,
+        animationSpec = animSpec,
+        label = "nav_label_gap"
+    )
+    val labelScale by animateFloatAsState(
+        targetValue = if (compact) 0.88f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "nav_label_scale"
+    )
+    val baseLabelSize = MaterialTheme.typography.labelSmall.fontSize
+
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp)
+            .padding(vertical = verticalPad)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .width(50.dp)
-                .height(30.dp)
+                .width(pillWidth)
+                .height(pillHeight)
                 .clip(RoundedCornerShape(999.dp))
                 .background(if (selected) colors.primaryAccent.copy(alpha = 0.15f) else Color.Transparent),
             contentAlignment = Alignment.Center
@@ -923,13 +1109,15 @@ private fun BottomNavItem(
                 imageVector = if (selected) selectedIcon else unselectedIcon,
                 contentDescription = label,
                 tint = if (selected) colors.primaryAccent else colors.textMuted,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(iconSize)
             )
         }
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(labelGap))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = (baseLabelSize.value * labelScale).sp
+            ),
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) colors.primaryAccent else colors.textMuted,
             maxLines = 1,

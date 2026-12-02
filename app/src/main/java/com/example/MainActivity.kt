@@ -43,6 +43,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -74,6 +79,8 @@ import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.forms.FormType
 import com.example.localization.tr
+import com.example.notifications.NotificationDeepLinkRequest
+import com.example.notifications.NotificationDeepLinkResolver
 import com.example.notifications.NotificationIntentExtras
 import com.example.notifications.NotificationPermissionHelper
 import com.example.ui.ExportedFileInfo
@@ -129,21 +136,21 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private var pendingNotificationRoute by mutableStateOf<String?>(null)
-    private var pendingNotificationDedupKey by mutableStateOf<String?>(null)
+    private var pendingNotificationRequest by mutableStateOf<NotificationDeepLinkRequest?>(null)
+    private var pendingNotificationEventId by mutableStateOf(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        pendingNotificationRoute = intent?.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE)
-        pendingNotificationDedupKey = intent?.getStringExtra(NotificationIntentExtras.EXTRA_DEDUP_KEY)
+        if (savedInstanceState == null) {
+            applyNotificationIntent(intent)
+        }
         setContent {
             EmeraldEstateRoot(
-                pendingNotificationRoute = pendingNotificationRoute,
-                pendingNotificationDedupKey = pendingNotificationDedupKey,
+                pendingNotificationRequest = pendingNotificationRequest,
+                pendingNotificationEventId = pendingNotificationEventId,
                 onConsumeNotificationRoute = {
-                    pendingNotificationRoute = null
-                    pendingNotificationDedupKey = null
+                    pendingNotificationRequest = null
                 }
             )
         }
@@ -152,11 +159,53 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE)?.let { route ->
-            pendingNotificationRoute = route
+        applyNotificationIntent(intent)
+    }
+
+    private fun applyNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val dataUri = intent.data
+        val navRoute = intent.getStringExtra(NotificationIntentExtras.EXTRA_NAV_ROUTE)
+        val dedupKey = intent.getStringExtra(NotificationIntentExtras.EXTRA_DEDUP_KEY)
+            ?: dataUri?.getQueryParameter("dedupKey")
+        val category = intent.getStringExtra(NotificationIntentExtras.EXTRA_CATEGORY)
+        val targetEntityId = intent.getOptionalLongExtra(NotificationIntentExtras.EXTRA_TARGET_ENTITY_ID)
+            ?: dataUri?.getQueryParameter("targetEntityId")?.toLongOrNull()?.takeIf { it > 0L }
+        val tenantId = intent.getOptionalLongExtra(NotificationIntentExtras.EXTRA_TENANT_ID)
+            ?: dataUri?.getQueryParameter("tenantId")?.toLongOrNull()?.takeIf { it > 0L }
+        val installmentId = intent.getOptionalLongExtra(NotificationIntentExtras.EXTRA_INSTALLMENT_ID)
+            ?: dataUri?.getQueryParameter("installmentId")?.toLongOrNull()?.takeIf { it > 0L }
+        val paymentId = intent.getOptionalLongExtra(NotificationIntentExtras.EXTRA_PAYMENT_ID)
+            ?: dataUri?.getQueryParameter("paymentId")?.toLongOrNull()?.takeIf { it > 0L }
+
+        val hasDeepLinkPayload = !navRoute.isNullOrBlank() ||
+            tenantId != null ||
+            paymentId != null ||
+            installmentId != null ||
+            targetEntityId != null
+
+        if (hasDeepLinkPayload) {
+            pendingNotificationRequest = NotificationDeepLinkRequest(
+                navRoute = navRoute,
+                dedupKey = dedupKey,
+                category = category,
+                targetEntityId = targetEntityId,
+                tenantId = tenantId,
+                installmentId = installmentId,
+                paymentId = paymentId
+            )
+            pendingNotificationEventId += 1L
         }
-        intent.getStringExtra(NotificationIntentExtras.EXTRA_DEDUP_KEY)?.let { key ->
-            pendingNotificationDedupKey = key
+    }
+
+    private fun Intent.getOptionalLongExtra(key: String): Long? {
+        val extras = extras ?: return null
+        if (!extras.containsKey(key)) return null
+        val raw = extras.get(key)
+        return when (raw) {
+            is Number -> raw.toLong().takeIf { it > 0L }
+            is String -> raw.toLongOrNull()?.takeIf { it > 0L }
+            else -> null
         }
     }
 }
@@ -166,6 +215,8 @@ fun EmeraldEstateRoot(
     viewModel: MainViewModel = viewModel(),
     pendingNotificationRoute: String? = null,
     pendingNotificationDedupKey: String? = null,
+    pendingNotificationRequest: NotificationDeepLinkRequest? = null,
+    pendingNotificationEventId: Long = 0L,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     val appearance by viewModel.themeAppearanceState.collectAsStateWithLifecycle()
@@ -191,6 +242,8 @@ fun EmeraldEstateRoot(
             viewModel = viewModel,
             pendingNotificationRoute = pendingNotificationRoute,
             pendingNotificationDedupKey = pendingNotificationDedupKey,
+            pendingNotificationRequest = pendingNotificationRequest,
+            pendingNotificationEventId = pendingNotificationEventId,
             onConsumeNotificationRoute = onConsumeNotificationRoute
         )
     }
@@ -201,6 +254,8 @@ private fun EmeraldEstateApp(
     viewModel: MainViewModel,
     pendingNotificationRoute: String? = null,
     pendingNotificationDedupKey: String? = null,
+    pendingNotificationRequest: NotificationDeepLinkRequest? = null,
+    pendingNotificationEventId: Long = 0L,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -437,10 +492,15 @@ private fun EmeraldEstateApp(
         }
     }
 
+    var isBottomBarCompact by remember { mutableStateOf(false) }
+    var bottomBarScrollAccumulator by remember { mutableFloatStateOf(0f) }
+
     fun navigateTab(route: String) {
         closeDrawerOnly()
         showQuickAddSheet = false
         showNotificationsSheet = false
+        isBottomBarCompact = false
+        bottomBarScrollAccumulator = 0f
         val activeRoute = navController.currentBackStackEntry?.destination?.route ?: currentRoute
         if (activeRoute != route) {
             val now = SystemClock.elapsedRealtime()
@@ -497,19 +557,48 @@ private fun EmeraldEstateApp(
         }
     }
 
-    LaunchedEffect(pendingNotificationRoute, pendingNotificationDedupKey, uiState.isReady, uiState.isUnlocked) {
-        val target = pendingNotificationRoute
-        if (target != null && uiState.isReady && uiState.isUnlocked) {
-            pendingNotificationDedupKey?.let { viewModel.markNotificationReadByDedupKey(it) }
-            when (target) {
-                NavRoutes.DASHBOARD, NavRoutes.PROPERTIES, NavRoutes.FINANCIALS, NavRoutes.MORE -> navigateTab(target)
-                else -> navigateSubScreen(target)
+    val isEn = LocalAppLanguage.current == "en"
+
+    val effectiveNotificationRequest = pendingNotificationRequest ?: pendingNotificationRoute?.let { legacyRoute ->
+        NotificationDeepLinkRequest(
+            navRoute = legacyRoute,
+            dedupKey = pendingNotificationDedupKey
+        )
+    }
+
+    LaunchedEffect(
+        pendingNotificationEventId,
+        effectiveNotificationRequest,
+        uiState.isReady,
+        uiState.isUnlocked
+    ) {
+        val request = effectiveNotificationRequest
+        if (request != null && uiState.isReady && uiState.isUnlocked) {
+            request.dedupKey?.let { viewModel.markNotificationReadByDedupKey(it) }
+            val resolved = NotificationDeepLinkResolver.resolve(
+                request = request,
+                tenants = uiState.tenants,
+                payments = uiState.payments,
+                scheduledInstallments = uiState.scheduledInstallments,
+                units = uiState.units
+            )
+            when (resolved.route) {
+                NavRoutes.DASHBOARD, NavRoutes.PROPERTIES, NavRoutes.FINANCIALS, NavRoutes.MORE -> navigateTab(resolved.route)
+                else -> navigateSubScreen(resolved.route)
+            }
+            if (resolved.redirectedFromDeletedEntity) {
+                val msg = if (resolved.route == NavRoutes.CONTRACTS_ARCHIVE) {
+                    if (isEn) "Tenant record was deleted — opened historical contracts archive."
+                    else "تم حذف سجل المستأجر — تم فتح أرشيف العقود التاريخي."
+                } else {
+                    if (isEn) "Record was deleted — opened historical financial ledger."
+                    else "تم حذف السجل المرتبط — تم عرض السجل المالي التاريخي."
+                }
+                snackbarHostState.showSnackbar(msg)
             }
             onConsumeNotificationRoute()
         }
     }
-
-    val isEn = LocalAppLanguage.current == "en"
 
     val notificationsBadgeCount = uiState.metrics.notificationsBadgeCount
     val drawerBadgeCount = uiState.metrics.overduePaymentsCount + uiState.metrics.vacantUnits
@@ -566,6 +655,38 @@ private fun EmeraldEstateApp(
         { closeDrawerAndRun { navigateTab(NavRoutes.PROPERTIES) } }
     }
 
+    LaunchedEffect(currentRoute) {
+        isBottomBarCompact = false
+        bottomBarScrollAccumulator = 0f
+    }
+
+    val bottomBarScrollConnection = remember(isPrimaryTab) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!isPrimaryTab) return Offset.Zero
+                val dy = consumed.y
+                if (dy < -0.5f) {
+                    if (bottomBarScrollAccumulator > 0f) bottomBarScrollAccumulator = 0f
+                    bottomBarScrollAccumulator += dy
+                    if (bottomBarScrollAccumulator <= -16f && !isBottomBarCompact) {
+                        isBottomBarCompact = true
+                    }
+                } else if (dy > 0.5f) {
+                    if (bottomBarScrollAccumulator < 0f) bottomBarScrollAccumulator = 0f
+                    bottomBarScrollAccumulator += dy
+                    if (bottomBarScrollAccumulator >= 16f && isBottomBarCompact) {
+                        isBottomBarCompact = false
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !anyModalOverlayOpen && isDrawerVisuallyActive,
@@ -597,7 +718,8 @@ private fun EmeraldEstateApp(
                     EmeraldBottomBar(
                         currentRoute = currentRoute,
                         onNavigate = stableOnNavigateTab,
-                        onCenterFabClick = stableOnOpenQuickAdd
+                        onCenterFabClick = stableOnOpenQuickAdd,
+                        compact = isBottomBarCompact
                     )
                 }
             }
@@ -607,6 +729,7 @@ private fun EmeraldEstateApp(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(bottomBarScrollConnection)
                         .imePadding(),
                     contentAlignment = Alignment.TopCenter
                 ) {

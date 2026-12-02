@@ -34,18 +34,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.RequestQuote
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,6 +99,7 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.ui.MainUiState
+import com.example.ui.components.CompactExpandableNavChip
 import com.example.ui.components.EmeraldDatePickerDialog
 import com.example.ui.components.EmeraldDropdownSelector
 import androidx.compose.ui.focus.FocusRequester
@@ -145,16 +153,21 @@ fun FinancialsScreen(
     resetTick: Int = 0,
     onExportSingleReceiptImage: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
     onExportSingleReceiptPdfWithOptions: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
-    onRevertPayment: ((PaymentEntity, String, () -> Unit) -> Unit)? = null
+    onRevertPayment: ((PaymentEntity, String, () -> Unit) -> Unit)? = null,
+    referenceTimeMillis: Long? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
-    var selectedSection by rememberSaveable { mutableStateOf(0) } // 0 = Receipts, 1 = Maintenance & Expenses, 2 = Debts
+    var selectedSection by rememberSaveable { mutableStateOf(0) } // 0 = Receipts, 1 = Maintenance & Expenses, 2 = Debts, 3 = Expected Collections
     var statusFilter by rememberSaveable { mutableStateOf<PaymentStatus?>(null) }
     var categoryFilter by rememberSaveable { mutableStateOf<PaymentCategory?>(null) }
     var receiptPreview by remember { mutableStateOf<PaymentEntity?>(null) }
     var pendingReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     var selectedPaymentIds by rememberSaveable { mutableStateOf(emptyList<Long>()) }
+    var showTodaysDueDetails by rememberSaveable { mutableStateOf(false) }
+
+    val effectiveNowMillis = rememberCurrentLocalDayMillis(referenceTimeMillis)
+    val todaysDueSummary = rememberTodaysDueSummary(uiState, effectiveNowMillis)
 
     val listState = rememberLazyListState()
     val filterRowScrollState = rememberScrollState()
@@ -168,6 +181,7 @@ fun FinancialsScreen(
             statusFilter = null
             categoryFilter = null
             receiptPreview = null
+            showTodaysDueDetails = false
             selectedPaymentIds = emptyList()
             filterRowScrollState.animateScrollTo(0)
             sectionRowScrollState.animateScrollTo(0)
@@ -215,6 +229,22 @@ fun FinancialsScreen(
     }
     val paidDebts = remember(debtPaymentsAll) {
         debtPaymentsAll.filter { it.statusEnum == PaymentStatus.PAID }
+    }
+    val expectedPendingPayments = remember(uiState.payments) {
+        uiState.payments
+            .filter { it.statusEnum != PaymentStatus.PAID }
+            .sortedBy { it.dueDateMillis }
+    }
+    val activeMonthlyProjection = remember(uiState.tenants) {
+        uiState.tenants.filter { it.isActive }.sumOf { tenant ->
+            when (tenant.cycleEnum.monthsInterval) {
+                1 -> tenant.rentAmount
+                3 -> tenant.rentAmount / 3.0
+                6 -> tenant.rentAmount / 6.0
+                12 -> tenant.rentAmount / 12.0
+                else -> tenant.rentAmount / 12.0
+            }
+        }
     }
 
     val receiptSectionBase = remember(uiState.payments, categoryFilter) {
@@ -320,61 +350,55 @@ fun FinancialsScreen(
             }
         }
 
-        // Section Switcher: Receipts vs Maintenance & Expenses vs Debts
+        // Section Switcher: Receipts vs Maintenance & Expenses vs Debts vs Expected Collections
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(sectionRowScrollState),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .horizontalScroll(sectionRowScrollState)
+                    .testTag("financials_sections_bar"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
+                CompactExpandableNavChip(
                     selected = selectedSection == 0,
+                    label = if (lang == "en") "Receipts & Payments (${receiptSectionBase.size})" else "السندات والدفعات (${receiptSectionBase.size})",
+                    icon = Icons.Rounded.ReceiptLong,
                     onClick = {
                         selectedSection = 0
                         selectedPaymentIds = emptyList()
                     },
-                    label = {
-                        Text(
-                            if (lang == "en") "Receipts & Payments (${receiptSectionBase.size})" else "السندات والدفعات (${receiptSectionBase.size})"
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    colors = emeraldFilterChipColors(),
-                    border = emeraldFilterChipBorder(selectedSection == 0),
                     modifier = Modifier.testTag("tab_receipts")
                 )
-                FilterChip(
+                CompactExpandableNavChip(
                     selected = selectedSection == 1,
+                    label = if (lang == "en") "Maintenance & Expenses (${uiState.expenses.size})" else "الصيانات والمصاريف (${uiState.expenses.size})",
+                    icon = Icons.Rounded.Build,
                     onClick = {
                         selectedSection = 1
                         selectedPaymentIds = emptyList()
                     },
-                    label = {
-                        Text(
-                            if (lang == "en") "Maintenance & Expenses (${uiState.expenses.size})" else "الصيانات والمصاريف (${uiState.expenses.size})"
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    colors = emeraldFilterChipColors(),
-                    border = emeraldFilterChipBorder(selectedSection == 1),
                     modifier = Modifier.testTag("tab_expenses")
                 )
-                FilterChip(
+                CompactExpandableNavChip(
                     selected = selectedSection == 2,
+                    label = if (lang == "en") "Debts (${unpaidDebts.size})" else "المديونية (${unpaidDebts.size})",
+                    icon = Icons.Rounded.RequestQuote,
                     onClick = {
                         selectedSection = 2
                         selectedPaymentIds = emptyList()
                     },
-                    label = {
-                        Text(
-                            if (lang == "en") "Debts (${unpaidDebts.size})" else "المديونية (${unpaidDebts.size})"
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.RequestQuote, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    colors = emeraldFilterChipColors(),
-                    border = emeraldFilterChipBorder(selectedSection == 2),
                     modifier = Modifier.testTag("tab_debts")
+                )
+                CompactExpandableNavChip(
+                    selected = selectedSection == 3,
+                    label = tr("المتوقع تحصيله", "Expected Collections"),
+                    icon = Icons.Rounded.Schedule,
+                    onClick = {
+                        selectedSection = 3
+                        selectedPaymentIds = emptyList()
+                    },
+                    modifier = Modifier.testTag("tab_expected_collections")
                 )
             }
         }
@@ -403,37 +427,55 @@ fun FinancialsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(filterRowScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .horizontalScroll(filterRowScrollState)
+                            .testTag("receipts_filter_bar"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
-                            selected = statusFilter == null,
-                            onClick = { statusFilter = null },
-                            label = { Text(tr("الكل", "All")) },
-                            colors = emeraldFilterChipColors(),
-                            border = emeraldFilterChipBorder(statusFilter == null)
+                        val isAllSelected = statusFilter == null && categoryFilter == null
+                        CompactExpandableNavChip(
+                            selected = isAllSelected,
+                            label = tr("الكل", "All"),
+                            icon = Icons.Rounded.SelectAll,
+                            onClick = {
+                                statusFilter = null
+                                categoryFilter = null
+                            },
+                            modifier = Modifier.testTag("receipt_filter_all")
                         )
                         PaymentStatus.entries.forEach { st ->
-                            FilterChip(
+                            val statusIcon = when (st) {
+                                PaymentStatus.PAID -> Icons.Rounded.CheckCircle
+                                PaymentStatus.PENDING -> Icons.Rounded.Schedule
+                                PaymentStatus.OVERDUE -> Icons.Rounded.WarningAmber
+                            }
+                            CompactExpandableNavChip(
                                 selected = statusFilter == st,
+                                label = st.localizedLabel(lang),
+                                icon = statusIcon,
                                 onClick = { statusFilter = if (statusFilter == st) null else st },
-                                label = { Text(st.localizedLabel(lang)) },
-                                colors = emeraldFilterChipColors(),
-                                border = emeraldFilterChipBorder(statusFilter == st)
+                                modifier = Modifier.testTag("receipt_filter_status_${st.name}")
                             )
                         }
                         PaymentCategory.entries.forEach { cat ->
-                            FilterChip(
+                            val categoryIcon = when (cat) {
+                                PaymentCategory.RENT -> Icons.Rounded.Home
+                                PaymentCategory.ADVANCE -> Icons.Rounded.Payments
+                                PaymentCategory.SECURITY_DEPOSIT -> Icons.Rounded.Shield
+                                PaymentCategory.BROKERAGE_FEE -> Icons.Rounded.Handshake
+                                PaymentCategory.CANCELLATION_FEE -> Icons.Rounded.Cancel
+                                PaymentCategory.DEBT -> Icons.Rounded.RequestQuote
+                                PaymentCategory.OTHER_FEE -> Icons.Rounded.Tune
+                            }
+                            CompactExpandableNavChip(
                                 selected = categoryFilter == cat,
+                                label = cat.localizedLabel(lang),
+                                icon = categoryIcon,
                                 onClick = { categoryFilter = if (categoryFilter == cat) null else cat },
-                                label = { Text(cat.localizedLabel(lang)) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.heroGradientEnd,
-                                    selectedLabelColor = colors.onHero,
-                                    containerColor = colors.surface,
-                                    labelColor = colors.textPrimary
-                                ),
-                                border = emeraldFilterChipBorder(categoryFilter == cat)
+                                selectedContainerColor = colors.heroGradientEnd,
+                                selectedContentColor = colors.onHero,
+                                unselectedContainerColor = colors.surface,
+                                modifier = Modifier.testTag("receipt_filter_category_${cat.name}")
                             )
                         }
                     }
@@ -528,7 +570,7 @@ fun FinancialsScreen(
                     )
                 }
             }
-        } else {
+        } else if (selectedSection == 2) {
             // Section 2: Debts List (قائمة المديونية)
             item {
                 val totalUnpaidDebt = remember(unpaidDebts) { unpaidDebts.sumOf { it.amount } }
@@ -661,6 +703,125 @@ fun FinancialsScreen(
                     }
                 }
             }
+        } else {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expected_collections_summary_card")
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            tr("إجمالي المتوقع تحصيله حالياً", "Total Expected Collections"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onPrimary.copy(alpha = 0.9f)
+                        )
+                        Text(
+                            Formatters.formatAmount(metrics.expectedTotalCollections, currency),
+                            style = MaterialTheme.typography.displayMedium,
+                            color = colors.onPrimary
+                        )
+                        HorizontalDivider(color = colors.onPrimary.copy(alpha = 0.2f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    tr("المتأخرات المستحقة", "Overdue Balance"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onPrimary.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    Formatters.formatAmount(metrics.totalOverdue, currency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onPrimary
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    tr("التقدير الشهري للعقود النشطة", "Monthly Active Lease Est."),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onPrimary.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    Formatters.formatAmount(activeMonthlyProjection, currency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                TodaysDueExpectedItemCard(
+                    summary = todaysDueSummary,
+                    currency = currency,
+                    onClick = { showTodaysDueDetails = true }
+                )
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (lang == "en") {
+                            "Scheduled & Due Payments (${expectedPendingPayments.size})"
+                        } else {
+                            "الدفعات المجدولة والمستحقة (${expectedPendingPayments.size})"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+
+            if (expectedPendingPayments.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.Schedule,
+                        title = tr("لا توجد مطالبات معلقة أو متأخرة", "No Pending or Overdue Claims"),
+                        subtitle = tr("جميع السندات المجدولة تم تحصيلها بالكامل.", "All scheduled receipts have been collected in full."),
+                        actionLabel = tr("إصدار سند مطالبة", "Issue Claim Receipt"),
+                        onActionClick = onAddPaymentClick
+                    )
+                }
+            } else {
+                items(expectedPendingPayments, key = { "expected_${it.id}" }) { payment ->
+                    val classification = uiState.paymentSequenceResolution.classificationForPayment(payment)
+                    val seqInfo = if (classification.isContractInstallment) {
+                        uiState.paymentSequenceResolution.sequenceForPayment(payment.id)
+                    } else null
+                    val instCode = seqInfo?.displayBadgeLabel(lang)
+                        ?: if (classification.isContractInstallment) {
+                            val idx = payment.installmentCode.trim().split("/").getOrNull(1)?.toIntOrNull()
+                            if (idx != null && idx > 0) {
+                                if (lang == "en") "Payment #$idx" else "دفعة رقم $idx"
+                            } else ""
+                        } else ""
+                    PaymentItemCard(
+                        payment = payment,
+                        currency = currency,
+                        installmentCode = instCode,
+                        legalLinkState = legalLookup.stateForPayment(payment.id),
+                        isSelectionMode = isSelectionMode,
+                        isSelected = payment.id in selectedIdSet,
+                        onToggleSelect = { togglePaymentSelection(payment) },
+                        onMarkPaid = { onMarkPaid(payment) },
+                        onPreviewReceipt = { receiptPreview = payment },
+                        onDelete = { pendingReversalPayment = payment },
+                        cardTestTag = "expected_payment_card_${payment.id}"
+                    )
+                }
+            }
         }
 
         item { Spacer(modifier = Modifier.height(72.dp)) }
@@ -711,10 +872,10 @@ fun FinancialsScreen(
                         color = colors.primaryAccent
                     )
                 }
-                val visibleUnpaid = if (selectedSection == 2) {
-                    unpaidDebts
-                } else {
-                    filteredPayments.filter { it.statusEnum != PaymentStatus.PAID }
+                val visibleUnpaid = when (selectedSection) {
+                    2 -> unpaidDebts
+                    3 -> expectedPendingPayments
+                    else -> filteredPayments.filter { it.statusEnum != PaymentStatus.PAID }
                 }
                 if (visibleUnpaid.size > selectedPayments.size) {
                     IconButton(
@@ -805,6 +966,18 @@ fun FinancialsScreen(
                     onDeletePayment(pay)
                     onComplete()
                 }
+            }
+        )
+    }
+
+    if (showTodaysDueDetails) {
+        TodaysDueDetailsSheet(
+            summary = todaysDueSummary,
+            currency = currency,
+            onDismiss = { showTodaysDueDetails = false },
+            onCollectItem = { item ->
+                showTodaysDueDetails = false
+                onMarkPaid(item.actionPayment)
             }
         )
     }

@@ -1,5 +1,76 @@
 package com.example.domain.payments
 
+import com.example.data.local.PaymentCategory
+import com.example.data.local.PaymentCollectionTransactionEntity
+import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentStatus
+import com.example.data.local.PropertyEntity
+import com.example.data.local.ScheduledInstallmentEntity
+import com.example.data.local.TenantEntity
+import com.example.data.local.UnitEntity
+import com.example.data.local.toDomain
+
+data class TodaysDueItem(
+    val uniqueKey: String,
+    val installmentId: Long?,
+    val legacyPaymentId: Long?,
+    val tenantId: Long?,
+    val tenantName: String,
+    val propertyName: String,
+    val unitNumber: String,
+    val periodIndex: Int,
+    val totalInstallmentsCount: Int,
+    val installmentCode: String,
+    val expectedHalalas: Long,
+    val collectedHalalas: Long,
+    val remainingHalalas: Long,
+    val status: InstallmentStatus,
+    val dueDateMillis: Long,
+    val actionPayment: PaymentEntity
+) {
+    val expectedAmount: Double
+        get() = MoneyHalala.toDisplayDouble(expectedHalalas)
+
+    val collectedAmount: Double
+        get() = MoneyHalala.toDisplayDouble(collectedHalalas)
+
+    val remainingAmount: Double
+        get() = MoneyHalala.toDisplayDouble(remainingHalalas)
+
+    val tenantDistinctKey: String
+        get() = tenantId?.takeIf { it > 0L }?.let { "id:$it" }
+            ?: "name:${tenantName.trim().lowercase()}"
+
+    fun installmentLabel(lang: String): String {
+        return if (lang == "en") {
+            when {
+                periodIndex > 0 && totalInstallmentsCount > 0 -> "Payment #$periodIndex of $totalInstallmentsCount"
+                periodIndex > 0 -> "Payment #$periodIndex"
+                installmentCode.isNotBlank() -> "Installment $installmentCode"
+                else -> "Rent Installment"
+            }
+        } else {
+            when {
+                periodIndex > 0 && totalInstallmentsCount > 0 -> "دفعة رقم $periodIndex من $totalInstallmentsCount"
+                periodIndex > 0 -> "دفعة رقم $periodIndex"
+                installmentCode.isNotBlank() -> "دفعة $installmentCode"
+                else -> "دفعة إيجار"
+            }
+        }
+    }
+}
+
+data class TodaysDueSummary(
+    val localDate: RiyadhDate,
+    val items: List<TodaysDueItem>,
+    val totalDueHalalas: Long,
+    val duePaymentsCount: Int,
+    val dueTenantsCount: Int
+) {
+    val totalDueAmount: Double
+        get() = MoneyHalala.toDisplayDouble(totalDueHalalas)
+}
+
 /**
  * Idempotent status evaluator and portfolio metrics calculator for scheduled installments.
  *
@@ -136,6 +207,7 @@ object InstallmentStatusAutoUpdater {
                         overdueBalanceConfirmed += rem
                     } else if (item.dueDate == today) {
                         dueTodayConfirmed += rem
+                        if (rem > 0L) dueCount++
                     } else {
                         scheduledFutureConfirmed += rem
                     }
@@ -220,4 +292,295 @@ object InstallmentStatusAutoUpdater {
             pendingReviewCount = pendingReviewCount
         )
     }
+
+    /**
+     * Computes Today's Due rent obligations evaluated in the device's active local timezone ([TimeZone.getDefault()]).
+     *
+     * Rules enforced:
+     * - Reuses [resolveStatus] + [MoneyHalala.calculateRemainingHalalas] so only remaining unpaid balances are counted.
+     * - Excludes [InstallmentStatus.PAID], [InstallmentStatus.CANCELLED], [InstallmentStatus.OVERDUE] (< today),
+     *   [InstallmentStatus.SCHEDULED] (> today), and PENDING_REVIEW installments.
+     * - Excludes brokerage fees, security deposits, cancellation fees, and other fees via [PaymentCategory.RENT] check
+     *   and [PaymentBondClassifier].
+     * - Prevents double-counting across scheduled installments and their linked [PaymentEntity] / remainder DEBT records.
+     */
+    fun computeTodaysDueSummary(
+        scheduledInstallments: List<ScheduledInstallmentEntity>,
+        collectionTransactions: List<PaymentCollectionTransactionEntity>,
+        payments: List<PaymentEntity>,
+        tenants: List<TenantEntity>,
+        properties: List<PropertyEntity>,
+        units: List<UnitEntity>,
+        sequenceResolution: PaymentSequenceResolution? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): TodaysDueSummary {
+        val today = RiyadhDate.fromEpochMillis(nowMillis)
+        val distinctInstallments = scheduledInstallments.distinctBy {
+            it.installmentKey.ifBlank { "id:${it.id}" }
+        }
+        val distinctPayments = payments.distinctBy { it.id }
+        val distinctTransactions = collectionTransactions.distinctBy {
+            it.transactionKey.ifBlank { "id:${it.id}" }
+        }
+
+        val tenantsById = tenants.associateBy { it.id }
+        val propertiesById = properties.associateBy { it.id }
+        val unitsById = units.associateBy { it.id }
+        val installmentsById = distinctInstallments.associateBy { it.id }
+        val paymentsById = distinctPayments.associateBy { it.id }
+
+        val allocatedByInstallmentId = distinctTransactions
+            .filter {
+                it.amountHalalas > 0L &&
+                    it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name &&
+                    it.installmentId != null
+            }
+            .groupBy { it.installmentId!! }
+            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
+
+        val allocatedByInstallmentKey = distinctTransactions
+            .filter {
+                it.amountHalalas > 0L &&
+                    it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name &&
+                    !it.installmentKey.isNullOrBlank()
+            }
+            .groupBy { it.installmentKey!! }
+            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
+
+        val coveredInstallmentIds = HashSet<Long>()
+        val coveredPaymentIds = HashSet<Long>()
+        val resultItems = ArrayList<TodaysDueItem>()
+
+        for (inst in distinctInstallments) {
+            if (inst.id > 0L) coveredInstallmentIds += inst.id
+            inst.legacyPaymentId?.let { coveredPaymentIds += it }
+
+            val linkedUnpaidPayments = distinctPayments.filter { p ->
+                p.statusEnum != PaymentStatus.PAID &&
+                    (p.installmentId == inst.id || (inst.legacyPaymentId != null && p.id == inst.legacyPaymentId))
+            }
+            linkedUnpaidPayments.forEach { coveredPaymentIds += it.id }
+
+            if (inst.status == InstallmentStatus.CANCELLED.name) continue
+            if (inst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name) continue
+            if (inst.category != PaymentCategory.RENT.name) continue
+
+            val legacyPay = inst.legacyPaymentId?.let { paymentsById[it] }
+            if (legacyPay != null && legacyPay.categoryEnum != PaymentCategory.DEBT) {
+                val classification = PaymentBondClassifier.classifyPayment(legacyPay, installmentsById)
+                if (!classification.isContractInstallment) continue
+            }
+
+            val domain = inst.toDomain()
+            val txCollected = when {
+                inst.id > 0L && allocatedByInstallmentId.containsKey(inst.id) ->
+                    allocatedByInstallmentId.getValue(inst.id)
+                inst.installmentKey.isNotBlank() && allocatedByInstallmentKey.containsKey(inst.installmentKey) ->
+                    allocatedByInstallmentKey.getValue(inst.installmentKey)
+                else -> domain.collectedHalalas
+            }
+            val effectiveDomain = if (txCollected == domain.collectedHalalas) {
+                domain
+            } else {
+                domain.copy(collectedHalalas = txCollected)
+            }
+            val resolvedStatus = resolveStatus(effectiveDomain, today)
+            if (resolvedStatus != InstallmentStatus.DUE && resolvedStatus != InstallmentStatus.PARTIALLY_PAID) {
+                continue
+            }
+            if (effectiveDomain.dueDate != today) continue
+
+            val remainingHalalas = MoneyHalala.calculateRemainingHalalas(
+                effectiveDomain.expectedHalalas,
+                effectiveDomain.collectedHalalas
+            )
+            if (remainingHalalas <= 0L) continue
+
+            val tenant = inst.tenantId?.let { tenantsById[it] }
+            val unitId = inst.unitId ?: tenant?.unitId
+            val unit = unitId?.let { unitsById[it] }
+            val propertyId = inst.propertyId ?: unit?.propertyId ?: tenant?.propertyId
+            val property = propertyId?.let { propertiesById[it] }
+
+            val tenantName = tenant?.fullName?.takeIf { it.isNotBlank() }
+                ?: inst.tenantNameSnapshot.trim()
+            val propertyName = property?.name?.takeIf { it.isNotBlank() }
+                ?: inst.propertyNameSnapshot.trim()
+            val unitNumber = unit?.unitNumber?.takeIf { it.isNotBlank() }
+                ?: inst.unitNumberSnapshot.trim()
+
+            val seqInfo = if (inst.id > 0L) sequenceResolution?.sequenceForInstallment(inst.id) else null
+            val periodIdx = inst.periodIndex.takeIf { it > 0 } ?: seqInfo?.index ?: 0
+            val totalForSchedule = seqInfo?.total?.takeIf { it > 0 && it >= periodIdx } ?: 0
+            val instCode = seqInfo?.installmentCode().orEmpty().ifBlank {
+                linkedUnpaidPayments.firstOrNull()?.installmentCode.orEmpty()
+            }
+
+            val remainingMajor = MoneyHalala.toDisplayDouble(remainingHalalas)
+            val matchedUnpaidPayment = linkedUnpaidPayments
+                .sortedWith(
+                    compareByDescending<PaymentEntity> { it.categoryEnum == PaymentCategory.DEBT }
+                        .thenByDescending { it.id == inst.legacyPaymentId }
+                        .thenBy { it.id }
+                )
+                .firstOrNull()
+
+            // Also claim any unlinked remainder/rent duplicate created for the exact same installment date & amount
+            if (matchedUnpaidPayment == null && inst.tenantId != null) {
+                distinctPayments.firstOrNull { p ->
+                    p.id !in coveredPaymentIds &&
+                        p.statusEnum != PaymentStatus.PAID &&
+                        p.tenantId == inst.tenantId &&
+                        RiyadhDate.fromEpochMillis(p.dueDateMillis) == today &&
+                        (p.scheduleId == inst.scheduleId || p.scheduleId == null) &&
+                        MoneyHalala.toHalalas(p.amount.coerceAtLeast(0.0)) == remainingHalalas &&
+                        PaymentBondClassifier.classifyPayment(p, installmentsById).isContractInstallment
+                }?.let { coveredPaymentIds += it.id }
+            }
+
+            val actionPayment = matchedUnpaidPayment ?: PaymentEntity(
+                id = 0L,
+                receiptNumber = "",
+                tenantId = inst.tenantId,
+                tenantNameSnapshot = tenantName,
+                propertyId = propertyId,
+                propertyNameSnapshot = propertyName,
+                unitId = unitId,
+                unitNumberSnapshot = unitNumber,
+                category = if (resolvedStatus == InstallmentStatus.PARTIALLY_PAID) {
+                    PaymentCategory.DEBT.name
+                } else {
+                    PaymentCategory.RENT.name
+                },
+                amount = remainingMajor,
+                dueDateMillis = inst.dueDateMillis,
+                paidDateMillis = null,
+                status = PaymentStatus.PENDING.name,
+                scheduleId = inst.scheduleId,
+                installmentId = inst.id.takeIf { it > 0L },
+                installmentCode = instCode
+            )
+
+            resultItems += TodaysDueItem(
+                uniqueKey = inst.installmentKey.ifBlank { "inst_${inst.id}" },
+                installmentId = inst.id.takeIf { it > 0L },
+                legacyPaymentId = inst.legacyPaymentId,
+                tenantId = inst.tenantId,
+                tenantName = tenantName,
+                propertyName = propertyName,
+                unitNumber = unitNumber,
+                periodIndex = periodIdx,
+                totalInstallmentsCount = totalForSchedule,
+                installmentCode = instCode,
+                expectedHalalas = effectiveDomain.expectedHalalas,
+                collectedHalalas = effectiveDomain.collectedHalalas,
+                remainingHalalas = remainingHalalas,
+                status = resolvedStatus,
+                dueDateMillis = inst.dueDateMillis,
+                actionPayment = actionPayment
+            )
+        }
+
+        // Handle unbacked due-today rent payments (e.g. direct/manual rent or legacy partial-debt remainders without an installment row)
+        for (payment in distinctPayments) {
+            if (payment.id in coveredPaymentIds) continue
+            if (payment.installmentId != null && payment.installmentId in coveredInstallmentIds) continue
+            if (payment.statusEnum == PaymentStatus.PAID ||
+                payment.status == "CANCELLED" ||
+                payment.statusEnum == PaymentStatus.OVERDUE
+            ) {
+                continue
+            }
+            val payDueDate = RiyadhDate.fromEpochMillis(payment.dueDateMillis)
+            if (payDueDate != today) continue
+
+            val remainingHalalas = MoneyHalala.toHalalas(payment.amount.coerceAtLeast(0.0))
+            if (remainingHalalas <= 0L) continue
+
+            val classification = PaymentBondClassifier.classifyPayment(payment, installmentsById)
+            val paidPartialSibling = if (!classification.isContractInstallment &&
+                payment.categoryEnum == PaymentCategory.DEBT &&
+                PaymentBondClassifier.detectUnambiguousFeeCategoryFromNotes(payment.notes) == null &&
+                payment.tenantId != null
+            ) {
+                distinctPayments.firstOrNull { paid ->
+                    paid.id != payment.id &&
+                        paid.statusEnum == PaymentStatus.PAID &&
+                        paid.tenantId == payment.tenantId &&
+                        paid.categoryEnum == PaymentCategory.RENT &&
+                        RiyadhDate.fromEpochMillis(paid.dueDateMillis) == today &&
+                        payment.notes.contains(paid.receiptNumber, ignoreCase = true)
+                }
+            } else {
+                null
+            }
+
+            if (!classification.isContractInstallment && paidPartialSibling == null) continue
+
+            coveredPaymentIds += payment.id
+
+            val collectedHalalas = paidPartialSibling?.let {
+                MoneyHalala.toHalalas(it.amount.coerceAtLeast(0.0))
+            } ?: 0L
+            val expectedHalalas = remainingHalalas + collectedHalalas
+            val itemStatus = if (collectedHalalas > 0L) {
+                InstallmentStatus.PARTIALLY_PAID
+            } else {
+                InstallmentStatus.DUE
+            }
+
+            val tenant = payment.tenantId?.let { tenantsById[it] }
+            val unitId = payment.unitId ?: tenant?.unitId
+            val unit = unitId?.let { unitsById[it] }
+            val propertyId = payment.propertyId ?: unit?.propertyId ?: tenant?.propertyId
+            val property = propertyId?.let { propertiesById[it] }
+
+            val tenantName = tenant?.fullName?.takeIf { it.isNotBlank() }
+                ?: payment.tenantNameSnapshot.trim()
+            val propertyName = property?.name?.takeIf { it.isNotBlank() }
+                ?: payment.propertyNameSnapshot.trim()
+            val unitNumber = unit?.unitNumber?.takeIf { it.isNotBlank() }
+                ?: payment.unitNumberSnapshot.trim()
+            val seqInfo = sequenceResolution?.sequenceForPayment(payment.id)
+
+            resultItems += TodaysDueItem(
+                uniqueKey = "pay_${payment.id}",
+                installmentId = payment.installmentId,
+                legacyPaymentId = payment.id,
+                tenantId = payment.tenantId,
+                tenantName = tenantName,
+                propertyName = propertyName,
+                unitNumber = unitNumber,
+                periodIndex = seqInfo?.index ?: 0,
+                totalInstallmentsCount = seqInfo?.total ?: 0,
+                installmentCode = payment.installmentCode.ifBlank { seqInfo?.installmentCode().orEmpty() },
+                expectedHalalas = expectedHalalas,
+                collectedHalalas = collectedHalalas,
+                remainingHalalas = remainingHalalas,
+                status = itemStatus,
+                dueDateMillis = payment.dueDateMillis,
+                actionPayment = payment
+            )
+        }
+
+        val sortedItems = resultItems.sortedWith(
+            compareBy<TodaysDueItem>(
+                { it.tenantName },
+                { it.periodIndex },
+                { it.dueDateMillis },
+                { it.uniqueKey }
+            )
+        )
+        val totalDueHalalas = sortedItems.sumOf { it.remainingHalalas }
+        val dueTenantsCount = sortedItems.map { it.tenantDistinctKey }.distinct().size
+
+        return TodaysDueSummary(
+            localDate = today,
+            items = sortedItems,
+            totalDueHalalas = totalDueHalalas,
+            duePaymentsCount = sortedItems.size,
+            dueTenantsCount = dueTenantsCount
+        )
+    }
 }
+

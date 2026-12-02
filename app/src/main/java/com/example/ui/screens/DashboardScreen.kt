@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -9,11 +10,16 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +52,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.EventNote
@@ -62,7 +70,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,9 +82,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -84,7 +94,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -93,20 +108,30 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.DashboardQuickShortcut
+import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.localization.formatUnitDisplayNumber
 import com.example.localization.localizedLabel
 import com.example.localization.localizedSubtitle
 import com.example.localization.localizedTitle
 import com.example.localization.tr
 import com.example.ui.DashboardMetrics
+import com.example.ui.HeroDashboardStatsCalculator
+import com.example.ui.HeroPeriodChartBucket
+import com.example.ui.HeroPeriodKind
+import com.example.ui.HeroPeriodStats
 import com.example.ui.MainUiState
 import com.example.ui.components.CurrencyDisplayHelper
 import com.example.ui.components.EmptyStateCard
@@ -130,9 +155,13 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
@@ -219,9 +248,11 @@ fun DashboardScreen(
             HeroFinancialOverviewCard(
                 metrics = metrics,
                 payments = uiState.payments,
+                collections = uiState.paymentCollectionTransactions,
                 currency = currency,
                 isEn = isEn,
                 colors = colors,
+                isRouteActive = effectiveRouteActive,
                 resetTick = resetTick,
                 onOpenFinancials = onOpenFinancials
             )
@@ -871,13 +902,22 @@ fun DashboardScreen(
 }
 
 private enum class HeroIncomePeriod {
+    WEEKLY,
     MONTHLY,
-    YEARLY
+    YEARLY;
+
+    fun toDomainPeriod(): HeroPeriodKind = when (this) {
+        WEEKLY -> HeroPeriodKind.WEEKLY
+        MONTHLY -> HeroPeriodKind.MONTHLY
+        YEARLY -> HeroPeriodKind.YEARLY
+    }
 }
 
 private data class HeroIncomeSnapshot(
     val dateLabel: String,
     val mainAmount: Double,
+    val rentAmount: Double,
+    val nonRentAmount: Double,
     val progressTitle: String,
     val percentage: Int,
     val progressFraction: Float,
@@ -885,100 +925,491 @@ private data class HeroIncomeSnapshot(
     val collectedLabel: String,
     val collectedAmount: Double,
     val pendingLabel: String,
-    val pendingAmount: Double
+    val pendingAmount: Double,
+    val periodStats: HeroPeriodStats
 )
 
+internal sealed class HeroPointSelection {
+    abstract val selectionKey: String
+    abstract val isLongPress: Boolean
+
+    data class ChartBucket(
+        val index: Int,
+        override val isLongPress: Boolean
+    ) : HeroPointSelection() {
+        override val selectionKey: String = "chart:$index"
+    }
+
+    data class RadarSignal(
+        val index: Int,
+        override val isLongPress: Boolean
+    ) : HeroPointSelection() {
+        override val selectionKey: String = "radar:$index"
+    }
+}
+
+internal data class HeroPlotPoint(
+    val index: Int,
+    val label: String,
+    val collectedValue: Double,
+    val rentCollectedValue: Double,
+    val nonRentCollectedValue: Double,
+    val pendingValue: Double,
+    val paidCount: Int,
+    val dueCount: Int,
+    val collectedOffset: Offset,
+    val pendingOffset: Offset,
+    val isPeak: Boolean
+)
+
+internal data class HeroRadarSignalNode(
+    val index: Int,
+    val angleDeg: Float,
+    val distancePx: Float,
+    val center: Offset,
+    val title: String,
+    val formattedValue: String,
+    val detailText: String,
+    val isPendingAccent: Boolean
+)
+
+internal data class HeroChartLayout(
+    val plotLeft: Float,
+    val plotRight: Float,
+    val plotTop: Float,
+    val plotBottom: Float,
+    val maxValue: Double,
+    val points: List<HeroPlotPoint>,
+    val peakIndex: Int,
+    val radarCenter: Offset,
+    val radarMaxRadius: Float,
+    val radarNodes: List<HeroRadarSignalNode>
+)
+
+internal object HeroChartGeometry {
+
+    private val RADAR_ANGLES_DEG = floatArrayOf(44f, 68f, 92f, 116f, 138f)
+    private val RADAR_RADIUS_RATIOS = floatArrayOf(0.84f, 0.72f, 0.88f, 0.70f, 0.84f)
+
+    fun mapX(
+        index: Int,
+        count: Int,
+        plotLeft: Float,
+        plotRight: Float,
+        isRtl: Boolean
+    ): Float {
+        if (count <= 1) return (plotLeft + plotRight) * 0.5f
+        if (index <= 0) return if (isRtl) plotRight else plotLeft
+        if (index >= count - 1) return if (isRtl) plotLeft else plotRight
+        val fraction = index.toFloat() / (count - 1).toFloat()
+        val width = (plotRight - plotLeft).coerceAtLeast(1f)
+        val raw = if (isRtl) {
+            plotRight - fraction * width
+        } else {
+            plotLeft + fraction * width
+        }
+        return raw.coerceIn(plotLeft, plotRight)
+    }
+
+    fun mapY(
+        value: Double,
+        maxValue: Double,
+        plotTop: Float,
+        plotBottom: Float
+    ): Float {
+        if (maxValue <= 0.0 || value <= 0.0) return plotBottom
+        if (value >= maxValue) return plotTop
+        val height = (plotBottom - plotTop).coerceAtLeast(1f)
+        val normalized = (value / maxValue).toFloat().coerceIn(0f, 1f)
+        return (plotBottom - normalized * height).coerceIn(plotTop, plotBottom)
+    }
+
+    fun computeLayout(
+        width: Float,
+        height: Float,
+        periodStats: HeroPeriodStats,
+        metrics: DashboardMetrics,
+        currency: String,
+        isRtl: Boolean,
+        isEn: Boolean
+    ): HeroChartLayout {
+        val safeWidth = width.coerceAtLeast(1f)
+        val safeHeight = height.coerceAtLeast(1f)
+        val plotLeft = (safeWidth * 0.06f).coerceIn(14f, safeWidth * 0.16f)
+        val plotRight = (safeWidth - plotLeft).coerceAtLeast(plotLeft + 24f)
+        val plotTop = (safeHeight * 0.38f).coerceIn(50f, safeHeight * 0.48f)
+        val plotBottom = (safeHeight * 0.69f).coerceAtLeast(plotTop + 28f)
+        val plotWidth = (plotRight - plotLeft).coerceAtLeast(1f)
+        val plotHeight = (plotBottom - plotTop).coerceAtLeast(1f)
+
+        val buckets = periodStats.buckets
+        val rawMax = buckets.maxOfOrNull { max(it.collectedTotal, it.pendingAmount) } ?: 0.0
+        val maxValue = if (rawMax > 0.0) rawMax else 0.0
+
+        var peakIndex = 0
+        var peakVal = -1.0
+        buckets.forEachIndexed { idx, bucket ->
+            if (bucket.collectedTotal > peakVal) {
+                peakVal = bucket.collectedTotal
+                peakIndex = idx
+            }
+        }
+        if (maxValue <= 0.0) peakIndex = -1
+
+        val points = buckets.mapIndexed { idx, bucket ->
+            val x = mapX(idx, buckets.size, plotLeft, plotRight, isRtl)
+            val collectedY = mapY(bucket.collectedTotal, maxValue, plotTop, plotBottom)
+            val pendingY = mapY(bucket.pendingAmount, maxValue, plotTop, plotBottom)
+            HeroPlotPoint(
+                index = idx,
+                label = if (isEn) bucket.labelEn else bucket.labelAr,
+                collectedValue = bucket.collectedTotal,
+                rentCollectedValue = bucket.rentCollected,
+                nonRentCollectedValue = bucket.nonRentCollected,
+                pendingValue = bucket.pendingAmount,
+                paidCount = bucket.paidCount,
+                dueCount = bucket.dueCount,
+                collectedOffset = Offset(x, collectedY),
+                pendingOffset = Offset(x, pendingY),
+                isPeak = idx == peakIndex && bucket.collectedTotal > 0.0
+            )
+        }
+
+        val radarCenterX = if (isRtl) {
+            plotLeft + plotWidth * 0.23f
+        } else {
+            plotRight - plotWidth * 0.23f
+        }
+        val radarCenterY = (safeHeight * 0.21f).coerceAtLeast(36f)
+        val radarCenter = Offset(radarCenterX, radarCenterY)
+        val radarMaxRadius = min(safeHeight * 0.36f, plotWidth * 0.29f).coerceAtLeast(28f)
+
+        val peakBucket = points.firstOrNull { it.isPeak } ?: points.maxByOrNull { it.collectedValue }
+        val occupancyPercent = (metrics.occupancyRate * 100f).roundToInt().coerceIn(0, 100)
+
+        val radarSpecs = listOf(
+            QuadSignalSpec(
+                title = if (isEn) "Net Rent Collected" else "صافي الإيجار المحصل",
+                formattedValue = Formatters.formatAmount(periodStats.rentCollected, currency),
+                detailText = if (isEn) {
+                    "Rent & advance receipts only (${periodStats.paidCount} paid)"
+                } else {
+                    "تحصيلات الإيجار والدفعات المقدمة فقط (${periodStats.paidCount} سند)"
+                },
+                isPending = false
+            ),
+            QuadSignalSpec(
+                title = if (isEn) "Period Due & Overdue" else "مستحق ومتأخر الفترة",
+                formattedValue = Formatters.formatAmount(periodStats.pendingAmount, currency),
+                detailText = if (isEn) {
+                    "${periodStats.dueCount} scheduled unpaid items in period"
+                } else {
+                    "${periodStats.dueCount} دفعة غير محصلة ضمن هذه الفترة"
+                },
+                isPending = true
+            ),
+            QuadSignalSpec(
+                title = if (isEn) "Fees & Deposits" else "السعي والتأمين والرسوم",
+                formattedValue = Formatters.formatAmount(periodStats.nonRentCollected, currency),
+                detailText = if (isEn) {
+                    "Separated from rent revenue"
+                } else {
+                    "مفصولة محاسبياً عن صافي الإيجار"
+                },
+                isPending = false
+            ),
+            QuadSignalSpec(
+                title = if (isEn) "Portfolio Occupancy" else "نسبة الإشغال",
+                formattedValue = Formatters.formatPercent(occupancyPercent.toDouble()),
+                detailText = if (isEn) {
+                    "${metrics.occupiedUnits} / ${metrics.leasableUnits} leasable units"
+                } else {
+                    "${metrics.occupiedUnits} من أصل ${metrics.leasableUnits} وحدة"
+                },
+                isPending = true
+            ),
+            QuadSignalSpec(
+                title = if (isEn) "Peak Collection Window" else "ذروة التحصيل",
+                formattedValue = Formatters.formatAmount(peakBucket?.collectedValue ?: 0.0, currency),
+                detailText = if (isEn) {
+                    "Window: ${peakBucket?.label ?: "-"}"
+                } else {
+                    "النطاق الأعلى: ${peakBucket?.label ?: "-"}"
+                },
+                isPending = false
+            )
+        )
+
+        val radarNodes = radarSpecs.mapIndexed { idx, spec ->
+            val deg = RADAR_ANGLES_DEG[idx]
+            val dist = radarMaxRadius * RADAR_RADIUS_RATIOS[idx]
+            val rad = deg * PI / 180.0
+            val rawX = radarCenter.x + (cos(rad) * dist).toFloat()
+            val rawY = radarCenter.y + (sin(rad) * dist).toFloat()
+            val clampedX = rawX.coerceIn(plotLeft + 8f, plotRight - 8f)
+            val clampedY = rawY.coerceIn(plotTop + 8f, plotBottom - 8f)
+            val actualAngleDeg = (
+                (atan2((clampedY - radarCenter.y).toDouble(), (clampedX - radarCenter.x).toDouble()) * 180.0 / PI).toFloat() +
+                    360f
+                ) % 360f
+            HeroRadarSignalNode(
+                index = idx,
+                angleDeg = actualAngleDeg,
+                distancePx = dist,
+                center = Offset(clampedX, clampedY),
+                title = spec.title,
+                formattedValue = spec.formattedValue,
+                detailText = spec.detailText,
+                isPendingAccent = spec.isPending
+            )
+        }
+
+        return HeroChartLayout(
+            plotLeft = plotLeft,
+            plotRight = plotRight,
+            plotTop = plotTop,
+            plotBottom = plotBottom,
+            maxValue = maxValue,
+            points = points,
+            peakIndex = peakIndex,
+            radarCenter = radarCenter,
+            radarMaxRadius = radarMaxRadius,
+            radarNodes = radarNodes
+        )
+    }
+
+    private data class QuadSignalSpec(
+        val title: String,
+        val formattedValue: String,
+        val detailText: String,
+        val isPending: Boolean
+    )
+
+    data class CubicSegment(
+        val p0: Offset,
+        val cp1: Offset,
+        val cp2: Offset,
+        val p1: Offset
+    )
+
+    fun computeMonotoneCubicSegments(
+        points: List<Offset>,
+        minY: Float,
+        maxY: Float
+    ): List<CubicSegment> {
+        if (points.size < 2) return emptyList()
+        if (points.size == 2) {
+            val p0 = points[0]
+            val p1 = points[1]
+            return listOf(
+                CubicSegment(
+                    p0 = p0,
+                    cp1 = Offset(p0.x + (p1.x - p0.x) / 3f, (p0.y + (p1.y - p0.y) / 3f).coerceIn(minY, maxY)),
+                    cp2 = Offset(p0.x + (p1.x - p0.x) * 2f / 3f, (p0.y + (p1.y - p0.y) * 2f / 3f).coerceIn(minY, maxY)),
+                    p1 = p1
+                )
+            )
+        }
+
+        val n = points.size
+        val dx = FloatArray(n - 1)
+        val slopes = FloatArray(n - 1)
+        for (i in 0 until n - 1) {
+            val dxi = points[i + 1].x - points[i].x
+            dx[i] = dxi
+            slopes[i] = if (abs(dxi) > 1e-4f) {
+                (points[i + 1].y - points[i].y) / dxi
+            } else {
+                0f
+            }
+        }
+
+        val tangents = FloatArray(n)
+        tangents[0] = slopes[0]
+        tangents[n - 1] = slopes[n - 2]
+        for (i in 1 until n - 1) {
+            val sPrev = slopes[i - 1]
+            val sNext = slopes[i]
+            tangents[i] = if (sPrev * sNext <= 0f) {
+                0f
+            } else {
+                val weighted = (2f * sPrev * sNext) / (sPrev + sNext)
+                weighted.coerceIn(-3f * abs(min(sPrev, sNext)), 3f * abs(max(sPrev, sNext)))
+            }
+        }
+
+        return (0 until n - 1).map { i ->
+            val p0 = points[i]
+            val p1 = points[i + 1]
+            val segmentDx = dx[i]
+            val cp1x = p0.x + segmentDx / 3f
+            val cp1y = (p0.y + tangents[i] * (segmentDx / 3f)).coerceIn(minY, maxY)
+            val cp2x = p1.x - segmentDx / 3f
+            val cp2y = (p1.y - tangents[i + 1] * (segmentDx / 3f)).coerceIn(minY, maxY)
+            CubicSegment(
+                p0 = p0,
+                cp1 = Offset(cp1x, cp1y),
+                cp2 = Offset(cp2x, cp2y),
+                p1 = p1
+            )
+        }
+    }
+
+    fun buildMonotoneCurvePath(
+        points: List<Offset>,
+        minY: Float,
+        maxY: Float
+    ): Path {
+        val path = Path()
+        if (points.isEmpty()) return path
+        path.moveTo(points[0].x, points[0].y)
+        val segments = computeMonotoneCubicSegments(points, minY, maxY)
+        segments.forEach { seg ->
+            path.cubicTo(
+                seg.cp1.x,
+                seg.cp1.y,
+                seg.cp2.x,
+                seg.cp2.y,
+                seg.p1.x,
+                seg.p1.y
+            )
+        }
+        return path
+    }
+
+    fun angularDistanceDeg(a: Float, b: Float): Float {
+        val diff = ((a - b) % 360f + 540f) % 360f - 180f
+        return abs(diff)
+    }
+}
+
 @Composable
-private fun HeroFinancialOverviewCard(
+internal fun HeroFinancialOverviewCard(
     metrics: DashboardMetrics,
     payments: List<PaymentEntity>,
+    collections: List<PaymentCollectionTransactionEntity> = emptyList(),
     currency: String,
     isEn: Boolean,
     colors: AppPalette,
+    isRouteActive: Boolean = true,
     resetTick: Int = 0,
+    referenceTimeMillis: Long? = null,
     onOpenFinancials: () -> Unit
 ) {
     val context = LocalContext.current
+    val layoutDirection = LocalLayoutDirection.current
+    val isRtl = layoutDirection == LayoutDirection.Rtl
+    val timeRefreshSnapshot by TimeStatusRefreshHelper.refreshStateFlow.collectAsStateWithLifecycle()
+
     var selectedPeriod by rememberSaveable { mutableStateOf(HeroIncomePeriod.MONTHLY) }
     var handledPeriodResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
+
     LaunchedEffect(resetTick) {
         if (resetTick != handledPeriodResetTick) {
             handledPeriodResetTick = resetTick
             selectedPeriod = HeroIncomePeriod.MONTHLY
         }
     }
+
     val cleanCurrency = remember(currency) { currency.trim() }
     val (displayCurrencyToken, usesRiyalGlyph) = remember(cleanCurrency, context) {
         CurrencyDisplayHelper.resolveCurrencyBadgeSpec(context, cleanCurrency)
     }
 
-    val snapshot = remember(metrics, payments, selectedPeriod, isEn) {
-        val nowCal = Calendar.getInstance()
+    val snapshot = remember(
+        metrics,
+        payments,
+        collections,
+        selectedPeriod,
+        isEn,
+        timeRefreshSnapshot.sequence,
+        timeRefreshSnapshot.localDateIso,
+        timeRefreshSnapshot.timeZoneId,
+        referenceTimeMillis
+    ) {
+        val timeZone = TimeZone.getDefault()
+        val effectiveNowMillis = referenceTimeMillis ?: System.currentTimeMillis()
+        val nowCal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = effectiveNowMillis
+        }
         val currentYear = nowCal.get(Calendar.YEAR)
         val locale = Locale(if (isEn) "en" else "ar")
-        val dayMonthRaw = SimpleDateFormat("d MMMM", locale).format(Date(nowCal.timeInMillis))
+        val dayMonthRaw = SimpleDateFormat("d MMMM", locale).apply {
+            this.timeZone = timeZone
+        }.format(Date(effectiveNowMillis))
         val dayMonth = Formatters.formatDisplayDigits(dayMonthRaw)
         val yearLabel = Formatters.formatDisplayDigits(currentYear.toString())
 
-        val yearStartMillis = Calendar.getInstance().apply {
-            set(currentYear, Calendar.JANUARY, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        val nextYearStartMillis = Calendar.getInstance().apply {
-            set(currentYear + 1, Calendar.JANUARY, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        val hasRealRecords = payments.isNotEmpty() || collections.isNotEmpty()
+        val computedStats = HeroDashboardStatsCalculator.computePeriodStats(
+            period = selectedPeriod.toDomainPeriod(),
+            payments = payments,
+            collections = collections,
+            nowMillis = effectiveNowMillis,
+            timeZone = timeZone
+        )
 
-        val yearlyCollectedFromPayments = if (payments.isNotEmpty()) {
-            payments.sumOf { payment ->
-                if (payment.statusEnum == PaymentStatus.PAID &&
-                    (payment.paidDateMillis ?: payment.dueDateMillis) in yearStartMillis until nextYearStartMillis
-                ) {
-                    payment.amount
+        val effectiveStats = if (hasRealRecords) {
+            computedStats
+        } else {
+            val fallbackCollected = when (selectedPeriod) {
+                HeroIncomePeriod.WEEKLY -> metrics.weeklyCollected
+                HeroIncomePeriod.MONTHLY -> metrics.monthlyCollected
+                HeroIncomePeriod.YEARLY -> if (metrics.yearlyCollected > 0.0) metrics.yearlyCollected else metrics.monthlyCollected
+            }
+            val fallbackPending = when (selectedPeriod) {
+                HeroIncomePeriod.WEEKLY -> metrics.weeklyDueOrOverdue
+                HeroIncomePeriod.MONTHLY -> metrics.monthlyDueOrOverdue.takeIf { it > 0.0 }
+                    ?: (metrics.totalPending + metrics.totalOverdue)
+                HeroIncomePeriod.YEARLY -> if (metrics.yearlyDueOrOverdue > 0.0) {
+                    metrics.yearlyDueOrOverdue
                 } else {
-                    0.0
+                    metrics.monthlyDueOrOverdue.takeIf { it > 0.0 }
+                        ?: (metrics.totalPending + metrics.totalOverdue)
                 }
             }
-        } else {
-            metrics.totalCollected
+            computedStats.copy(
+                collectedTotal = fallbackCollected,
+                rentCollected = fallbackCollected,
+                pendingAmount = fallbackPending
+            )
         }
 
-        val yearlyDueFromPayments = if (payments.isNotEmpty()) {
-            payments.sumOf { payment ->
-                val isOpen = payment.statusEnum == PaymentStatus.PENDING || payment.statusEnum == PaymentStatus.OVERDUE
-                if (isOpen && (payment.dueDateMillis in yearStartMillis until nextYearStartMillis || payment.statusEnum == PaymentStatus.OVERDUE)) {
-                    payment.amount
-                } else {
-                    0.0
-                }
-            }
-        } else {
-            metrics.totalPending + metrics.totalOverdue
-        }
+        val weekRangeFmt = SimpleDateFormat("d MMM", locale).apply { this.timeZone = timeZone }
+        val weekStartLabel = Formatters.formatDisplayDigits(weekRangeFmt.format(Date(effectiveStats.startMillis)))
+        val weekEndInclusiveMillis = (effectiveStats.endMillis - 1L).coerceAtLeast(effectiveStats.startMillis)
+        val weekEndLabel = Formatters.formatDisplayDigits(weekRangeFmt.format(Date(weekEndInclusiveMillis)))
 
-        val mainAmount: Double
-        val collectedAmount: Double
-        val pendingAmount: Double
         val dateLabel: String
         val progressTitle: String
         val collectedLabel: String
 
-        if (selectedPeriod == HeroIncomePeriod.MONTHLY) {
-            mainAmount = metrics.totalCollected
-            collectedAmount = metrics.monthlyCollected
-            pendingAmount = metrics.totalPending + metrics.totalOverdue
-            dateLabel = if (isEn) "Today, $dayMonth" else "اليوم، $dayMonth"
-            progressTitle = if (isEn) "Monthly Collection Rate" else "نسبة التحصيل الشهري"
-            collectedLabel = if (isEn) "This Month" else "تحصيل هذا الشهر"
-        } else {
-            mainAmount = yearlyCollectedFromPayments
-            collectedAmount = yearlyCollectedFromPayments
-            pendingAmount = yearlyDueFromPayments
-            dateLabel = if (isEn) "This Year, $yearLabel" else "العام الحالي، $yearLabel"
-            progressTitle = if (isEn) "Annual Collection Rate" else "نسبة التحصيل السنوي"
-            collectedLabel = if (isEn) "This Year" else "تحصيل هذا العام"
+        when (selectedPeriod) {
+            HeroIncomePeriod.WEEKLY -> {
+                dateLabel = if (isEn) {
+                    "Week: $weekStartLabel – $weekEndLabel"
+                } else {
+                    "الأسبوع: $weekStartLabel – $weekEndLabel"
+                }
+                progressTitle = if (isEn) "Weekly Collection Rate" else "نسبة التحصيل الأسبوعي"
+                collectedLabel = if (isEn) "This Week" else "تحصيل هذا الأسبوع"
+            }
+            HeroIncomePeriod.MONTHLY -> {
+                dateLabel = if (isEn) "Today, $dayMonth" else "اليوم، $dayMonth"
+                progressTitle = if (isEn) "Monthly Collection Rate" else "نسبة التحصيل الشهري"
+                collectedLabel = if (isEn) "This Month" else "تحصيل هذا الشهر"
+            }
+            HeroIncomePeriod.YEARLY -> {
+                dateLabel = if (isEn) "This Year, $yearLabel" else "العام الحالي، $yearLabel"
+                progressTitle = if (isEn) "Annual Collection Rate" else "نسبة التحصيل السنوي"
+                collectedLabel = if (isEn) "This Year" else "تحصيل هذا العام"
+            }
         }
 
+        val mainAmount = effectiveStats.collectedTotal
+        val collectedAmount = effectiveStats.collectedTotal
+        val pendingAmount = effectiveStats.pendingAmount
         val targetGoal = (mainAmount + pendingAmount).coerceAtLeast(0.0)
         val rawFraction = if (targetGoal > 0.0) {
             (mainAmount / targetGoal).toFloat().coerceIn(0f, 1f)
@@ -990,6 +1421,8 @@ private fun HeroFinancialOverviewCard(
         HeroIncomeSnapshot(
             dateLabel = dateLabel,
             mainAmount = mainAmount,
+            rentAmount = effectiveStats.rentCollected,
+            nonRentAmount = effectiveStats.nonRentCollected,
             progressTitle = progressTitle,
             percentage = percentage,
             progressFraction = rawFraction,
@@ -997,7 +1430,8 @@ private fun HeroFinancialOverviewCard(
             collectedLabel = collectedLabel,
             collectedAmount = collectedAmount,
             pendingLabel = if (isEn) "Due / Overdue" else "مستحق / متأخر",
-            pendingAmount = pendingAmount
+            pendingAmount = pendingAmount,
+            periodStats = effectiveStats
         )
     }
 
@@ -1026,10 +1460,16 @@ private fun HeroFinancialOverviewCard(
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "hero_collection_progress"
     )
-    val chartMorphFactor by animateFloatAsState(
-        targetValue = if (selectedPeriod == HeroIncomePeriod.YEARLY) 1f else 0f,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-        label = "hero_chart_morph"
+
+    val infiniteTransition = rememberInfiniteTransition(label = "hero_radar_sweep")
+    val radarSweepAngleState: State<Float> = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 10000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "hero_radar_angle"
     )
 
     fun smoothAmount(animated: Float, target: Double): Double =
@@ -1054,6 +1494,22 @@ private fun HeroFinancialOverviewCard(
         else -> MaterialTheme.typography.displaySmall.fontSize
     }
 
+    val chartLayout = remember(cardSize, snapshot.periodStats, metrics, cleanCurrency, isRtl, isEn) {
+        if (cardSize.width <= 0 || cardSize.height <= 0) {
+            null
+        } else {
+            HeroChartGeometry.computeLayout(
+                width = cardSize.width.toFloat(),
+                height = cardSize.height.toFloat(),
+                periodStats = snapshot.periodStats,
+                metrics = metrics,
+                currency = cleanCurrency,
+                isRtl = isRtl,
+                isEn = isEn
+            )
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1065,10 +1521,17 @@ private fun HeroFinancialOverviewCard(
             )
             .clip(cardShape)
             .border(1.dp, heroTheme.cardBorder, cardShape)
+            .onSizeChanged { newSize ->
+                if (newSize != cardSize) {
+                    cardSize = newSize
+                }
+            }
     ) {
         HeroFinTechCanvasBackdrop(
             heroTheme = heroTheme,
-            yearlyFactor = chartMorphFactor,
+            chartLayout = chartLayout,
+            selectedPoint = null,
+            radarAngleProvider = { if (isRouteActive) radarSweepAngleState.value else 325f },
             modifier = Modifier.matchParentSize()
         )
 
@@ -1076,7 +1539,7 @@ private fun HeroFinancialOverviewCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .padding(horizontal = 18.dp, vertical = 14.dp)
             ) {
                 // Header: Wallet + Main Total on Start, Frosted Segmented Period Pill on End
                 Row(
@@ -1092,7 +1555,7 @@ private fun HeroFinancialOverviewCard(
                         Box(
                             modifier = Modifier
                                 .padding(top = 2.dp)
-                                .size(40.dp)
+                                .size(38.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(heroTheme.accent.copy(alpha = 0.20f))
                                 .border(
@@ -1119,7 +1582,7 @@ private fun HeroFinancialOverviewCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Row(
                                 verticalAlignment = Alignment.Bottom,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1138,6 +1601,7 @@ private fun HeroFinancialOverviewCard(
                                     modifier = Modifier
                                         .weight(1f, fill = false)
                                         .alignByBaseline()
+                                        .testTag("hero_main_amount")
                                 )
                                 if (displayCurrencyToken.isNotEmpty()) {
                                     val spokenCurrency = if (usesRiyalGlyph) {
@@ -1176,11 +1640,13 @@ private fun HeroFinancialOverviewCard(
                         selectedPeriod = selectedPeriod,
                         dateLabel = snapshot.dateLabel,
                         heroTheme = heroTheme,
-                        onSelectPeriod = { selectedPeriod = it }
+                        onSelectPeriod = { newPeriod ->
+                            selectedPeriod = newPeriod
+                        }
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Collection Rate Progress Bar
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -1257,7 +1723,7 @@ private fun HeroFinancialOverviewCard(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(7.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Box(
                         modifier = Modifier
@@ -1289,7 +1755,7 @@ private fun HeroFinancialOverviewCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // 2-Column Income Breakdown Grid
                 Row(
@@ -1308,6 +1774,7 @@ private fun HeroFinancialOverviewCard(
                         labelColor = heroTheme.subtleTitle.copy(alpha = 0.86f),
                         valueColor = colors.onHero,
                         currencyColor = if (usesRiyalGlyph) heroTheme.accentSoft else heroTheme.subtleTitle.copy(alpha = 0.86f),
+                        valueTestTag = "hero_collected_submetric_value",
                         modifier = Modifier.weight(1f)
                     )
 
@@ -1331,9 +1798,11 @@ private fun HeroFinancialOverviewCard(
                         labelColor = heroTheme.subtleTitle.copy(alpha = 0.86f),
                         valueColor = colors.onHero,
                         currencyColor = if (usesRiyalGlyph) heroTheme.pendingTint else heroTheme.subtleTitle.copy(alpha = 0.86f),
+                        valueTestTag = "hero_pending_submetric_value",
                         modifier = Modifier.weight(1f)
                     )
                 }
+
             }
 
             // Darker Theme-Tinted Translucent Footer Action Strip
@@ -1344,9 +1813,10 @@ private fun HeroFinancialOverviewCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .background(heroTheme.footerBg)
                     .clickable(onClick = onOpenFinancials)
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
                     .testTag("hero_view_financials"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1610,7 +2080,7 @@ private fun HeroPeriodSelectorPill(
         Column(
             modifier = Modifier
                 .width(IntrinsicSize.Max)
-                .widthIn(min = 112.dp)
+                .widthIn(min = 128.dp)
                 .padding(4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1618,6 +2088,15 @@ private fun HeroPeriodSelectorPill(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                HeroPeriodChip(
+                    label = tr("أسبوعي", "Weekly"),
+                    isSelected = selectedPeriod == HeroIncomePeriod.WEEKLY,
+                    accentColor = heroTheme.accent,
+                    activeTextColor = heroTheme.pillActiveText,
+                    inactiveTextColor = heroTheme.accentTint.copy(alpha = 0.72f),
+                    testTag = "hero_period_weekly",
+                    onClick = { onSelectPeriod(HeroIncomePeriod.WEEKLY) }
+                )
                 HeroPeriodChip(
                     label = tr("شهري", "Monthly"),
                     isSelected = selectedPeriod == HeroIncomePeriod.MONTHLY,
@@ -1705,7 +2184,7 @@ private fun HeroPeriodChip(
             .border(1.dp, borderColor, RoundedCornerShape(8.dp))
             .clickable(role = Role.Tab, onClick = onClick)
             .semantics { selected = isSelected }
-            .padding(horizontal = 11.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
@@ -1715,6 +2194,7 @@ private fun HeroPeriodChip(
             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
             color = textColor,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1723,7 +2203,9 @@ private fun HeroPeriodChip(
 @Composable
 private fun HeroFinTechCanvasBackdrop(
     heroTheme: HeroThemeColors,
-    yearlyFactor: Float,
+    chartLayout: HeroChartLayout?,
+    selectedPoint: HeroPointSelection?,
+    radarAngleProvider: () -> Float,
     modifier: Modifier = Modifier
 ) {
     val gradStart = heroTheme.gradStart
@@ -1743,25 +2225,25 @@ private fun HeroFinTechCanvasBackdrop(
             )
             val sx = size.width / 380f
             val sy = size.height / 240f
-            val unit = minOf(sx, sy)
-
+            val unit = min(sx, sy).coerceAtLeast(0.5f)
             val gridStep = 20f * unit
             val gridColor = accentPrimary.copy(alpha = 0.045f)
-            val radarCenter = Offset(110f * sx, 65f * sy)
+
+            val radarCenter = chartLayout?.radarCenter ?: Offset(size.width * 0.26f, size.height * 0.21f)
+            val sweepRadius = chartLayout?.radarMaxRadius ?: min(size.height * 0.36f, size.width * 0.26f)
             val radarGlowBrush = Brush.radialGradient(
                 colors = listOf(
-                    accentPrimary.copy(alpha = 0.095f),
+                    accentPrimary.copy(alpha = 0.11f),
                     Color.Transparent
                 ),
                 center = radarCenter,
-                radius = 130f * unit
+                radius = sweepRadius * 1.25f
             )
             val dashedRingEffect = PathEffect.dashPathEffect(floatArrayOf(4f * unit, 4f * unit))
             val dashedRingStroke1 = Stroke(width = 1f, pathEffect = dashedRingEffect)
             val dashedRingStroke2 = Stroke(width = 0.8f, pathEffect = dashedRingEffect)
             val ringStroke1 = Stroke(width = 1f)
 
-            val sweepRadius = 110f * unit
             val conePath = Path().apply {
                 moveTo(radarCenter.x, radarCenter.y)
                 val startRad = (-32.0) * PI / 180.0
@@ -1777,8 +2259,8 @@ private fun HeroFinTechCanvasBackdrop(
             }
             val coneBrush = Brush.radialGradient(
                 colors = listOf(
-                    accentSoft.copy(alpha = 0.09f),
-                    accentPrimary.copy(alpha = 0.02f),
+                    accentSoft.copy(alpha = 0.14f),
+                    accentPrimary.copy(alpha = 0.03f),
                     Color.Transparent
                 ),
                 center = radarCenter,
@@ -1786,80 +2268,63 @@ private fun HeroFinTechCanvasBackdrop(
             )
             val sweepLineBrush = Brush.linearGradient(
                 colors = listOf(
-                    accentTint.copy(alpha = 0.14f),
-                    accentPrimary.copy(alpha = 0.02f)
+                    accentTint.copy(alpha = 0.22f),
+                    accentPrimary.copy(alpha = 0.03f)
                 ),
                 start = radarCenter,
                 end = Offset(radarCenter.x + sweepRadius, radarCenter.y)
             )
 
-            val blips = listOf(
-                Triple(65f, 0.0, accentPrimary),
-                Triple(65f, 45.0, pendingAccent),
-                Triple(65f, 90.0, accentSoft),
-                Triple(50f, 180.0, pendingAccent),
-                Triple(105f, 340.0, accentSoft)
-            ).map { (dist, deg, blipColor) ->
-                val rad = deg * PI / 180.0
-                val bx = radarCenter.x + (cos(rad) * dist * unit).toFloat()
-                val by = radarCenter.y + (sin(rad) * dist * unit).toFloat()
-                Offset(bx, by) to blipColor
-            }
+            val collectedOffsets = chartLayout?.points?.map { it.collectedOffset }.orEmpty()
+            val pendingOffsets = chartLayout?.points?.map { it.pendingOffset }.orEmpty()
+            val plotTop = chartLayout?.plotTop ?: (size.height * 0.38f)
+            val plotBottom = chartLayout?.plotBottom ?: (size.height * 0.69f)
+            val plotLeft = chartLayout?.plotLeft ?: (size.width * 0.06f)
+            val plotRight = chartLayout?.plotRight ?: (size.width * 0.94f)
 
-            fun mx(m: Float, y: Float): Float = (m + (y - m) * yearlyFactor) * sx
-            fun my(m: Float, y: Float): Float = (m + (y - m) * yearlyFactor) * sy
-
-            val collectedLinePath = Path().apply {
-                moveTo(0f, my(170f, 185f))
-                cubicTo(
-                    mx(60f, 70f), my(160f, 130f),
-                    mx(110f, 140f), my(135f, 85f),
-                    mx(170f, 210f), my(120f, 55f)
-                )
-                cubicTo(
-                    mx(230f, 270f), my(105f, 38f),
-                    mx(290f, 330f), my(85f, 30f),
-                    size.width, my(75f, 25f)
-                )
-            }
+            val collectedLinePath = HeroChartGeometry.buildMonotoneCurvePath(
+                points = collectedOffsets,
+                minY = plotTop,
+                maxY = plotBottom
+            )
             val collectedAreaPath = Path().apply {
-                addPath(collectedLinePath)
-                lineTo(size.width, size.height)
-                lineTo(0f, size.height)
-                close()
+                if (collectedOffsets.size >= 2) {
+                    addPath(collectedLinePath)
+                    lineTo(collectedOffsets.last().x, plotBottom)
+                    lineTo(collectedOffsets.first().x, plotBottom)
+                    close()
+                }
             }
             val collectedAreaBrush = Brush.verticalGradient(
                 colors = listOf(
-                    accentPrimary.copy(alpha = 0.115f),
-                    accentPrimary.copy(alpha = 0.03f),
+                    accentPrimary.copy(alpha = 0.14f),
+                    accentPrimary.copy(alpha = 0.025f),
                     Color.Transparent
-                )
+                ),
+                startY = plotTop,
+                endY = plotBottom
             )
 
-            val pendingLinePath = Path().apply {
-                moveTo(0f, my(195f, 192f))
-                cubicTo(
-                    mx(65f, 80f), my(190f, 175f),
-                    mx(120f, 150f), my(175f, 162f),
-                    mx(190f, 220f), my(165f, 142f)
-                )
-                cubicTo(
-                    mx(260f, 280f), my(155f, 128f),
-                    mx(310f, 330f), my(148f, 118f),
-                    size.width, my(135f, 108f)
-                )
-            }
+            val pendingLinePath = HeroChartGeometry.buildMonotoneCurvePath(
+                points = pendingOffsets,
+                minY = plotTop,
+                maxY = plotBottom
+            )
             val pendingAreaPath = Path().apply {
-                addPath(pendingLinePath)
-                lineTo(size.width, size.height)
-                lineTo(0f, size.height)
-                close()
+                if (pendingOffsets.size >= 2) {
+                    addPath(pendingLinePath)
+                    lineTo(pendingOffsets.last().x, plotBottom)
+                    lineTo(pendingOffsets.first().x, plotBottom)
+                    close()
+                }
             }
             val pendingAreaBrush = Brush.verticalGradient(
                 colors = listOf(
-                    pendingAccent.copy(alpha = 0.07f),
+                    pendingAccent.copy(alpha = 0.075f),
                     Color.Transparent
-                )
+                ),
+                startY = plotTop,
+                endY = plotBottom
             )
             val pendingLineStroke = Stroke(
                 width = 1.6f * unit,
@@ -1870,17 +2335,10 @@ private fun HeroFinTechCanvasBackdrop(
                 width = 2.1f * unit,
                 cap = StrokeCap.Round
             )
-            val gaugeX = mx(290f, 330f)
-            val collectedPeakY = my(85f, 30f)
-            val pendingPeakY = my(148f, 118f)
-            val midDot = Offset(mx(170f, 210f), my(120f, 55f))
-            val pendingPeak = Offset(gaugeX, pendingPeakY)
-            val collectedPeak = Offset(gaugeX, collectedPeakY)
             val gaugeDashEffect = PathEffect.dashPathEffect(floatArrayOf(3f * unit, 3.5f * unit))
-            val blipStroke = Stroke(width = 0.8f * unit)
-            val midDotStroke = Stroke(width = 0.9f * unit)
-            val pendingPeakStroke = Stroke(width = 1f * unit)
-            val collectedPeakStroke = Stroke(width = 1.1f * unit)
+            val blipStroke = Stroke(width = 0.9f * unit)
+            val dotOutlineStroke = Stroke(width = 1.0f * unit)
+            val selectedStroke = Stroke(width = 1.4f * unit)
 
             onDrawBehind {
                 drawRect(brush = baseBrush)
@@ -1898,20 +2356,32 @@ private fun HeroFinTechCanvasBackdrop(
                     }
                 }
 
+                // Radar concentric rings & crosshairs centered behind the period/date pill
                 drawCircle(
                     brush = radarGlowBrush,
                     center = radarCenter,
-                    radius = 130f * unit
+                    radius = sweepRadius * 1.25f
                 )
-                drawCircle(color = accentPrimary.copy(alpha = 0.08f), radius = 30f * unit, center = radarCenter, style = ringStroke1)
-                drawCircle(color = accentSoft.copy(alpha = 0.07f), radius = 65f * unit, center = radarCenter, style = dashedRingStroke1)
-                drawCircle(color = accentPrimary.copy(alpha = 0.055f), radius = 105f * unit, center = radarCenter, style = ringStroke1)
-                drawCircle(color = accentPrimary.copy(alpha = 0.04f), radius = 145f * unit, center = radarCenter, style = dashedRingStroke2)
+                drawCircle(color = accentPrimary.copy(alpha = 0.085f), radius = sweepRadius * 0.35f, center = radarCenter, style = ringStroke1)
+                drawCircle(color = accentSoft.copy(alpha = 0.075f), radius = sweepRadius * 0.65f, center = radarCenter, style = dashedRingStroke1)
+                drawCircle(color = accentPrimary.copy(alpha = 0.06f), radius = sweepRadius * 0.95f, center = radarCenter, style = ringStroke1)
+                drawCircle(color = accentPrimary.copy(alpha = 0.045f), radius = sweepRadius * 1.20f, center = radarCenter, style = dashedRingStroke2)
 
-                drawLine(color = accentSoft.copy(alpha = 0.055f), start = Offset(0f, radarCenter.y), end = Offset(250f * sx, radarCenter.y), strokeWidth = 0.8f)
-                drawLine(color = accentSoft.copy(alpha = 0.055f), start = Offset(radarCenter.x, 0f), end = Offset(radarCenter.x, 190f * sy), strokeWidth = 0.8f)
+                drawLine(
+                    color = accentSoft.copy(alpha = 0.065f),
+                    start = Offset(max(6f * unit, radarCenter.x - sweepRadius * 1.15f), radarCenter.y),
+                    end = Offset(min(size.width - 6f * unit, radarCenter.x + sweepRadius * 1.15f), radarCenter.y),
+                    strokeWidth = 0.8f
+                )
+                drawLine(
+                    color = accentSoft.copy(alpha = 0.065f),
+                    start = Offset(radarCenter.x, max(6f * unit, radarCenter.y - sweepRadius * 1.15f)),
+                    end = Offset(radarCenter.x, min(size.height - 6f * unit, radarCenter.y + sweepRadius * 1.15f)),
+                    strokeWidth = 0.8f
+                )
 
-                rotate(degrees = 325f, pivot = radarCenter) {
+                val activeSweepDeg = radarAngleProvider()
+                rotate(degrees = activeSweepDeg, pivot = radarCenter) {
                     drawPath(path = conePath, brush = coneBrush)
                     drawLine(
                         brush = sweepLineBrush,
@@ -1922,36 +2392,202 @@ private fun HeroFinTechCanvasBackdrop(
                     )
                 }
 
-                drawCircle(color = accentSoft.copy(alpha = 0.18f), radius = 2.5f * unit, center = radarCenter)
-                blips.forEach { (center, blipColor) ->
-                    drawCircle(color = blipColor.copy(alpha = 0.16f), radius = 2.3f * unit, center = center)
-                    drawCircle(color = blipColor.copy(alpha = 0.12f), radius = 5.2f * unit, center = center, style = blipStroke)
+                drawCircle(color = accentSoft.copy(alpha = 0.24f), radius = 2.6f * unit, center = radarCenter)
+
+                // Radar signal blips remain calm and pulse strictly when the sweep beam passes over them
+                chartLayout?.radarNodes?.forEach { node ->
+                    val blipColor = if (node.isPendingAccent) pendingAccent else accentSoft
+                    val trailLagDeg = ((activeSweepDeg - node.angleDeg) % 360f + 360f) % 360f
+                    val sweepBoost = when {
+                        trailLagDeg <= 26f -> {
+                            val decay = (26f - trailLagDeg) / 26f
+                            decay * decay
+                        }
+                        trailLagDeg >= 358f -> (trailLagDeg - 358f) / 2f
+                        else -> 0f
+                    }
+                    val isSelected = selectedPoint is HeroPointSelection.RadarSignal && selectedPoint.index == node.index
+                    val coreRadius = (if (isSelected) 4.2f else 2.4f + 1.8f * sweepBoost) * unit
+                    val ringRadius = (if (isSelected) 8.5f else 5.0f + 3.4f * sweepBoost) * unit
+                    drawCircle(
+                        color = blipColor.copy(alpha = if (isSelected) 0.72f else 0.16f + 0.56f * sweepBoost),
+                        radius = coreRadius,
+                        center = node.center
+                    )
+                    drawCircle(
+                        color = blipColor.copy(alpha = if (isSelected) 0.65f else 0.10f + 0.44f * sweepBoost),
+                        radius = ringRadius,
+                        center = node.center,
+                        style = if (isSelected) selectedStroke else blipStroke
+                    )
                 }
 
-                drawPath(path = collectedAreaPath, brush = collectedAreaBrush)
-                drawPath(path = pendingAreaPath, brush = pendingAreaBrush)
-                drawPath(path = pendingLinePath, color = pendingAccent.copy(alpha = 0.28f), style = pendingLineStroke)
-                drawPath(path = collectedLinePath, color = accentPrimary.copy(alpha = 0.34f), style = collectedLineStroke)
+                // Real data-driven chart curves & plotted points
+                if (collectedOffsets.size >= 2) {
+                    drawPath(path = collectedAreaPath, brush = collectedAreaBrush)
+                    drawPath(path = pendingAreaPath, brush = pendingAreaBrush)
+                    drawPath(
+                        path = pendingLinePath,
+                        color = pendingAccent.copy(alpha = 0.32f),
+                        style = pendingLineStroke
+                    )
+                    drawPath(
+                        path = collectedLinePath,
+                        color = accentPrimary.copy(alpha = 0.42f),
+                        style = collectedLineStroke
+                    )
+                }
 
-                drawLine(
-                    color = accentSoft.copy(alpha = 0.20f),
-                    start = Offset(gaugeX, collectedPeakY),
-                    end = Offset(gaugeX, 200f * sy),
-                    strokeWidth = 1f * unit,
-                    pathEffect = gaugeDashEffect
-                )
+                val selectedBucketIdx = (selectedPoint as? HeroPointSelection.ChartBucket)?.index
+                val gaugePoint = when {
+                    selectedBucketIdx != null -> chartLayout?.points?.getOrNull(selectedBucketIdx)
+                    chartLayout != null && chartLayout.peakIndex >= 0 -> chartLayout.points.getOrNull(chartLayout.peakIndex)
+                    else -> null
+                }
+                if (gaugePoint != null && gaugePoint.collectedOffset.y < plotBottom - 1f) {
+                    drawLine(
+                        color = accentSoft.copy(alpha = 0.26f),
+                        start = gaugePoint.collectedOffset,
+                        end = Offset(gaugePoint.collectedOffset.x, plotBottom),
+                        strokeWidth = 1f * unit,
+                        pathEffect = gaugeDashEffect
+                    )
+                }
 
-                drawCircle(color = accentTint.copy(alpha = 0.32f), radius = 2.8f * unit, center = midDot)
-                drawCircle(color = accentPrimary.copy(alpha = 0.40f), radius = 2.8f * unit, center = midDot, style = midDotStroke)
-
-                drawCircle(color = pendingAccent.copy(alpha = 0.38f), radius = 3.5f * unit, center = pendingPeak)
-                drawCircle(color = Color.White.copy(alpha = 0.35f), radius = 3.5f * unit, center = pendingPeak, style = pendingPeakStroke)
-
-                drawCircle(color = accentPrimary.copy(alpha = 0.45f), radius = 4f * unit, center = collectedPeak)
-                drawCircle(color = Color.White.copy(alpha = 0.42f), radius = 4f * unit, center = collectedPeak, style = collectedPeakStroke)
+                chartLayout?.points?.forEach { pt ->
+                    val isPointSelected = selectedBucketIdx == pt.index
+                    if (pt.pendingValue > 0.0) {
+                        drawCircle(
+                            color = pendingAccent.copy(alpha = if (isPointSelected) 0.62f else 0.40f),
+                            radius = (if (isPointSelected) 3.8f else 3.0f) * unit,
+                            center = pt.pendingOffset
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.38f),
+                            radius = (if (isPointSelected) 3.8f else 3.0f) * unit,
+                            center = pt.pendingOffset,
+                            style = dotOutlineStroke
+                        )
+                    }
+                    val collectedRadius = when {
+                        isPointSelected -> 4.8f
+                        pt.isPeak -> 4.0f
+                        else -> 3.0f
+                    } * unit
+                    drawCircle(
+                        color = accentPrimary.copy(alpha = if (isPointSelected || pt.isPeak) 0.68f else 0.44f),
+                        radius = collectedRadius,
+                        center = pt.collectedOffset
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = if (isPointSelected) 0.78f else 0.42f),
+                        radius = collectedRadius,
+                        center = pt.collectedOffset,
+                        style = if (isPointSelected) selectedStroke else dotOutlineStroke
+                    )
+                    if (isPointSelected) {
+                        drawCircle(
+                            color = accentSoft.copy(alpha = 0.45f),
+                            radius = 8.5f * unit,
+                            center = pt.collectedOffset,
+                            style = selectedStroke
+                        )
+                    }
+                }
             }
         }
     )
+}
+
+@Composable
+private fun HeroSubMetric(
+    label: String,
+    amountText: String,
+    currencyText: String,
+    usesSaudiRiyalGlyph: Boolean,
+    icon: ImageVector,
+    iconTint: Color,
+    badgeBg: Color,
+    badgeBorder: Color,
+    labelColor: Color,
+    valueColor: Color,
+    currencyColor: Color,
+    valueTestTag: String? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(badgeBg)
+                .border(1.dp, badgeBorder, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val subAmountStyle = MaterialTheme.typography.titleSmall
+                Text(
+                    text = amountText,
+                    style = subAmountStyle,
+                    fontWeight = FontWeight.Bold,
+                    color = valueColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .alignByBaseline()
+                        .let { m -> if (valueTestTag != null) m.testTag(valueTestTag) else m }
+                )
+                if (currencyText.isNotEmpty()) {
+                    val spokenCurrency = if (usesSaudiRiyalGlyph) tr("ريال سعودي", "SAR") else currencyText
+                    Text(
+                        text = currencyText,
+                        style = if (usesSaudiRiyalGlyph) {
+                            subAmountStyle.copy(
+                                fontFamily = SaudiRiyalFontFamily,
+                                fontSize = subAmountStyle.fontSize * 1.25f,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            MaterialTheme.typography.labelMedium
+                        },
+                        fontWeight = if (usesSaudiRiyalGlyph) FontWeight.Bold else FontWeight.Medium,
+                        color = currencyColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .alignByBaseline()
+                            .semantics { contentDescription = spokenCurrency }
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

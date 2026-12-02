@@ -1112,29 +1112,32 @@ class PropertyRepository(
     }
 
     suspend fun renewTenantContract(tenant: TenantEntity, newEndMillis: Long, newRentAmount: Double) {
+        if (newRentAmount <= 0.0 || newEndMillis < tenant.leaseStartMillis) return
         database.withTransaction {
-            val updated = tenant.copy(
+            val now = System.currentTimeMillis()
+            val prevTenant = tenantDao.getTenantById(tenant.id) ?: tenant
+            val updated = prevTenant.copy(
                 leaseEndMillis = newEndMillis,
                 rentAmount = newRentAmount,
                 isActive = true,
                 evictionReason = "",
                 evictedAtMillis = null,
-                isManuallyEdited = tenant.isManuallyEdited || tenant.sourceSystem == "MICROSOFT_TODO"
+                isManuallyEdited = prevTenant.isManuallyEdited || prevTenant.sourceSystem == "MICROSOFT_TODO"
             )
             tenantDao.updateTenant(updated)
-            tenant.allUnitIds.forEach { unitId ->
+            updated.allUnitIds.forEach { unitId ->
                 val target = unitDao.getUnitById(unitId)
                 if (target != null && target.statusEnum != UnitStatus.NOT_ELIGIBLE) {
                     unitDao.updateUnitStatus(unitId, UnitStatus.OCCUPIED.name)
                 }
             }
 
-            val existingSchedules = paymentScheduleDao.getSchedulesForTenantOnce(tenant.id)
+            val existingSchedules = paymentScheduleDao.getSchedulesForTenantOnce(updated.id)
             val targetSchedule = existingSchedules.firstOrNull { it.isActive } ?: existingSchedules.firstOrNull()
             if (targetSchedule != null) {
                 val existingInstallments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
-                val unit = tenant.unitId?.let { unitDao.getUnitById(it) }
-                val prop = (tenant.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
+                val unit = updated.unitId?.let { unitDao.getUnitById(it) }
+                val prop = (updated.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
                 val outcome = ContractScheduleLifecycleEngine.modifyOrRenewSchedule(
                     existingSchedule = targetSchedule.toDomain(),
                     existingInstallments = existingInstallments.map { it.toDomain() },
@@ -1144,14 +1147,14 @@ class PropertyRepository(
                     reason = "Contract renewed via AqarPlus",
                     tenantNameSnapshot = updated.fullName,
                     propertyNameSnapshot = prop?.name ?: "",
-                    unitNumberSnapshot = unit?.unitNumber ?: ""
+                    unitNumberSnapshot = unit?.unitNumber ?: "",
+                    nowMillis = now
                 )
                 if (outcome is ScheduleModificationOutcome.Success) {
                     val updatedScheduleEntity = outcome.updatedSchedule.toEntity().copy(id = targetSchedule.id)
                     paymentScheduleDao.updateSchedule(updatedScheduleEntity)
                     val existingByKey = existingInstallments.associateBy { it.installmentKey }
                     val resultingKeys = outcome.resultingInstallments.mapTo(mutableSetOf()) { it.installmentKey }
-                    val now = System.currentTimeMillis()
                     for (existingInst in existingInstallments) {
                         if (existingInst.installmentKey !in resultingKeys &&
                             existingInst.collectedHalalas == 0L &&
@@ -1181,7 +1184,61 @@ class PropertyRepository(
                         }
                     }
                     contractScheduleAuditDao.insertAuditLog(outcome.auditEntry.toEntity(resolvedScheduleId = targetSchedule.id))
+                } else if (targetSchedule.cycle == PaymentCycle.CUSTOM.name) {
+                    val newVersion = targetSchedule.version + 1
+                    val newRentHalalas = MoneyHalala.toHalalas(newRentAmount)
+                    paymentScheduleDao.updateSchedule(
+                        targetSchedule.copy(
+                            leaseEndMillis = newEndMillis,
+                            baseAmountHalalas = newRentHalalas,
+                            isActive = true,
+                            version = newVersion,
+                            updatedAtMillis = now
+                        )
+                    )
+                    val prevEndIso = RiyadhDate.fromEpochMillis(targetSchedule.leaseEndMillis).toIsoDate()
+                    val newEndIso = RiyadhDate.fromEpochMillis(newEndMillis).toIsoDate()
+                    contractScheduleAuditDao.insertAuditLog(
+                        ContractScheduleAuditLogEntity(
+                            auditKey = "AUDIT:${targetSchedule.scheduleKey}:CUSTOM_RENEW:v$newVersion:$now",
+                            scheduleId = targetSchedule.id,
+                            tenantId = updated.id,
+                            scheduleKey = targetSchedule.scheduleKey,
+                            actionType = "MODIFY_OR_RENEW",
+                            reason = "Contract renewed via AqarPlus",
+                            previousValuesSummary = "cycle=${targetSchedule.cycle},rentHalalas=${targetSchedule.baseAmountHalalas},end=$prevEndIso,totalHalalas=${targetSchedule.totalScheduledHalalas}",
+                            newValuesSummary = "cycle=${targetSchedule.cycle},rentHalalas=$newRentHalalas,end=$newEndIso,totalHalalas=${targetSchedule.totalScheduledHalalas}",
+                            recalculatedInstallmentsCount = 0,
+                            preservedPaidCount = existingInstallments.count { it.status == InstallmentStatus.PAID.name },
+                            preservedPartialCount = existingInstallments.count { it.status == InstallmentStatus.PARTIALLY_PAID.name },
+                            cancelledInstallmentsCount = 0,
+                            createdAtMillis = now
+                        )
+                    )
                 }
+            } else {
+                val prevEndIso = RiyadhDate.fromEpochMillis(prevTenant.leaseEndMillis).toIsoDate()
+                val newEndIso = RiyadhDate.fromEpochMillis(newEndMillis).toIsoDate()
+                val prevRentHalalas = MoneyHalala.toHalalas(prevTenant.rentAmount.coerceAtLeast(0.0))
+                val newRentHalalas = MoneyHalala.toHalalas(newRentAmount)
+                val scheduleKey = "TENANT_${updated.id}"
+                contractScheduleAuditDao.insertAuditLog(
+                    ContractScheduleAuditLogEntity(
+                        auditKey = "AUDIT:$scheduleKey:LEGACY_RENEW:$now",
+                        scheduleId = null,
+                        tenantId = updated.id,
+                        scheduleKey = scheduleKey,
+                        actionType = "MODIFY_OR_RENEW",
+                        reason = "Contract renewed via AqarPlus",
+                        previousValuesSummary = "cycle=${prevTenant.cycleEnum.name},rentHalalas=$prevRentHalalas,end=$prevEndIso,totalHalalas=0",
+                        newValuesSummary = "cycle=${updated.cycleEnum.name},rentHalalas=$newRentHalalas,end=$newEndIso,totalHalalas=0",
+                        recalculatedInstallmentsCount = 0,
+                        preservedPaidCount = 0,
+                        preservedPartialCount = 0,
+                        cancelledInstallmentsCount = 0,
+                        createdAtMillis = now
+                    )
+                )
             }
         }
     }

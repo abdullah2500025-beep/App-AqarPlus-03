@@ -8,6 +8,7 @@ import com.example.data.local.NotificationCategory
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
+import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
@@ -26,8 +27,125 @@ data class ScheduledNotificationItem(
     val body: String,
     val triggerAtMillis: Long,
     val targetRoute: String,
-    val targetEntityId: Long? = null
+    val targetEntityId: Long? = null,
+    val tenantId: Long? = null,
+    val installmentId: Long? = null,
+    val paymentId: Long? = null
 )
+
+data class NotificationDeepLinkRequest(
+    val navRoute: String? = null,
+    val dedupKey: String? = null,
+    val category: String? = null,
+    val targetEntityId: Long? = null,
+    val tenantId: Long? = null,
+    val installmentId: Long? = null,
+    val paymentId: Long? = null
+)
+
+data class NotificationDeepLinkResult(
+    val route: String,
+    val redirectedFromDeletedEntity: Boolean = false
+)
+
+object NotificationDeepLinkResolver {
+
+    fun resolve(
+        request: NotificationDeepLinkRequest,
+        tenants: List<TenantEntity>,
+        payments: List<PaymentEntity>,
+        scheduledInstallments: List<ScheduledInstallmentEntity>,
+        units: List<UnitEntity>
+    ): NotificationDeepLinkResult {
+        val rawRoute = request.navRoute?.trim()?.takeIf { it.isNotEmpty() }
+        val categoryEnum = request.category?.let { raw ->
+            NotificationCategory.entries.find { it.name == raw }
+        }
+        val routeTenantId = rawRoute
+            ?.takeIf { it.startsWith("tenant_detail/") }
+            ?.removePrefix("tenant_detail/")
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+        val routeUnitId = rawRoute
+            ?.takeIf { it.startsWith("unit_detail/") }
+            ?.removePrefix("unit_detail/")
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+
+        val tenantIds = tenants.asSequence().map { it.id }.toHashSet()
+        val unitIds = units.asSequence().map { it.id }.toHashSet()
+
+        if (routeUnitId != null && categoryEnum != NotificationCategory.RENT_PAYMENT && request.tenantId == null && request.paymentId == null) {
+            return if (routeUnitId in unitIds) {
+                NotificationDeepLinkResult(NavRoutes.unitDetail(routeUnitId))
+            } else {
+                NotificationDeepLinkResult(NavRoutes.PROPERTIES, redirectedFromDeletedEntity = true)
+            }
+        }
+
+        val hasAnyEntityId = request.tenantId != null ||
+            request.paymentId != null ||
+            request.installmentId != null ||
+            request.targetEntityId != null ||
+            routeTenantId != null
+
+        // Preserve explicit non-tenant destinations such as test notifications (DASHBOARD with no IDs),
+        // CONTRACTS_ARCHIVE (unless explicitly targeting a tenant_detail route), CALENDAR_TASKS,
+        // and maintenance expense items on FINANCIALS.
+        if (categoryEnum == NotificationCategory.CONTRACT_EXPIRY && routeTenantId == null) {
+            return NotificationDeepLinkResult(rawRoute ?: NavRoutes.CONTRACTS_ARCHIVE)
+        }
+        if (categoryEnum == NotificationCategory.TASK_REMINDER && routeTenantId == null) {
+            return NotificationDeepLinkResult(rawRoute ?: NavRoutes.CALENDAR_TASKS)
+        }
+        if (categoryEnum == NotificationCategory.MAINTENANCE && routeTenantId == null && request.paymentId == null && request.installmentId == null && request.tenantId == null) {
+            return NotificationDeepLinkResult(rawRoute ?: NavRoutes.FINANCIALS)
+        }
+        if (!hasAnyEntityId && rawRoute != null) {
+            return NotificationDeepLinkResult(rawRoute)
+        }
+
+        val isPaymentOrTenantIntent = routeTenantId != null ||
+            categoryEnum == NotificationCategory.RENT_PAYMENT ||
+            request.paymentId != null ||
+            request.installmentId != null ||
+            request.tenantId != null
+
+        if (isPaymentOrTenantIntent) {
+            val lookupPaymentId = request.paymentId?.takeIf { it > 0L }
+                ?: request.targetEntityId?.takeIf { it > 0L && (categoryEnum == NotificationCategory.RENT_PAYMENT || rawRoute == NavRoutes.FINANCIALS) }
+            val matchedPayment = lookupPaymentId?.let { pid -> payments.find { it.id == pid } }
+
+            val lookupInstallmentId = request.installmentId?.takeIf { it > 0L }
+                ?: matchedPayment?.installmentId?.takeIf { it > 0L }
+            val matchedInstallment = lookupInstallmentId?.let { iid -> scheduledInstallments.find { it.id == iid } }
+
+            val candidateTenantId = matchedPayment?.tenantId?.takeIf { it > 0L }
+                ?: matchedInstallment?.tenantId?.takeIf { it > 0L }
+                ?: request.tenantId?.takeIf { it > 0L }
+                ?: routeTenantId
+
+            if (candidateTenantId != null) {
+                return if (candidateTenantId in tenantIds) {
+                    NotificationDeepLinkResult(NavRoutes.tenantDetail(candidateTenantId))
+                } else {
+                    val historicalDestination = if (categoryEnum == NotificationCategory.CONTRACT_EXPIRY) {
+                        NavRoutes.CONTRACTS_ARCHIVE
+                    } else {
+                        NavRoutes.FINANCIALS
+                    }
+                    NotificationDeepLinkResult(historicalDestination, redirectedFromDeletedEntity = true)
+                }
+            }
+
+            if (request.paymentId != null || request.installmentId != null || (categoryEnum == NotificationCategory.RENT_PAYMENT && request.targetEntityId != null)) {
+                return NotificationDeepLinkResult(NavRoutes.FINANCIALS, redirectedFromDeletedEntity = true)
+            }
+        }
+
+        return NotificationDeepLinkResult(rawRoute ?: NavRoutes.DASHBOARD)
+    }
+}
 
 data class NotificationPlan(
     val dueItems: List<ScheduledNotificationItem>,
@@ -95,6 +213,7 @@ object NotificationPlanner {
         val lang = settings.languageCode
         val isEn = lang == "en"
         val propertyById = properties.associateBy { it.id }
+        val existingTenantIds = tenants.asSequence().map { it.id }.toHashSet()
 
         // 1. Rent & Payment Dues (Upcoming, Due Today, Overdue)
         if (settings.notifyRentDue) {
@@ -112,6 +231,13 @@ object NotificationPlanner {
                     val formattedAmount = Formatters.formatAmount(payment.amount, currency)
                     val formattedDueDate = Formatters.formatDate(payment.dueDateMillis)
                     val categoryLabel = payment.categoryEnum.localizedLabel(lang)
+                    val paymentTenantId = payment.tenantId?.takeIf { it > 0L }
+                    val paymentInstallmentId = payment.installmentId?.takeIf { it > 0L }
+                    val paymentTargetRoute = if (paymentTenantId != null && paymentTenantId in existingTenantIds) {
+                        NavRoutes.tenantDetail(paymentTenantId)
+                    } else {
+                        NavRoutes.FINANCIALS
+                    }
 
                     // Overdue check (status marked OVERDUE OR calendar day is strictly before today)
                     if (payment.statusEnum == PaymentStatus.OVERDUE || dueDate < todayDate) {
@@ -132,8 +258,11 @@ object NotificationPlanner {
                                     "مستحق $categoryLabel بمبلغ $formattedAmount$unitTag$propTag • تاريخ الاستحقاق $formattedDueDate (متأخر $daysOverdue يوم)"
                                 },
                                 triggerAtMillis = trigger,
-                                targetRoute = NavRoutes.FINANCIALS,
-                                targetEntityId = payment.id
+                                targetRoute = paymentTargetRoute,
+                                targetEntityId = payment.id,
+                                tenantId = paymentTenantId,
+                                installmentId = paymentInstallmentId,
+                                paymentId = payment.id
                             )
                         )
                         // Next reminder cycle for ongoing overdue debt
@@ -150,8 +279,11 @@ object NotificationPlanner {
                                     "ما زالت دفعة $categoryLabel بقيمة $formattedAmount$unitTag غير مسددة منذ $formattedDueDate"
                                 },
                                 triggerAtMillis = atHourOfDay(nextBucketDayStart, reminderHour),
-                                targetRoute = NavRoutes.FINANCIALS,
-                                targetEntityId = payment.id
+                                targetRoute = paymentTargetRoute,
+                                targetEntityId = payment.id,
+                                tenantId = paymentTenantId,
+                                installmentId = paymentInstallmentId,
+                                paymentId = payment.id
                             )
                         )
                     } else {
@@ -173,8 +305,11 @@ object NotificationPlanner {
                                             "${payment.tenantNameSnapshot}$unitTag$propTag • مبلغ $formattedAmount يستحق في $formattedDueDate"
                                         },
                                         triggerAtMillis = atHourOfDay(upcomingDayStart, reminderHour),
-                                        targetRoute = NavRoutes.FINANCIALS,
-                                        targetEntityId = payment.id
+                                        targetRoute = paymentTargetRoute,
+                                        targetEntityId = payment.id,
+                                        tenantId = paymentTenantId,
+                                        installmentId = paymentInstallmentId,
+                                        paymentId = payment.id
                                     )
                                 )
                             }
@@ -194,8 +329,11 @@ object NotificationPlanner {
                                     "المبلغ المستحق اليوم $formattedAmount$unitTag$propTag • سند ${payment.receiptNumber}"
                                 },
                                 triggerAtMillis = atHourOfDay(dueDayStart, reminderHour),
-                                targetRoute = NavRoutes.FINANCIALS,
-                                targetEntityId = payment.id
+                                targetRoute = paymentTargetRoute,
+                                targetEntityId = payment.id,
+                                tenantId = paymentTenantId,
+                                installmentId = paymentInstallmentId,
+                                paymentId = payment.id
                             )
                         )
                     }
@@ -243,7 +381,8 @@ object NotificationPlanner {
                                 },
                                 triggerAtMillis = minOf(nowMillis, atHourOfDay(todayStart, reminderHour)),
                                 targetRoute = NavRoutes.CONTRACTS_ARCHIVE,
-                                targetEntityId = tenant.id
+                                targetEntityId = tenant.id,
+                                tenantId = tenant.id
                             )
                         )
                     } else {
@@ -285,7 +424,8 @@ object NotificationPlanner {
                                     body = body,
                                     triggerAtMillis = triggerMillis,
                                     targetRoute = NavRoutes.CONTRACTS_ARCHIVE,
-                                    targetEntityId = tenant.id
+                                    targetEntityId = tenant.id,
+                                    tenantId = tenant.id
                                 )
                             )
                         }
@@ -313,7 +453,8 @@ object NotificationPlanner {
                                         },
                                         triggerAtMillis = atHourOfDay(triggerDayStart, reminderHour),
                                         targetRoute = NavRoutes.CONTRACTS_ARCHIVE,
-                                        targetEntityId = tenant.id
+                                        targetEntityId = tenant.id,
+                                        tenantId = tenant.id
                                     )
                                 )
                             }

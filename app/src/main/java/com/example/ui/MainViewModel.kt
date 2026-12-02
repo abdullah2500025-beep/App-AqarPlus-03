@@ -61,6 +61,7 @@ import com.example.data.local.UnitSaveResult
 import com.example.data.local.UnitStatus
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.toDomain
+import com.example.domain.payments.CollectionAllocationStatus
 import com.example.domain.payments.InstallmentStatusAutoUpdater
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.OverpaymentHandlingPolicy
@@ -94,6 +95,7 @@ import com.example.utils.ComprehensiveExcelReportGenerator
 import com.example.utils.ComprehensivePdfReportGenerator
 import com.example.utils.Formatters
 import com.example.utils.ReportExporter
+import com.example.ui.screens.PaymentReversalFeedbackBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -116,8 +118,386 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Calendar
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+
+enum class HeroPeriodKind {
+    WEEKLY,
+    MONTHLY,
+    YEARLY
+}
+
+@Immutable
+data class HeroPeriodChartBucket(
+    val index: Int,
+    val labelAr: String,
+    val labelEn: String,
+    val startMillis: Long,
+    val endMillis: Long,
+    val collectedTotal: Double,
+    val rentCollected: Double,
+    val nonRentCollected: Double,
+    val pendingAmount: Double,
+    val paidCount: Int,
+    val dueCount: Int
+)
+
+@Immutable
+data class HeroPeriodStats(
+    val period: HeroPeriodKind,
+    val startMillis: Long,
+    val endMillis: Long,
+    val collectedTotal: Double,
+    val rentCollected: Double,
+    val nonRentCollected: Double,
+    val pendingAmount: Double,
+    val paidCount: Int,
+    val dueCount: Int,
+    val buckets: List<HeroPeriodChartBucket>
+)
+
+data class HeroPortfolioSummary(
+    val deduplicatedPayments: List<PaymentEntity>,
+    val weekStats: HeroPeriodStats,
+    val monthStats: HeroPeriodStats,
+    val yearStats: HeroPeriodStats,
+    val totalCollected: Double,
+    val totalPending: Double,
+    val totalOverdue: Double,
+    val overdueCount: Int,
+    val totalBrokerageFees: Double,
+    val totalCancellationFees: Double
+)
+
+object HeroDashboardStatsCalculator {
+
+    private val VALID_DIRECT_COLLECTION_STATUSES = setOf(
+        CollectionAllocationStatus.ALLOCATED.name,
+        CollectionAllocationStatus.UNALLOCATED_REVIEW.name
+    )
+
+    fun isRentCategory(category: PaymentCategory): Boolean = when (category) {
+        PaymentCategory.RENT,
+        PaymentCategory.ADVANCE,
+        PaymentCategory.DEBT -> true
+        PaymentCategory.SECURITY_DEPOSIT,
+        PaymentCategory.BROKERAGE_FEE,
+        PaymentCategory.CANCELLATION_FEE,
+        PaymentCategory.OTHER_FEE -> false
+    }
+
+    fun deduplicatePayments(payments: List<PaymentEntity>): List<PaymentEntity> {
+        if (payments.size <= 1) return payments
+        val seen = LinkedHashMap<String, PaymentEntity>(payments.size)
+        payments.forEach { p ->
+            val key = if (p.id > 0L) {
+                "id:${p.id}"
+            } else {
+                "syn:${p.receiptNumber.trim()}|${p.tenantId}|${p.unitId}|${p.installmentId}|${p.category}|${p.status}|${p.amount}|${p.dueDateMillis}|${p.paidDateMillis}"
+            }
+            seen.putIfAbsent(key, p)
+        }
+        return seen.values.toList()
+    }
+
+    fun deduplicateUnlinkedCollections(
+        collections: List<PaymentCollectionTransactionEntity>
+    ): List<PaymentCollectionTransactionEntity> {
+        if (collections.isEmpty()) return emptyList()
+        val seen = LinkedHashMap<String, PaymentCollectionTransactionEntity>(collections.size)
+        collections.forEach { tx ->
+            if (tx.legacyPaymentId != null) return@forEach
+            if (tx.amountHalalas <= 0L) return@forEach
+            if (tx.allocationStatus !in VALID_DIRECT_COLLECTION_STATUSES) return@forEach
+            val key = if (tx.id > 0L) {
+                "id:${tx.id}"
+            } else {
+                "tx:${tx.transactionKey.trim()}|${tx.installmentId}|${tx.collectedAtMillis}|${tx.amountHalalas}"
+            }
+            seen.putIfAbsent(key, tx)
+        }
+        return seen.values.toList()
+    }
+
+    /** Saturday-first 7-day local week bounds `[satStart, nextSatStart)` matching app calendar convention. */
+    fun weekBounds(
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Long, Long> {
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            val daysSinceSaturday = get(Calendar.DAY_OF_WEEK) % 7
+            add(Calendar.DAY_OF_MONTH, -daysSinceSaturday)
+        }
+        val start = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_MONTH, 7)
+        val end = cal.timeInMillis
+        return start to end
+    }
+
+    /** Local calendar month bounds `[day1 00:00:00.000, nextMonthDay1 00:00:00.000)`. */
+    fun monthBounds(
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Long, Long> {
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val start = cal.timeInMillis
+        cal.add(Calendar.MONTH, 1)
+        val end = cal.timeInMillis
+        return start to end
+    }
+
+    /** Local calendar year bounds `[Jan1 00:00:00.000, nextJan1 00:00:00.000)`. */
+    fun yearBounds(
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Pair<Long, Long> {
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            set(Calendar.MONTH, Calendar.JANUARY)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val start = cal.timeInMillis
+        cal.add(Calendar.YEAR, 1)
+        val end = cal.timeInMillis
+        return start to end
+    }
+
+    fun computePeriodStats(
+        period: HeroPeriodKind,
+        payments: List<PaymentEntity>,
+        collections: List<PaymentCollectionTransactionEntity> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): HeroPeriodStats {
+        val dedupPayments = deduplicatePayments(payments)
+        val unlinkedCollections = deduplicateUnlinkedCollections(collections)
+
+        val (periodStart, periodEnd) = when (period) {
+            HeroPeriodKind.WEEKLY -> weekBounds(nowMillis, timeZone)
+            HeroPeriodKind.MONTHLY -> monthBounds(nowMillis, timeZone)
+            HeroPeriodKind.YEARLY -> yearBounds(nowMillis, timeZone)
+        }
+
+        val rawBuckets = buildEmptyBuckets(period, periodStart, periodEnd, timeZone)
+        val bucketCollected = DoubleArray(rawBuckets.size)
+        val bucketRentCollected = DoubleArray(rawBuckets.size)
+        val bucketNonRentCollected = DoubleArray(rawBuckets.size)
+        val bucketPending = DoubleArray(rawBuckets.size)
+        val bucketPaidCount = IntArray(rawBuckets.size)
+        val bucketDueCount = IntArray(rawBuckets.size)
+
+        var totalCollected = 0.0
+        var rentCollected = 0.0
+        var nonRentCollected = 0.0
+        var totalPending = 0.0
+        var paidCount = 0
+        var dueCount = 0
+
+        fun findBucketIndex(ts: Long): Int {
+            if (ts !in periodStart until periodEnd) return -1
+            for (i in rawBuckets.indices) {
+                if (ts >= rawBuckets[i].firstStart && ts < rawBuckets[i].firstEnd) {
+                    return i
+                }
+            }
+            return -1
+        }
+
+        dedupPayments.forEach { payment ->
+            val amt = payment.amount.coerceAtLeast(0.0)
+            if (payment.statusEnum == PaymentStatus.PAID) {
+                val effectiveTs = payment.paidDateMillis ?: payment.dueDateMillis
+                val bIdx = findBucketIndex(effectiveTs)
+                if (bIdx >= 0) {
+                    totalCollected += amt
+                    paidCount++
+                    bucketCollected[bIdx] += amt
+                    bucketPaidCount[bIdx]++
+                    if (isRentCategory(payment.categoryEnum)) {
+                        rentCollected += amt
+                        bucketRentCollected[bIdx] += amt
+                    } else {
+                        nonRentCollected += amt
+                        bucketNonRentCollected[bIdx] += amt
+                    }
+                }
+            } else {
+                val bIdx = findBucketIndex(payment.dueDateMillis)
+                if (bIdx >= 0) {
+                    totalPending += amt
+                    dueCount++
+                    bucketPending[bIdx] += amt
+                    bucketDueCount[bIdx]++
+                }
+            }
+        }
+
+        unlinkedCollections.forEach { tx ->
+            val amt = MoneyHalala.toDisplayDouble(tx.amountHalalas).coerceAtLeast(0.0)
+            val bIdx = findBucketIndex(tx.collectedAtMillis)
+            if (bIdx >= 0 && amt > 0.0) {
+                totalCollected += amt
+                rentCollected += amt
+                paidCount++
+                bucketCollected[bIdx] += amt
+                bucketRentCollected[bIdx] += amt
+                bucketPaidCount[bIdx]++
+            }
+        }
+
+        val finalBuckets = rawBuckets.mapIndexed { idx, spec ->
+            HeroPeriodChartBucket(
+                index = idx,
+                labelAr = spec.labelAr,
+                labelEn = spec.labelEn,
+                startMillis = spec.firstStart,
+                endMillis = spec.firstEnd,
+                collectedTotal = bucketCollected[idx],
+                rentCollected = bucketRentCollected[idx],
+                nonRentCollected = bucketNonRentCollected[idx],
+                pendingAmount = bucketPending[idx],
+                paidCount = bucketPaidCount[idx],
+                dueCount = bucketDueCount[idx]
+            )
+        }
+
+        return HeroPeriodStats(
+            period = period,
+            startMillis = periodStart,
+            endMillis = periodEnd,
+            collectedTotal = totalCollected,
+            rentCollected = rentCollected,
+            nonRentCollected = nonRentCollected,
+            pendingAmount = totalPending,
+            paidCount = paidCount,
+            dueCount = dueCount,
+            buckets = finalBuckets
+        )
+    }
+
+    fun computePortfolioSummary(
+        payments: List<PaymentEntity>,
+        collections: List<PaymentCollectionTransactionEntity> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): HeroPortfolioSummary {
+        val dedupPayments = deduplicatePayments(payments)
+        val unlinkedCollections = deduplicateUnlinkedCollections(collections)
+
+        val weekStats = computePeriodStats(HeroPeriodKind.WEEKLY, dedupPayments, unlinkedCollections, nowMillis, timeZone)
+        val monthStats = computePeriodStats(HeroPeriodKind.MONTHLY, dedupPayments, unlinkedCollections, nowMillis, timeZone)
+        val yearStats = computePeriodStats(HeroPeriodKind.YEARLY, dedupPayments, unlinkedCollections, nowMillis, timeZone)
+
+        val todayRiyadh = RiyadhDate.fromEpochMillis(nowMillis)
+        fun isEffectivelyOverdue(payment: PaymentEntity): Boolean =
+            payment.statusEnum == PaymentStatus.OVERDUE ||
+                (payment.statusEnum != PaymentStatus.PAID &&
+                    RiyadhDate.fromEpochMillis(payment.dueDateMillis) < todayRiyadh)
+
+        val paidPayments = dedupPayments.filter { it.statusEnum == PaymentStatus.PAID }
+        val overduePayments = dedupPayments.filter { isEffectivelyOverdue(it) }
+        val pendingPayments = dedupPayments.filter { it.statusEnum != PaymentStatus.PAID && !isEffectivelyOverdue(it) }
+
+        val totalCollected = paidPayments.sumOf { it.amount } +
+            unlinkedCollections.sumOf { MoneyHalala.toDisplayDouble(it.amountHalalas) }
+        val totalPending = pendingPayments.sumOf { it.amount }
+        val totalOverdue = overduePayments.sumOf { it.amount }
+
+        return HeroPortfolioSummary(
+            deduplicatedPayments = dedupPayments,
+            weekStats = weekStats,
+            monthStats = monthStats,
+            yearStats = yearStats,
+            totalCollected = totalCollected,
+            totalPending = totalPending,
+            totalOverdue = totalOverdue,
+            overdueCount = overduePayments.size,
+            totalBrokerageFees = paidPayments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount },
+            totalCancellationFees = paidPayments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount }
+        )
+    }
+
+    private data class BucketSpec(
+        val labelAr: String,
+        val labelEn: String,
+        val firstStart: Long,
+        val firstEnd: Long
+    )
+
+    private fun buildEmptyBuckets(
+        period: HeroPeriodKind,
+        periodStart: Long,
+        periodEnd: Long,
+        timeZone: TimeZone
+    ): List<BucketSpec> {
+        val cal = Calendar.getInstance(timeZone)
+        return when (period) {
+            HeroPeriodKind.WEEKLY -> {
+                val arLabels = listOf("السبت", "الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
+                val enLabels = listOf("Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri")
+                cal.timeInMillis = periodStart
+                List(7) { i ->
+                    val s = cal.timeInMillis
+                    cal.add(Calendar.DAY_OF_MONTH, 1)
+                    val e = cal.timeInMillis.coerceAtMost(periodEnd)
+                    BucketSpec(arLabels[i], enLabels[i], s, e)
+                }
+            }
+            HeroPeriodKind.MONTHLY -> {
+                val sliceBounds = listOf(1 to 8, 8 to 15, 15 to 22)
+                val arLabels = listOf("١-٧", "٨-١٤", "١٥-٢١", "٢٢-نهاية")
+                val enLabels = listOf("1-7", "8-14", "15-21", "22-End")
+                buildList {
+                    sliceBounds.forEachIndexed { idx, (startDay, endDay) ->
+                        cal.timeInMillis = periodStart
+                        cal.set(Calendar.DAY_OF_MONTH, startDay)
+                        val s = cal.timeInMillis
+                        cal.set(Calendar.DAY_OF_MONTH, endDay)
+                        val e = cal.timeInMillis.coerceAtMost(periodEnd)
+                        add(BucketSpec(arLabels[idx], enLabels[idx], s, e))
+                    }
+                    cal.timeInMillis = periodStart
+                    cal.set(Calendar.DAY_OF_MONTH, 22)
+                    add(BucketSpec(arLabels[3], enLabels[3], cal.timeInMillis, periodEnd))
+                }
+            }
+            HeroPeriodKind.YEARLY -> {
+                val arLabels = listOf(
+                    "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+                    "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
+                )
+                val enLabels = listOf(
+                    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+                )
+                cal.timeInMillis = periodStart
+                List(12) { i ->
+                    val s = cal.timeInMillis
+                    cal.add(Calendar.MONTH, 1)
+                    val e = cal.timeInMillis.coerceAtMost(periodEnd)
+                    BucketSpec(arLabels[i], enLabels[i], s, e)
+                }
+            }
+        }
+    }
+}
 
 @Immutable
 data class DashboardMetrics(
@@ -134,6 +514,10 @@ data class DashboardMetrics(
     val totalOverdue: Double = 0.0,
     val monthlyCollected: Double = 0.0,
     val monthlyDueOrOverdue: Double = 0.0,
+    val weeklyCollected: Double = 0.0,
+    val weeklyDueOrOverdue: Double = 0.0,
+    val yearlyCollected: Double = 0.0,
+    val yearlyDueOrOverdue: Double = 0.0,
     val totalExpenses: Double = 0.0,
     val monthlyExpenses: Double = 0.0,
     val pendingExpenses: Double = 0.0,
@@ -271,6 +655,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _installmentOperationState = MutableStateFlow<InstallmentOperationState>(InstallmentOperationState.Idle)
     val installmentOperationState: StateFlow<InstallmentOperationState> = _installmentOperationState.asStateFlow()
     private val installmentOperationLock = AtomicBoolean(false)
+    private val activeReversalPaymentIds = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
 
     private var _pendingLegacyBackupFile: File? = null
     private val _pendingLegacyBackupRestore = MutableStateFlow<BackupRestoreInspection?>(null)
@@ -601,8 +986,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isExporting,
         _installmentOperationState,
         TimeStatusRefreshHelper.refreshStateFlow
-    ) { exporting, operationState, _ ->
-        exporting to operationState
+    ) { exporting, operationState, refreshSnapshot ->
+        Triple(
+            exporting,
+            operationState,
+            "${refreshSnapshot.sequence}:${refreshSnapshot.localDateIso}:${refreshSnapshot.timeZoneId}"
+        )
     }
 
     private val coreDataFlow = combine(
@@ -655,7 +1044,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pinError,
         uiControlFlow
     ) { bundle, settings, unlocked, pinError, controls ->
-        val (exporting, installmentOpState) = controls
+        val (exporting, installmentOpState, _) = controls
         Formatters.configure(
             dateFormatKey = settings.dateFormatPattern,
             numberFormatKey = settings.numberFormatMode,
@@ -681,37 +1070,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             0f
         }
 
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val monthStartMillis = cal.timeInMillis
-        cal.add(Calendar.MONTH, 1)
-        val nextMonthStartMillis = cal.timeInMillis
+        val now = System.currentTimeMillis()
+        val todayRiyadh = RiyadhDate.fromEpochMillis(now)
+        val (monthStartMillis, nextMonthStartMillis) = HeroDashboardStatsCalculator.monthBounds(now)
+        val portfolioSummary = HeroDashboardStatsCalculator.computePortfolioSummary(
+            payments = payments,
+            collections = bundle.paymentCollectionTransactions,
+            nowMillis = now
+        )
+        val dedupPayments = portfolioSummary.deduplicatedPayments
 
         fun isSameMonth(millis: Long): Boolean =
             millis in monthStartMillis until nextMonthStartMillis
 
-        val now = System.currentTimeMillis()
-        val todayRiyadh = RiyadhDate.fromEpochMillis(now)
-        fun isEffectivelyOverdue(payment: PaymentEntity): Boolean =
-            payment.statusEnum == PaymentStatus.OVERDUE ||
-                (payment.statusEnum != PaymentStatus.PAID &&
-                    RiyadhDate.fromEpochMillis(payment.dueDateMillis) < todayRiyadh)
-
-        val paid = payments.filter { it.statusEnum == PaymentStatus.PAID }
-        val overdue = payments.filter { isEffectivelyOverdue(it) }
-        val pending = payments.filter { it.statusEnum != PaymentStatus.PAID && !isEffectivelyOverdue(it) }
-
-        val monthlyCollected = paid
-            .filter { isSameMonth(it.paidDateMillis ?: it.dueDateMillis) }
-            .sumOf { it.amount }
-        val monthlyDueOrOverdue = (pending + overdue)
-            .filter { isSameMonth(it.dueDateMillis) || isEffectivelyOverdue(it) }
-            .sumOf { it.amount }
+        val monthlyCollected = portfolioSummary.monthStats.collectedTotal
+        val monthlyDueOrOverdue = portfolioSummary.monthStats.pendingAmount
+        val weeklyCollected = portfolioSummary.weekStats.collectedTotal
+        val weeklyDueOrOverdue = portfolioSummary.weekStats.pendingAmount
+        val yearlyCollected = portfolioSummary.yearStats.collectedTotal
+        val yearlyDueOrOverdue = portfolioSummary.yearStats.pendingAmount
 
         val paidExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
         val pendingExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PENDING }.sumOf { it.amount }
@@ -720,9 +1097,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .filter { isSameMonth(it.dateMillis) }
             .sumOf { it.amount }
 
-        val totalCollected = paid.sumOf { it.amount }
-        val totalPending = pending.sumOf { it.amount }
-        val totalOverdue = overdue.sumOf { it.amount }
+        val totalCollected = portfolioSummary.totalCollected
+        val totalPending = portfolioSummary.totalPending
+        val totalOverdue = portfolioSummary.totalOverdue
 
         val thirtyDaysMillis = 30L * 86_400_000L
         val activeTenants = tenants.filter { it.isActive }
@@ -734,7 +1111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val todayStartForBadge = com.example.notifications.NotificationPlanner.startOfDay(now)
         val rentWindowEnd = todayStartForBadge + settings.rentReminderDaysBefore.coerceIn(1, 14) * 86_400_000L
         val taskWindowEnd = todayStartForBadge + 7 * 86_400_000L
-        val dueSoonPaymentsCount = payments.count {
+        val dueSoonPaymentsCount = dedupPayments.count {
             it.statusEnum == PaymentStatus.PENDING &&
                 it.dueDateMillis in todayStartForBadge..rentWindowEnd
         }
@@ -742,7 +1119,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             !it.isCompleted && it.dueDateMillis <= taskWindowEnd
         }
         val pendingExpensesCount = expenses.count { it.statusEnum == ExpenseStatus.PENDING }
-        val notificationsBadgeCount = overdue.size +
+        val notificationsBadgeCount = portfolioSummary.overdueCount +
             dueSoonPaymentsCount +
             expiringSoonCount +
             dueTasksCount +
@@ -764,17 +1141,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             totalOverdue = totalOverdue,
             monthlyCollected = monthlyCollected,
             monthlyDueOrOverdue = monthlyDueOrOverdue,
+            weeklyCollected = weeklyCollected,
+            weeklyDueOrOverdue = weeklyDueOrOverdue,
+            yearlyCollected = yearlyCollected,
+            yearlyDueOrOverdue = yearlyDueOrOverdue,
             totalExpenses = totalExpenses,
             monthlyExpenses = monthlyExpenses,
             pendingExpenses = pendingExpenses,
             netProfit = totalCollected - paidExpenses,
             expectedTotalCollections = totalPending + totalOverdue,
-            totalBrokerageFees = paid.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount },
-            totalCancellationFees = paid.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount },
+            totalBrokerageFees = portfolioSummary.totalBrokerageFees,
+            totalCancellationFees = portfolioSummary.totalCancellationFees,
             activeTenantsCount = activeTenants.size,
             expiringSoonContractsCount = expiringSoonCount,
             expiredContractsCount = expiredCount,
-            overduePaymentsCount = overdue.size,
+            overduePaymentsCount = portfolioSummary.overdueCount,
             notificationsBadgeCount = notificationsBadgeCount
         )
 
@@ -1264,13 +1645,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reason: String,
         onCompleted: (() -> Unit)? = null
     ) {
+        val trimmedReason = reason.trim()
+        if (trimmedReason.isBlank()) {
+            val missingReasonMsg = m(
+                "يرجى إدخال سبب التراجع قبل التأكيد.",
+                "Please enter a reversal reason before confirming."
+            )
+            viewModelScope.launch { _toastMessage.emit(missingReasonMsg) }
+            PaymentReversalFeedbackBus.emitFailure(payment.id, missingReasonMsg)
+            return
+        }
+        if (!activeReversalPaymentIds.add(payment.id)) {
+            return
+        }
         viewModelScope.launch {
             try {
                 val result = repository.revertPaymentTransaction(
                     payment = payment,
-                    reason = reason,
+                    reason = trimmedReason,
                     languageCode = lang()
                 )
+                if (result.alreadyProcessed) {
+                    val alreadyMsg = m(
+                        "تمت معالجة السند ${payment.receiptNumber} مسبقاً",
+                        "Receipt ${payment.receiptNumber} has already been processed"
+                    )
+                    _toastMessage.emit(alreadyMsg)
+                    PaymentReversalFeedbackBus.emitFailure(payment.id, alreadyMsg)
+                    return@launch
+                }
                 triggerNotificationResync(
                     cancelPrefixes = buildList {
                         add("pay_upcoming_${payment.id}_")
@@ -1284,30 +1687,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     triggerSource = "revert_payment"
                 )
-                val toast = when {
-                    result.alreadyProcessed -> m(
-                        "تمت معالجة السند ${payment.receiptNumber} مسبقاً",
-                        "Receipt ${payment.receiptNumber} has already been processed"
-                    )
-                    result.wasPaid -> m(
+                val toast = if (result.wasPaid) {
+                    m(
                         "تم التراجع عن السند ${payment.receiptNumber} وإرجاعه من المالية والحسابات",
                         "Receipt ${payment.receiptNumber} reversed from financials and accounting"
                     )
-                    else -> m(
+                } else {
+                    m(
                         "تم إلغاء السند ${payment.receiptNumber}",
                         "Receipt ${payment.receiptNumber} cancelled"
                     )
                 }
                 _toastMessage.emit(toast)
-            } catch (e: Exception) {
-                _toastMessage.emit(
-                    m(
-                        "تعذر التراجع عن السند: ${e.message ?: "خطأ غير متوقع"}",
-                        "Failed to reverse receipt: ${e.message ?: "unexpected error"}"
-                    )
-                )
-            } finally {
                 onCompleted?.invoke()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val errMsg = m(
+                    "تعذر التراجع عن السند: ${e.message ?: "خطأ غير متوقع"}",
+                    "Failed to reverse receipt: ${e.message ?: "unexpected error"}"
+                )
+                _toastMessage.emit(errMsg)
+                PaymentReversalFeedbackBus.emitFailure(payment.id, errMsg)
+            } finally {
+                activeReversalPaymentIds.remove(payment.id)
             }
         }
     }

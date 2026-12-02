@@ -1,5 +1,6 @@
 package com.example.domain.payments
 
+import com.example.data.local.ContractScheduleAuditLogEntity
 import com.example.data.local.CustomScheduleItemEntity
 import com.example.data.local.PaymentCategory
 import com.example.data.local.PaymentCollectionTransactionEntity
@@ -7,7 +8,13 @@ import com.example.data.local.PaymentCycle
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentScheduleEntity
 import com.example.data.local.PaymentStatus
+import com.example.data.local.RentBasis
 import com.example.data.local.ScheduledInstallmentEntity
+import com.example.data.local.TenantEntity
+import com.example.data.local.UnitEntity
+import com.example.data.local.UnitStatus
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 data class PaymentSequenceInfo(
     val index: Int,
@@ -617,4 +624,476 @@ object PaymentSequenceResolver {
 
     private val ScheduledInstallmentEntity.resolvedStatus: InstallmentStatus
         get() = InstallmentStatus.entries.find { it.name == status } ?: InstallmentStatus.SCHEDULED
+}
+
+enum class UnitRentSource {
+    ACTIVE_CONTRACT_SCHEDULE,
+    ACTIVE_TENANT_TERMS,
+    UNIT_ASKING_PRICE,
+    UNLEASED_NO_PRICE,
+    UNAVAILABLE_NOT_ELIGIBLE
+}
+
+data class UnitAnnualRentResolution(
+    val unitId: Long,
+    val source: UnitRentSource,
+    val annualRentAmount: Double?,
+    val contractTotalRentAmount: Double? = null,
+    val perInstallmentAmount: Double? = null,
+    val cycle: PaymentCycle? = null,
+    val installmentCount: Int = 0,
+    val leaseStartMillis: Long? = null,
+    val leaseEndMillis: Long? = null,
+    val leaseDays: Int = 0,
+    val isMultiUnitSharedLease: Boolean = false,
+    val sharedUnitCount: Int = 1,
+    val activeTenantId: Long? = null,
+    val activeTenantName: String? = null,
+    val activeScheduleId: Long? = null
+) {
+    val isActiveLease: Boolean
+        get() = source == UnitRentSource.ACTIVE_CONTRACT_SCHEDULE || source == UnitRentSource.ACTIVE_TENANT_TERMS
+
+    val isAskingPrice: Boolean
+        get() = source == UnitRentSource.UNIT_ASKING_PRICE
+
+    val periodsPerYear: Int?
+        get() = when (cycle) {
+            PaymentCycle.MONTHLY -> 12
+            PaymentCycle.QUARTERLY -> 4
+            PaymentCycle.SEMI_ANNUALLY -> 2
+            PaymentCycle.ANNUALLY -> 1
+            PaymentCycle.CUSTOM, null -> null
+        }
+}
+
+sealed class UnitContractHistoryItem {
+    abstract val sortTimestampMillis: Long
+
+    data class PreviousTenantContract(
+        val tenant: TenantEntity,
+        val annualizedRentAmount: Double?,
+        val perInstallmentAmount: Double,
+        val cycle: PaymentCycle,
+        val preservedPaidInstallmentsCount: Int,
+        val preservedTotalInstallmentsCount: Int,
+        override val sortTimestampMillis: Long
+    ) : UnitContractHistoryItem()
+
+    data class ContractAuditRecord(
+        val auditLog: ContractScheduleAuditLogEntity,
+        val tenantName: String,
+        val previousRentAmount: Double?,
+        val previousCycle: PaymentCycle?,
+        val previousEndIso: String?,
+        val newRentAmount: Double?,
+        val newCycle: PaymentCycle?,
+        val newEndIso: String?,
+        override val sortTimestampMillis: Long
+    ) : UnitContractHistoryItem()
+}
+
+/**
+ * Computes authoritative annual rent and contract history for a property unit using existing
+ * contract schedules, RENT-only scheduled installments, active tenant terms, and fallback RENT payments.
+ *
+ * Rules:
+ * - When an active contract exists, NEVER falls back to stale `UnitEntity.rentAmount`.
+ * - Strictly excludes brokerage fees, security deposits, cancellation penalties, debts, and extra fees.
+ * - Normalizes multi-payment cycles and non-1-year lease durations cleanly to an annual figure.
+ * - Treats unleased units safely without displaying misleading `0.00` or stale contract amounts.
+ */
+object UnitAnnualRentResolver {
+
+    fun resolve(
+        unit: UnitEntity,
+        tenants: List<TenantEntity>,
+        schedules: List<PaymentScheduleEntity>,
+        installments: List<ScheduledInstallmentEntity>,
+        customSchedules: List<CustomScheduleItemEntity> = emptyList(),
+        payments: List<PaymentEntity> = emptyList()
+    ): UnitAnnualRentResolution {
+        val activeTenant = tenants
+            .filter { it.isActive && unit.id in it.allUnitIds }
+            .sortedWith(compareByDescending<TenantEntity> { it.leaseStartMillis }.thenByDescending { it.id })
+            .firstOrNull()
+
+        if (activeTenant == null) {
+            return resolveUnleasedUnit(unit)
+        }
+
+        val sharedUnits = activeTenant.allUnitIds.distinct()
+        val isMultiUnitShared = sharedUnits.size > 1
+        val sharedCount = sharedUnits.size.coerceAtLeast(1)
+
+        val tenantSchedules = schedules
+            .filter { it.tenantId == activeTenant.id }
+            .sortedWith(
+                compareByDescending<PaymentScheduleEntity> { it.isActive }
+                    .thenByDescending { it.updatedAtMillis }
+                    .thenByDescending { it.id }
+            )
+        val activeSchedule = tenantSchedules.firstOrNull { it.isActive } ?: tenantSchedules.firstOrNull()
+
+        val installmentsById = installments.associateBy { it.id }
+        val activeRentInstallments = if (activeSchedule != null) {
+            installments.filter {
+                it.scheduleId == activeSchedule.id &&
+                    PaymentBondClassifier.isContractScheduleInstallment(it)
+            }
+        } else {
+            installments.filter {
+                it.tenantId == activeTenant.id &&
+                    PaymentBondClassifier.isContractScheduleInstallment(it)
+            }
+        }.sortedWith(compareBy({ it.dueDateMillis }, { it.periodIndex }, { it.id }))
+
+        val tenantCustomItems = customSchedules
+            .filter { it.tenantId == activeTenant.id && it.amount > 0.0 }
+            .sortedWith(compareBy({ it.dueDateMillis }, { it.id }))
+
+        val tenantRentPayments = payments
+            .filter { pay ->
+                pay.tenantId == activeTenant.id &&
+                    PaymentBondClassifier.classifyPayment(pay, installmentsById).let {
+                        it.isContractInstallment && it.effectiveCategory == PaymentCategory.RENT
+                    }
+            }
+            .sortedWith(compareBy({ it.dueDateMillis }, { it.createdAt }, { it.id }))
+
+        val resolvedCycle = activeSchedule?.let { sch ->
+            PaymentCycle.entries.find { it.name == sch.cycle }
+        } ?: activeTenant.cycleEnum
+
+        val leaseStartMillis = activeSchedule?.leaseStartMillis ?: activeTenant.leaseStartMillis
+        val leaseEndMillis = activeSchedule?.leaseEndMillis ?: activeTenant.leaseEndMillis
+        val startDate = RiyadhDate.fromEpochMillis(leaseStartMillis)
+        val endDate = RiyadhDate.fromEpochMillis(leaseEndMillis)
+        val leaseDays = if (endDate >= startDate) (startDate.daysUntil(endDate) + 1).coerceAtLeast(1) else 0
+
+        if (resolvedCycle != PaymentCycle.CUSTOM) {
+            val periodsPerYear = 12.0 / resolvedCycle.monthsInterval.coerceAtLeast(1).toDouble()
+            val amountMode = activeSchedule?.amountMode?.let { mode ->
+                ScheduleAmountMode.entries.find { it.name == mode }
+            } ?: ScheduleAmountMode.PER_INSTALLMENT
+
+            if (activeSchedule != null && amountMode == ScheduleAmountMode.TOTAL_CONTRACT) {
+                val contractTotal = when {
+                    activeRentInstallments.isNotEmpty() ->
+                        halalasToMajor(activeRentInstallments.sumOf { it.expectedHalalas })
+                    activeSchedule.baseAmountHalalas > 0L ->
+                        halalasToMajor(activeSchedule.baseAmountHalalas)
+                    activeTenant.rentAmount > 0.0 ->
+                        roundMajor(activeTenant.rentAmount)
+                    tenantRentPayments.isNotEmpty() ->
+                        roundMajor(tenantRentPayments.sumOf { it.amount })
+                    else -> 0.0
+                }
+                if (contractTotal > 0.0) {
+                    val annualized = annualizeContractTotal(contractTotal, leaseStartMillis, leaseEndMillis)
+                    return UnitAnnualRentResolution(
+                        unitId = unit.id,
+                        source = UnitRentSource.ACTIVE_CONTRACT_SCHEDULE,
+                        annualRentAmount = annualized,
+                        contractTotalRentAmount = contractTotal,
+                        perInstallmentAmount = if (activeRentInstallments.isNotEmpty()) {
+                            roundMajor(contractTotal / activeRentInstallments.size.toDouble())
+                        } else null,
+                        cycle = resolvedCycle,
+                        installmentCount = activeRentInstallments.size,
+                        leaseStartMillis = leaseStartMillis,
+                        leaseEndMillis = leaseEndMillis,
+                        leaseDays = leaseDays,
+                        isMultiUnitSharedLease = isMultiUnitShared,
+                        sharedUnitCount = sharedCount,
+                        activeTenantId = activeTenant.id,
+                        activeTenantName = activeTenant.fullName,
+                        activeScheduleId = activeSchedule.id
+                    )
+                }
+            } else {
+                val latestNonProratedInstHalalas = activeRentInstallments
+                    .lastOrNull { !it.isProratedFinal && it.expectedHalalas > 0L }
+                    ?.expectedHalalas
+                    ?: activeRentInstallments.lastOrNull { it.expectedHalalas > 0L }?.expectedHalalas
+
+                val perInstallment = when {
+                    activeSchedule != null && activeSchedule.baseAmountHalalas > 0L ->
+                        halalasToMajor(activeSchedule.baseAmountHalalas)
+                    latestNonProratedInstHalalas != null && latestNonProratedInstHalalas > 0L ->
+                        halalasToMajor(latestNonProratedInstHalalas)
+                    activeTenant.rentAmount > 0.0 ->
+                        roundMajor(activeTenant.rentAmount)
+                    tenantRentPayments.isNotEmpty() ->
+                        roundMajor(tenantRentPayments.last().amount)
+                    else -> 0.0
+                }
+
+                if (perInstallment > 0.0) {
+                    val annualized = roundMajor(perInstallment * periodsPerYear)
+                    val contractTotal = when {
+                        activeRentInstallments.isNotEmpty() ->
+                            halalasToMajor(activeRentInstallments.sumOf { it.expectedHalalas })
+                        tenantRentPayments.isNotEmpty() ->
+                            roundMajor(tenantRentPayments.sumOf { it.amount })
+                        else -> null
+                    }
+                    val source = if (activeSchedule != null || activeRentInstallments.isNotEmpty()) {
+                        UnitRentSource.ACTIVE_CONTRACT_SCHEDULE
+                    } else {
+                        UnitRentSource.ACTIVE_TENANT_TERMS
+                    }
+                    return UnitAnnualRentResolution(
+                        unitId = unit.id,
+                        source = source,
+                        annualRentAmount = annualized,
+                        contractTotalRentAmount = contractTotal,
+                        perInstallmentAmount = perInstallment,
+                        cycle = resolvedCycle,
+                        installmentCount = activeRentInstallments.size.takeIf { it > 0 } ?: tenantRentPayments.size,
+                        leaseStartMillis = leaseStartMillis,
+                        leaseEndMillis = leaseEndMillis,
+                        leaseDays = leaseDays,
+                        isMultiUnitSharedLease = isMultiUnitShared,
+                        sharedUnitCount = sharedCount,
+                        activeTenantId = activeTenant.id,
+                        activeTenantName = activeTenant.fullName,
+                        activeScheduleId = activeSchedule?.id
+                    )
+                }
+            }
+        } else {
+            // PaymentCycle.CUSTOM: sum strictly RENT contract items, never brokerage/deposit/penalties
+            val customContractTotal: Double
+            val customCount: Int
+            val customSource: UnitRentSource
+
+            when {
+                activeRentInstallments.isNotEmpty() -> {
+                    customContractTotal = halalasToMajor(activeRentInstallments.sumOf { it.expectedHalalas })
+                    customCount = activeRentInstallments.size
+                    customSource = UnitRentSource.ACTIVE_CONTRACT_SCHEDULE
+                }
+                tenantCustomItems.isNotEmpty() -> {
+                    customContractTotal = roundMajor(tenantCustomItems.sumOf { it.amount })
+                    customCount = tenantCustomItems.size
+                    customSource = UnitRentSource.ACTIVE_TENANT_TERMS
+                }
+                tenantRentPayments.isNotEmpty() -> {
+                    customContractTotal = roundMajor(tenantRentPayments.sumOf { it.amount })
+                    customCount = tenantRentPayments.size
+                    customSource = UnitRentSource.ACTIVE_TENANT_TERMS
+                }
+                activeTenant.rentAmount > 0.0 -> {
+                    customContractTotal = roundMajor(activeTenant.rentAmount)
+                    customCount = 1
+                    customSource = UnitRentSource.ACTIVE_TENANT_TERMS
+                }
+                else -> {
+                    customContractTotal = 0.0
+                    customCount = 0
+                    customSource = UnitRentSource.UNLEASED_NO_PRICE
+                }
+            }
+
+            if (customContractTotal > 0.0) {
+                val annualized = annualizeContractTotal(customContractTotal, leaseStartMillis, leaseEndMillis)
+                return UnitAnnualRentResolution(
+                    unitId = unit.id,
+                    source = customSource,
+                    annualRentAmount = annualized,
+                    contractTotalRentAmount = customContractTotal,
+                    perInstallmentAmount = null,
+                    cycle = PaymentCycle.CUSTOM,
+                    installmentCount = customCount,
+                    leaseStartMillis = leaseStartMillis,
+                    leaseEndMillis = leaseEndMillis,
+                    leaseDays = leaseDays,
+                    isMultiUnitSharedLease = isMultiUnitShared,
+                    sharedUnitCount = sharedCount,
+                    activeTenantId = activeTenant.id,
+                    activeTenantName = activeTenant.fullName,
+                    activeScheduleId = activeSchedule?.id
+                )
+            }
+        }
+
+        // Active tenant exists with 0.0 rent / missing figures — do NOT fall back to Unit.rentAmount
+        return UnitAnnualRentResolution(
+            unitId = unit.id,
+            source = UnitRentSource.ACTIVE_TENANT_TERMS,
+            annualRentAmount = null,
+            contractTotalRentAmount = null,
+            perInstallmentAmount = null,
+            cycle = resolvedCycle,
+            installmentCount = 0,
+            leaseStartMillis = leaseStartMillis,
+            leaseEndMillis = leaseEndMillis,
+            leaseDays = leaseDays,
+            isMultiUnitSharedLease = isMultiUnitShared,
+            sharedUnitCount = sharedCount,
+            activeTenantId = activeTenant.id,
+            activeTenantName = activeTenant.fullName,
+            activeScheduleId = activeSchedule?.id
+        )
+    }
+
+    private fun resolveUnleasedUnit(unit: UnitEntity): UnitAnnualRentResolution {
+        return when (unit.statusEnum) {
+            UnitStatus.NOT_ELIGIBLE -> UnitAnnualRentResolution(
+                unitId = unit.id,
+                source = UnitRentSource.UNAVAILABLE_NOT_ELIGIBLE,
+                annualRentAmount = null
+            )
+            UnitStatus.MAINTENANCE, UnitStatus.OCCUPIED -> UnitAnnualRentResolution(
+                unitId = unit.id,
+                source = UnitRentSource.UNLEASED_NO_PRICE,
+                annualRentAmount = null
+            )
+            UnitStatus.VACANT -> {
+                if (unit.rentAmount > 0.0) {
+                    val askingAnnual = if (unit.rentBasisEnum == RentBasis.ANNUAL) {
+                        roundMajor(unit.rentAmount)
+                    } else {
+                        roundMajor(unit.rentAmount * 12.0)
+                    }
+                    UnitAnnualRentResolution(
+                        unitId = unit.id,
+                        source = UnitRentSource.UNIT_ASKING_PRICE,
+                        annualRentAmount = askingAnnual,
+                        perInstallmentAmount = if (unit.rentBasisEnum == RentBasis.MONTHLY) roundMajor(unit.rentAmount) else null,
+                        cycle = if (unit.rentBasisEnum == RentBasis.MONTHLY) PaymentCycle.MONTHLY else PaymentCycle.ANNUALLY
+                    )
+                } else {
+                    UnitAnnualRentResolution(
+                        unitId = unit.id,
+                        source = UnitRentSource.UNLEASED_NO_PRICE,
+                        annualRentAmount = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun annualizeContractTotal(
+        contractTotalAmount: Double,
+        leaseStartMillis: Long,
+        leaseEndMillis: Long
+    ): Double {
+        if (contractTotalAmount <= 0.0) return 0.0
+        if (leaseEndMillis <= leaseStartMillis) return roundMajor(contractTotalAmount)
+
+        val startDate = RiyadhDate.fromEpochMillis(leaseStartMillis)
+        val endDate = RiyadhDate.fromEpochMillis(leaseEndMillis)
+        if (endDate <= startDate) return roundMajor(contractTotalAmount)
+
+        val anchorDay = startDate.dayOfMonth
+        for (months in 1..120) {
+            val expectedEnd = startDate.addMonthsPreservingAnchor(months, anchorDay)
+            if (endDate == expectedEnd || endDate == expectedEnd.minusDays(1)) {
+                return roundMajor(contractTotalAmount * 12.0 / months.toDouble())
+            }
+        }
+
+        val daysBetween = startDate.daysUntil(endDate)
+        if (daysBetween in 360..366) {
+            return roundMajor(contractTotalAmount)
+        }
+        val inclusiveDays = (daysBetween + 1).coerceAtLeast(1)
+        return roundMajor(contractTotalAmount * 365.0 / inclusiveDays.toDouble())
+    }
+
+    fun resolveContractHistory(
+        unit: UnitEntity,
+        tenants: List<TenantEntity>,
+        schedules: List<PaymentScheduleEntity>,
+        installments: List<ScheduledInstallmentEntity>,
+        auditLogs: List<ContractScheduleAuditLogEntity>
+    ): List<UnitContractHistoryItem> {
+        val unitTenants = tenants.filter { unit.id in it.allUnitIds }
+        val tenantById = unitTenants.associateBy { it.id }
+        val unitTenantIds = unitTenants.mapTo(mutableSetOf()) { it.id }
+        val unitScheduleKeys = schedules
+            .filter { it.unitId == unit.id || it.tenantId in unitTenantIds }
+            .mapTo(mutableSetOf()) { it.scheduleKey }
+
+        val items = mutableListOf<UnitContractHistoryItem>()
+
+        unitTenants
+            .filter { !it.isActive }
+            .forEach { prevTenant ->
+                val prevSchedules = schedules.filter { it.tenantId == prevTenant.id }
+                val prevScheduleIds = prevSchedules.mapTo(mutableSetOf()) { it.id }
+                val prevRentInstallments = installments.filter { inst ->
+                    (inst.tenantId == prevTenant.id || inst.scheduleId in prevScheduleIds) &&
+                        inst.category == PaymentCategory.RENT.name &&
+                        inst.status != InstallmentStatus.CANCELLED.name
+                }
+                val cycle = prevTenant.cycleEnum
+                val annualized = when {
+                    prevTenant.rentAmount <= 0.0 -> null
+                    cycle == PaymentCycle.CUSTOM ->
+                        annualizeContractTotal(prevTenant.rentAmount, prevTenant.leaseStartMillis, prevTenant.leaseEndMillis)
+                    else ->
+                        roundMajor(prevTenant.rentAmount * (12.0 / cycle.monthsInterval.coerceAtLeast(1).toDouble()))
+                }
+                items.add(
+                    UnitContractHistoryItem.PreviousTenantContract(
+                        tenant = prevTenant,
+                        annualizedRentAmount = annualized,
+                        perInstallmentAmount = roundMajor(prevTenant.rentAmount),
+                        cycle = cycle,
+                        preservedPaidInstallmentsCount = prevRentInstallments.count { it.status == InstallmentStatus.PAID.name },
+                        preservedTotalInstallmentsCount = prevRentInstallments.size,
+                        sortTimestampMillis = prevTenant.evictedAtMillis ?: prevTenant.leaseEndMillis
+                    )
+                )
+            }
+
+        auditLogs
+            .filter { log ->
+                (log.tenantId != null && log.tenantId in unitTenantIds) ||
+                    log.scheduleKey in unitScheduleKeys
+            }
+            .forEach { log ->
+                val prevVals = parseSummaryValues(log.previousValuesSummary)
+                val newVals = parseSummaryValues(log.newValuesSummary)
+                val matchedTenantName = log.tenantId?.let { tenantById[it]?.fullName }
+                    ?: unitTenants.firstOrNull { log.scheduleKey == "TENANT_${it.id}" }?.fullName
+                    ?: ""
+                items.add(
+                    UnitContractHistoryItem.ContractAuditRecord(
+                        auditLog = log,
+                        tenantName = matchedTenantName,
+                        previousRentAmount = prevVals["rentHalalas"]?.toLongOrNull()?.let(::halalasToMajor),
+                        previousCycle = prevVals["cycle"]?.let { c -> PaymentCycle.entries.find { it.name == c } },
+                        previousEndIso = prevVals["end"],
+                        newRentAmount = newVals["rentHalalas"]?.toLongOrNull()?.let(::halalasToMajor),
+                        newCycle = newVals["cycle"]?.let { c -> PaymentCycle.entries.find { it.name == c } },
+                        newEndIso = newVals["end"],
+                        sortTimestampMillis = log.createdAtMillis
+                    )
+                )
+            }
+
+        return items.sortedByDescending { it.sortTimestampMillis }
+    }
+
+    private fun parseSummaryValues(summary: String): Map<String, String> {
+        if (summary.isBlank()) return emptyMap()
+        return summary.split(",").mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) null else part.substring(0, idx).trim() to part.substring(idx + 1).trim()
+        }.toMap()
+    }
+
+    private fun halalasToMajor(halalas: Long): Double {
+        if (halalas <= 0L) return 0.0
+        return halalas / 100.0
+    }
+
+    private fun roundMajor(amount: Double): Double {
+        if (abs(amount) < 0.005) return 0.0
+        return (amount * 100.0).roundToLong() / 100.0
+    }
 }

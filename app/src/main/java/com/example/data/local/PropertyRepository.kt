@@ -3973,19 +3973,7 @@ class PropertyRepository(
         userAccountDao.deleteUser(user)
     }
 
-    suspend fun restoreBackupSnapshot(
-        snapshot: BackupSnapshot,
-        onProgress: ((fraction: Float, processedItems: Int, totalItems: Int, stageAr: String, stageEn: String) -> Unit)? = null
-    ) {
-        val totalRecords = (
-            snapshot.properties.size + snapshot.units.size + snapshot.tenants.size +
-                snapshot.payments.size + snapshot.expenses.size + snapshot.marketingOffers.size +
-                snapshot.marketingLeads.size + snapshot.tasks.size +
-                snapshot.paymentSchedules.size + snapshot.scheduledInstallments.size +
-                snapshot.paymentCollectionTransactions.size + snapshot.legalActions.size
-            ).coerceAtLeast(1)
-        var restoredRecords = 0
-        onProgress?.invoke(0.05f, 0, totalRecords, "جاري تهيئة قاعدة البيانات...", "Preparing local database...")
+    suspend fun restoreBackupSnapshot(snapshot: BackupSnapshot) {
         database.withTransaction {
             Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
 
@@ -4019,26 +4007,15 @@ class PropertyRepository(
             unitDao.deleteAll()
             propertyDao.deleteAll()
 
-            onProgress?.invoke(0.20f, 0, totalRecords, "جاري استعادة العقارات والوحدات...", "Restoring properties & units...")
             snapshot.properties.forEach { propertyDao.insertProperty(it) }
-            restoredRecords += snapshot.properties.size
             if (snapshot.units.isNotEmpty()) unitDao.insertUnits(snapshot.units)
-            restoredRecords += snapshot.units.size
-            onProgress?.invoke(0.35f, restoredRecords, totalRecords, "جاري استعادة المستأجرين والعقود...", "Restoring tenants & leases...")
             snapshot.tenants.forEach { tenantDao.insertTenant(it) }
-            restoredRecords += snapshot.tenants.size
             if (snapshot.customSchedules.isNotEmpty()) customScheduleDao.insertAll(snapshot.customSchedules)
-            onProgress?.invoke(0.50f, restoredRecords, totalRecords, "جاري استعادة السندات والمصاريف...", "Restoring payments & expenses...")
             if (snapshot.payments.isNotEmpty()) paymentDao.insertPayments(snapshot.payments)
-            restoredRecords += snapshot.payments.size
             if (snapshot.expenses.isNotEmpty()) expenseDao.insertExpenses(snapshot.expenses)
-            restoredRecords += snapshot.expenses.size
             if (snapshot.marketingOffers.isNotEmpty()) marketingOfferDao.insertOffers(snapshot.marketingOffers)
-            restoredRecords += snapshot.marketingOffers.size
             if (snapshot.marketingLeads.isNotEmpty()) marketingLeadDao.insertLeads(snapshot.marketingLeads)
-            restoredRecords += snapshot.marketingLeads.size
             if (snapshot.tasks.isNotEmpty()) taskEventDao.insertTasks(snapshot.tasks)
-            restoredRecords += snapshot.tasks.size
             if (snapshot.communicationTemplates.isNotEmpty()) communicationTemplateDao.insertTemplates(snapshot.communicationTemplates)
             if (snapshot.contactExportTemplates.isNotEmpty()) {
                 contactExportTemplateDao.insertTemplates(snapshot.contactExportTemplates)
@@ -4075,10 +4052,8 @@ class PropertyRepository(
                         legalActionEventDao.insertEvents(validEvents)
                     }
                 }
-                restoredRecords += snapshot.legalActions.size
             }
 
-            onProgress?.invoke(0.72f, restoredRecords, totalRecords, "جاري استعادة جداول الأقساط والتحصيل...", "Restoring payment schedules & collections...")
             val isLegacyBackup = snapshot.sourceSchemaVersion < BackupManager.CURRENT_SCHEMA_VERSION ||
                 (
                     !snapshot.hasV8SchedulePayload &&
@@ -4125,7 +4100,6 @@ class PropertyRepository(
                     scheduleIdByKey[sch.scheduleKey] = finalId
                     if (sch.id > 0L) scheduleIdByOldId[sch.id] = finalId
                 }
-                restoredRecords += snapshot.paymentSchedules.size
 
                 val installmentIdByKey = linkedMapOf<String, Long>()
                 val installmentIdByOldId = linkedMapOf<Long, Long>()
@@ -4138,7 +4112,6 @@ class PropertyRepository(
                     installmentIdByKey[inst.installmentKey] = finalId
                     if (inst.id > 0L) installmentIdByOldId[inst.id] = finalId
                 }
-                restoredRecords += snapshot.scheduledInstallments.size
 
                 for (p in snapshot.payments) {
                     val remappedScheduleId = p.scheduleId?.let { scheduleIdByOldId[it] ?: it }
@@ -4170,7 +4143,6 @@ class PropertyRepository(
                         )
                     )
                 }
-                restoredRecords += snapshot.paymentCollectionTransactions.size
 
                 for (log in snapshot.contractScheduleAuditLogs) {
                     val resolvedScheduleId = scheduleIdByKey[log.scheduleKey] ?: log.scheduleId
@@ -4180,12 +4152,10 @@ class PropertyRepository(
                 }
             }
 
-            onProgress?.invoke(0.92f, totalRecords, totalRecords, "جاري التحقق من سلامة البيانات...", "Verifying database integrity...")
             verifyDatabaseIntegrityLocked()
         }
         settingsDataStore.restoreFromBackup(snapshot.settings)
         settingsDataStore.updateLastBackupMillis(System.currentTimeMillis())
-        onProgress?.invoke(1.0f, totalRecords, totalRecords, "تمت استعادة البيانات بنجاح", "Database restored successfully")
     }
 
     private suspend fun persistReconciliationPlanLocked(

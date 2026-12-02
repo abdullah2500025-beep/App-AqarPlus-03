@@ -3,10 +3,8 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -180,7 +178,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -834,25 +831,57 @@ fun EmeraldBottomBar(
 ) {
     val colors = AppColors.current
     val isEn = LocalAppLanguage.current == "en"
-    val compactProgress by animateFloatAsState(
-        targetValue = if (compact) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = 1350f
-        ),
-        label = "bottom_bar_compact_progress"
+    val animSpec = tween<androidx.compose.ui.unit.Dp>(durationMillis = 220, easing = FastOutSlowInEasing)
+    val topShoulderOffset by animateDpAsState(
+        targetValue = if (compact) 18.dp else 24.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_shoulder"
     )
-    val t = compactProgress.coerceIn(0f, 1f)
-    val topShoulderOffset = lerpDp(24.dp, 18.dp, t)
-    val fabDiameter = lerpDp(56.dp, 48.dp, t)
-    val fabIconSize = lerpDp(28.dp, 24.dp, t)
-    val cradleRadiusDp = lerpDp(34.dp, 28.dp, t)
-    val cradleCenterOffset = lerpDp(28.dp, 23.dp, t)
-    val shoulderSpanDp = lerpDp(13.dp, 11.dp, t)
-    val rowHeight = lerpDp(64.dp, 52.dp, t)
-    val centerSpacerWidth = lerpDp(78.dp, 66.dp, t)
-    val horizontalMargin = lerpDp(16.dp, 24.dp, t)
-    val bottomMargin = lerpDp(5.dp, 4.dp, t)
+    val fabDiameter by animateDpAsState(
+        targetValue = if (compact) 48.dp else 56.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_fab"
+    )
+    val fabIconSize by animateDpAsState(
+        targetValue = if (compact) 24.dp else 28.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_fab_icon"
+    )
+    val cradleRadiusDp by animateDpAsState(
+        targetValue = if (compact) 28.dp else 34.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_cradle_r"
+    )
+    val cradleCenterOffset by animateDpAsState(
+        targetValue = if (compact) 23.dp else 28.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_cradle_cy"
+    )
+    val shoulderSpanDp by animateDpAsState(
+        targetValue = if (compact) 11.dp else 13.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_shoulder_span"
+    )
+    val rowHeight by animateDpAsState(
+        targetValue = if (compact) 52.dp else 64.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_row_height"
+    )
+    val centerSpacerWidth by animateDpAsState(
+        targetValue = if (compact) 66.dp else 78.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_center_gap"
+    )
+    val horizontalMargin by animateDpAsState(
+        targetValue = if (compact) 24.dp else 16.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_h_margin"
+    )
+    val bottomMargin by animateDpAsState(
+        targetValue = if (compact) 4.dp else 5.dp,
+        animationSpec = animSpec,
+        label = "bottom_bar_b_margin"
+    )
     // Match EmeraldShapes.large (16.dp) corner radius across all four corners
     val cornerRadiusDp = 16.dp
 
@@ -939,7 +968,7 @@ fun EmeraldBottomBar(
                     selectedIcon = Icons.Rounded.Dashboard,
                     unselectedIcon = Icons.Outlined.Dashboard,
                     testTag = "nav_dashboard",
-                    compactProgress = t,
+                    compact = compact,
                     onClick = { onNavigate(NavRoutes.DASHBOARD) },
                     modifier = Modifier.weight(1f)
                 )
@@ -949,7 +978,7 @@ fun EmeraldBottomBar(
                     selectedIcon = Icons.Rounded.Apartment,
                     unselectedIcon = Icons.Outlined.Apartment,
                     testTag = "nav_properties",
-                    compactProgress = t,
+                    compact = compact,
                     onClick = { onNavigate(NavRoutes.PROPERTIES) },
                     modifier = Modifier.weight(1f)
                 )
@@ -962,7 +991,7 @@ fun EmeraldBottomBar(
                     selectedIcon = Icons.Rounded.AccountBalanceWallet,
                     unselectedIcon = Icons.Outlined.AccountBalanceWallet,
                     testTag = "nav_financials",
-                    compactProgress = t,
+                    compact = compact,
                     onClick = { onNavigate(NavRoutes.FINANCIALS) },
                     modifier = Modifier.weight(1f)
                 )
@@ -972,7 +1001,7 @@ fun EmeraldBottomBar(
                     selectedIcon = Icons.Rounded.GridView,
                     unselectedIcon = Icons.Outlined.GridView,
                     testTag = "nav_more",
-                    compactProgress = t,
+                    compact = compact,
                     onClick = { onNavigate(NavRoutes.MORE) },
                     modifier = Modifier.weight(1f)
                 )
@@ -1020,18 +1049,43 @@ private fun BottomNavItem(
     selectedIcon: ImageVector,
     unselectedIcon: ImageVector,
     testTag: String,
-    compactProgress: Float = 0f,
+    compact: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = AppColors.current
-    val t = compactProgress.coerceIn(0f, 1f)
-    val pillWidth = lerpDp(50.dp, 42.dp, t)
-    val pillHeight = lerpDp(30.dp, 25.dp, t)
-    val iconSize = lerpDp(22.dp, 19.dp, t)
-    val verticalPad = lerpDp(4.dp, 2.dp, t)
-    val labelGap = lerpDp(2.dp, 1.dp, t)
-    val labelScale = 1f - 0.12f * t
+    val animSpec = tween<androidx.compose.ui.unit.Dp>(durationMillis = 220, easing = FastOutSlowInEasing)
+    val pillWidth by animateDpAsState(
+        targetValue = if (compact) 42.dp else 50.dp,
+        animationSpec = animSpec,
+        label = "nav_pill_w"
+    )
+    val pillHeight by animateDpAsState(
+        targetValue = if (compact) 25.dp else 30.dp,
+        animationSpec = animSpec,
+        label = "nav_pill_h"
+    )
+    val iconSize by animateDpAsState(
+        targetValue = if (compact) 19.dp else 22.dp,
+        animationSpec = animSpec,
+        label = "nav_icon_size"
+    )
+    val verticalPad by animateDpAsState(
+        targetValue = if (compact) 2.dp else 4.dp,
+        animationSpec = animSpec,
+        label = "nav_v_pad"
+    )
+    val labelGap by animateDpAsState(
+        targetValue = if (compact) 1.dp else 2.dp,
+        animationSpec = animSpec,
+        label = "nav_label_gap"
+    )
+    val labelScale by animateFloatAsState(
+        targetValue = if (compact) 0.88f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "nav_label_scale"
+    )
+    val baseLabelSize = MaterialTheme.typography.labelSmall.fontSize
 
     Column(
         modifier = modifier
@@ -1061,15 +1115,13 @@ private fun BottomNavItem(
         Spacer(modifier = Modifier.height(labelGap))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = (baseLabelSize.value * labelScale).sp
+            ),
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) colors.primaryAccent else colors.textMuted,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.graphicsLayer {
-                scaleX = labelScale
-                scaleY = labelScale
-            }
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

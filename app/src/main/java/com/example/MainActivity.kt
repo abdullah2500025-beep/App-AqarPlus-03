@@ -264,7 +264,6 @@ private fun EmeraldEstateApp(
     val storageStats by viewModel.storageOptimizationStats.collectAsStateWithLifecycle()
     val backupSizeEstimate by viewModel.backupSizeEstimate.collectAsStateWithLifecycle()
     val pendingEncryptedRestorePrompt by viewModel.pendingEncryptedRestorePrompt.collectAsStateWithLifecycle()
-    val backupProgress by viewModel.backupProgress.collectAsStateWithLifecycle()
     val colors = AppColors.current
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -673,13 +672,13 @@ private fun EmeraldEstateApp(
                 if (dy < -0.5f) {
                     if (bottomBarScrollAccumulator > 0f) bottomBarScrollAccumulator = 0f
                     bottomBarScrollAccumulator += dy
-                    if (bottomBarScrollAccumulator <= -8f && !isBottomBarCompact) {
+                    if (bottomBarScrollAccumulator <= -16f && !isBottomBarCompact) {
                         isBottomBarCompact = true
                     }
                 } else if (dy > 0.5f) {
                     if (bottomBarScrollAccumulator < 0f) bottomBarScrollAccumulator = 0f
                     bottomBarScrollAccumulator += dy
-                    if (bottomBarScrollAccumulator >= 8f && isBottomBarCompact) {
+                    if (bottomBarScrollAccumulator >= 16f && isBottomBarCompact) {
                         isBottomBarCompact = false
                     }
                 }
@@ -1509,8 +1508,7 @@ private fun EmeraldEstateApp(
                                             onShareBackupWithPassphrase = { pass -> viewModel.shareBackupToGoogleDrive(pass) },
                                             pendingEncryptedRestorePrompt = pendingEncryptedRestorePrompt,
                                             onSubmitEncryptedRestorePassphrase = viewModel::submitPendingEncryptedRestorePassphrase,
-                                            onCancelEncryptedRestore = viewModel::cancelPendingEncryptedRestore,
-                                            backupProgress = backupProgress
+                                            onCancelEncryptedRestore = viewModel::cancelPendingEncryptedRestore
                                         )
                                     }
                                 }

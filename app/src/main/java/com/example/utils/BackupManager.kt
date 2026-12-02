@@ -75,16 +75,6 @@ class BackupInvalidPassphraseOrCorruptException(
     message: String = "Incorrect passphrase or corrupted encrypted backup"
 ) : SecurityException(message)
 
-data class BackupProgressUpdate(
-    val fraction: Float,
-    val processedCount: Int = 0,
-    val totalCount: Int = 0,
-    val processedBytes: Long = 0L,
-    val totalBytes: Long = 0L,
-    val stageAr: String = "",
-    val stageEn: String = ""
-)
-
 data class BackupArchiveExportResult(
     val includedFilesCount: Int,
     val missingFilesCount: Int,
@@ -1790,23 +1780,6 @@ object BackupManager {
         }
     }
 
-    private class CountingInputStream(private val delegate: InputStream) : java.io.FilterInputStream(delegate) {
-        var bytesRead: Long = 0L
-            private set
-
-        override fun read(): Int {
-            val value = delegate.read()
-            if (value >= 0) bytesRead++
-            return value
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            val read = delegate.read(b, off, len)
-            if (read > 0) bytesRead += read
-            return read
-        }
-    }
-
     private data class PackedFileEntry(
         val token: String,
         val zipEntry: String,
@@ -1868,8 +1841,7 @@ object BackupManager {
 
     private fun preparePackPlan(
         snapshot: BackupSnapshot,
-        strictDecryptEncryptedFiles: Boolean = false,
-        onProgress: ((BackupProgressUpdate) -> Unit)? = null
+        strictDecryptEncryptedFiles: Boolean = false
     ): PreparedPackPlan {
         val tokenByCanonicalPath = linkedMapOf<String, String>()
         val tokenBySha256 = linkedMapOf<String, String>()
@@ -1902,38 +1874,6 @@ object BackupManager {
                 null
             }
         }
-
-        var scanTotalCount = 0
-        var scanTotalBytes = 0L
-        if (onProgress != null) {
-            val uniquePathsSeen = HashSet<String>()
-            rewriteSnapshotPaths(snapshot) { raw, _ ->
-                val f = resolveLocalFile(raw)
-                if (f != null) {
-                    val ck = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
-                    if (uniquePathsSeen.add(ck)) {
-                        scanTotalCount++
-                        scanTotalBytes += f.length()
-                    }
-                }
-                raw
-            }
-            onProgress(
-                BackupProgressUpdate(
-                    fraction = 0.05f,
-                    processedCount = 0,
-                    totalCount = scanTotalCount,
-                    processedBytes = 0L,
-                    totalBytes = scanTotalBytes,
-                    stageAr = "جاري فحص وتجهيز المرفقات...",
-                    stageEn = "Scanning & preparing attachments..."
-                )
-            )
-        }
-
-        var scannedUniqueCount = 0
-        var scannedUniqueBytes = 0L
-        var lastScanReportedFraction = -1f
 
         fun packPath(rawPath: String, category: String): String {
             val trimmed = rawPath.trim()
@@ -1971,30 +1911,6 @@ object BackupManager {
                 computeSha256CrcAndSizeFromBytes(portableBytes)
             } else {
                 computeSha256CrcAndSize(file)
-            }
-            scannedUniqueCount++
-            scannedUniqueBytes += file.length()
-            if (onProgress != null) {
-                val ratio = when {
-                    scanTotalBytes > 0L -> (scannedUniqueBytes.toDouble() / scanTotalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-                    scanTotalCount > 0 -> (scannedUniqueCount.toFloat() / scanTotalCount.toFloat()).coerceIn(0f, 1f)
-                    else -> 1f
-                }
-                val mappedFraction = 0.05f + 0.25f * ratio
-                if (mappedFraction - lastScanReportedFraction >= 0.01f || scannedUniqueCount == scanTotalCount) {
-                    lastScanReportedFraction = mappedFraction
-                    onProgress(
-                        BackupProgressUpdate(
-                            fraction = mappedFraction,
-                            processedCount = scannedUniqueCount,
-                            totalCount = scanTotalCount,
-                            processedBytes = scannedUniqueBytes,
-                            totalBytes = scanTotalBytes,
-                            stageAr = "جاري فحص وتجهيز المرفقات...",
-                            stageEn = "Scanning & preparing attachments..."
-                        )
-                    )
-                }
             }
             rawMediaBytes += sizeBytes
             tokenBySha256[sha256]?.let { dedupToken ->
@@ -2161,29 +2077,15 @@ object BackupManager {
 
     fun writeBackupArchive(
         outputStream: OutputStream,
-        snapshot: BackupSnapshot,
-        onProgress: ((BackupProgressUpdate) -> Unit)? = null
-    ): BackupArchiveExportResult = writeBackupArchiveInternal(
-        outputStream = outputStream,
-        snapshot = snapshot,
-        isEncrypted = false,
-        onProgress = onProgress
-    )
+        snapshot: BackupSnapshot
+    ): BackupArchiveExportResult = writeBackupArchiveInternal(outputStream, snapshot, isEncrypted = false)
 
     fun writeEncryptedBackupArchive(
         outputStream: OutputStream,
         snapshot: BackupSnapshot,
-        passphrase: String,
-        onProgress: ((BackupProgressUpdate) -> Unit)? = null
+        passphrase: String
     ): BackupArchiveExportResult {
         require(passphrase.isNotBlank()) { "Passphrase must not be blank for encrypted backups" }
-        onProgress?.invoke(
-            BackupProgressUpdate(
-                fraction = 0.02f,
-                stageAr = "جاري تجهيز التشفير (AES-256)...",
-                stageEn = "Preparing AES-256 encryption..."
-            )
-        )
         val salt = ByteArray(ENC_SALT_BYTES).also { SecureRandom().nextBytes(it) }
         val iv = ByteArray(ENC_IV_BYTES).also { SecureRandom().nextBytes(it) }
         val key = deriveAesKey(passphrase.toCharArray(), salt)
@@ -2198,25 +2100,9 @@ object BackupManager {
 
         val countingCipher = CountingOutputStream(bufferedOut)
         val cipherOut = CipherOutputStream(countingCipher, cipher)
-        val result = writeBackupArchiveInternal(
-            outputStream = cipherOut,
-            snapshot = snapshot,
-            isEncrypted = true,
-            onProgress = onProgress
-        )
+        val result = writeBackupArchiveInternal(cipherOut, snapshot, isEncrypted = true)
         cipherOut.flush()
         cipherOut.close()
-        onProgress?.invoke(
-            BackupProgressUpdate(
-                fraction = 1.0f,
-                processedCount = result.includedFilesCount,
-                totalCount = result.includedFilesCount,
-                processedBytes = result.originalPayloadBytes,
-                totalBytes = result.originalPayloadBytes,
-                stageAr = "تم تشفير وضغط النسخة الاحتياطية",
-                stageEn = "Backup encrypted and compressed"
-            )
-        )
         return result.copy(
             compressedArchiveBytes = ENCRYPTED_MAGIC.size + ENC_SALT_BYTES + ENC_IV_BYTES + countingCipher.bytesWritten,
             isEncrypted = true
@@ -2377,75 +2263,23 @@ object BackupManager {
     private fun writeBackupArchiveInternal(
         outputStream: OutputStream,
         snapshot: BackupSnapshot,
-        isEncrypted: Boolean,
-        onProgress: ((BackupProgressUpdate) -> Unit)? = null
+        isEncrypted: Boolean
     ): BackupArchiveExportResult {
-        val plan = preparePackPlan(snapshot, strictDecryptEncryptedFiles = true, onProgress = onProgress)
-        onProgress?.invoke(
-            BackupProgressUpdate(
-                fraction = 0.32f,
-                processedCount = 0,
-                totalCount = plan.packedEntries.size,
-                processedBytes = 0L,
-                totalBytes = plan.rawMediaBytes,
-                stageAr = if (isEncrypted) "جاري تجهيز البيانات للتشفير..." else "جاري تجهيز وضغط البيانات...",
-                stageEn = if (isEncrypted) "Preparing data for encryption..." else "Preparing & compressing data..."
-            )
-        )
+        val plan = preparePackPlan(snapshot, strictDecryptEncryptedFiles = true)
         val jsonBytes = encodeToJson(plan.rewrittenSnapshot).toByteArray(Charsets.UTF_8)
         val countingOut = CountingOutputStream(BufferedOutputStream(outputStream, IO_BUFFER_SIZE))
         val manifestFiles = JSONArray()
-        val totalEntriesCount = plan.packedEntries.size
-        val totalPayloadBytes = (jsonBytes.size.toLong() + plan.packedEntries.sumOf { it.sizeBytes }).coerceAtLeast(1L)
-        var writtenPayloadBytes = 0L
-        var lastEmittedFraction = 0.32f
-
-        fun emitWriteProgress(
-            processedFiles: Int,
-            stageAr: String,
-            stageEn: String,
-            force: Boolean = false
-        ) {
-            if (onProgress == null) return
-            val payloadRatio = (writtenPayloadBytes.toDouble() / totalPayloadBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-            val fraction = (0.33f + 0.62f * payloadRatio).coerceIn(0.33f, 0.95f)
-            if (force || fraction - lastEmittedFraction >= 0.008f) {
-                lastEmittedFraction = fraction
-                onProgress(
-                    BackupProgressUpdate(
-                        fraction = fraction,
-                        processedCount = processedFiles,
-                        totalCount = totalEntriesCount,
-                        processedBytes = writtenPayloadBytes,
-                        totalBytes = totalPayloadBytes,
-                        stageAr = stageAr,
-                        stageEn = stageEn
-                    )
-                )
-            }
-        }
 
         ZipOutputStream(countingOut).use { zip ->
             zip.setLevel(Deflater.BEST_COMPRESSION)
 
             val jsonEntry = ZipEntry(BACKUP_JSON_ENTRY).apply { method = ZipEntry.DEFLATED }
             zip.putNextEntry(jsonEntry)
-            var jsonOffset = 0
-            while (jsonOffset < jsonBytes.size) {
-                val chunk = minOf(IO_BUFFER_SIZE, jsonBytes.size - jsonOffset)
-                zip.write(jsonBytes, jsonOffset, chunk)
-                jsonOffset += chunk
-                writtenPayloadBytes += chunk
-                emitWriteProgress(
-                    processedFiles = 0,
-                    stageAr = if (isEncrypted) "جاري ضغط وتشفير البيانات..." else "جاري ضغط سجل البيانات...",
-                    stageEn = if (isEncrypted) "Compressing & encrypting records..." else "Compressing database records..."
-                )
-            }
+            zip.write(jsonBytes)
             zip.closeEntry()
 
             val buffer = ByteArray(IO_BUFFER_SIZE)
-            plan.packedEntries.forEachIndexed { idx, entry ->
+            plan.packedEntries.forEach { entry ->
                 if (entry.useStored) {
                     val storedEntry = ZipEntry(entry.zipEntry).apply {
                         method = ZipEntry.STORED
@@ -2462,40 +2296,17 @@ object BackupManager {
                 }
                 val plainBytes = entry.decryptedBytes
                 if (plainBytes != null) {
-                    var off = 0
-                    while (off < plainBytes.size) {
-                        val chunk = minOf(IO_BUFFER_SIZE, plainBytes.size - off)
-                        zip.write(plainBytes, off, chunk)
-                        off += chunk
-                        writtenPayloadBytes += chunk
-                        emitWriteProgress(
-                            processedFiles = idx,
-                            stageAr = if (isEncrypted) "جاري تشفير وحفظ المرفقات..." else "جاري ضغط وحفظ المرفقات...",
-                            stageEn = if (isEncrypted) "Encrypting & archiving attachments..." else "Compressing & archiving attachments..."
-                        )
-                    }
+                    zip.write(plainBytes)
                 } else {
                     BufferedInputStream(FileInputStream(entry.sourceFile), IO_BUFFER_SIZE).use { input ->
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
                             zip.write(buffer, 0, read)
-                            writtenPayloadBytes += read
-                            emitWriteProgress(
-                                processedFiles = idx,
-                                stageAr = if (isEncrypted) "جاري تشفير وحفظ المرفقات..." else "جاري ضغط وحفظ المرفقات...",
-                                stageEn = if (isEncrypted) "Encrypting & archiving attachments..." else "Compressing & archiving attachments..."
-                            )
                         }
                     }
                 }
                 zip.closeEntry()
-                emitWriteProgress(
-                    processedFiles = idx + 1,
-                    stageAr = if (isEncrypted) "جاري تشفير وحفظ المرفقات..." else "جاري ضغط وحفظ المرفقات...",
-                    stageEn = if (isEncrypted) "Encrypting & archiving attachments..." else "Compressing & archiving attachments...",
-                    force = true
-                )
                 manifestFiles.put(
                     JSONObject().apply {
                         put("token", entry.token)
@@ -2507,17 +2318,6 @@ object BackupManager {
                 )
             }
 
-            onProgress?.invoke(
-                BackupProgressUpdate(
-                    fraction = 0.97f,
-                    processedCount = totalEntriesCount,
-                    totalCount = totalEntriesCount,
-                    processedBytes = totalPayloadBytes,
-                    totalBytes = totalPayloadBytes,
-                    stageAr = "جاري كتابة فهرس التحقق وإنهاء الملف...",
-                    stageEn = "Writing verification manifest & finalizing..."
-                )
-            )
             val manifestObj = JSONObject().apply {
                 put("schemaVersion", SCHEMA_VERSION)
                 put("exportedAtMillis", snapshot.exportedAtMillis)
@@ -2537,19 +2337,6 @@ object BackupManager {
         }
 
         val originalPayloadBytes = jsonBytes.size.toLong() + plan.rawMediaBytes
-        if (!isEncrypted) {
-            onProgress?.invoke(
-                BackupProgressUpdate(
-                    fraction = 1.0f,
-                    processedCount = totalEntriesCount,
-                    totalCount = totalEntriesCount,
-                    processedBytes = originalPayloadBytes,
-                    totalBytes = originalPayloadBytes,
-                    stageAr = "تم إنشاء النسخة الاحتياطية بنجاح",
-                    stageEn = "Backup archive ready"
-                )
-            )
-        }
         return BackupArchiveExportResult(
             includedFilesCount = plan.packedEntries.size,
             missingFilesCount = plan.missingFilesCount,
@@ -2568,20 +2355,13 @@ object BackupManager {
         return SecretKeySpec(secret.encoded, "AES")
     }
 
-    private fun decryptEnvelopeToZipFile(
-        encryptedFile: File,
-        destZipFile: File,
-        passphrase: String,
-        onProgress: ((Long, Long) -> Unit)? = null
-    ) {
+    private fun decryptEnvelopeToZipFile(encryptedFile: File, destZipFile: File, passphrase: String) {
         if (passphrase.isBlank()) throw BackupPassphraseRequiredException()
-        val totalLen = encryptedFile.length().coerceAtLeast(1L)
-        if (totalLen <= ENCRYPTED_MAGIC.size + ENC_SALT_BYTES + ENC_IV_BYTES + 16L) {
+        if (encryptedFile.length() <= ENCRYPTED_MAGIC.size + ENC_SALT_BYTES + ENC_IV_BYTES + 16L) {
             throw BackupInvalidPassphraseOrCorruptException("Encrypted backup file is truncated")
         }
         try {
-            val countingFileIn = CountingInputStream(FileInputStream(encryptedFile))
-            BufferedInputStream(countingFileIn, IO_BUFFER_SIZE).use { rawIn ->
+            BufferedInputStream(FileInputStream(encryptedFile), IO_BUFFER_SIZE).use { rawIn ->
                 val magic = ByteArray(ENCRYPTED_MAGIC.size)
                 if (rawIn.read(magic) != ENCRYPTED_MAGIC.size || !magic.contentEquals(ENCRYPTED_MAGIC)) {
                     throw BackupInvalidPassphraseOrCorruptException("Invalid encrypted backup header")
@@ -2596,25 +2376,15 @@ object BackupManager {
                     init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(ENC_GCM_TAG_BITS, iv))
                 }
                 val buffer = ByteArray(IO_BUFFER_SIZE)
-                var lastReportedRatio = -1f
                 CipherInputStream(rawIn, cipher).use { cipherIn ->
                     BufferedOutputStream(FileOutputStream(destZipFile), IO_BUFFER_SIZE).use { out ->
                         while (true) {
                             val read = cipherIn.read(buffer)
                             if (read <= 0) break
                             out.write(buffer, 0, read)
-                            if (onProgress != null) {
-                                val readNow = countingFileIn.bytesRead.coerceAtMost(totalLen)
-                                val ratio = readNow.toFloat() / totalLen.toFloat()
-                                if (ratio - lastReportedRatio >= 0.02f) {
-                                    lastReportedRatio = ratio
-                                    onProgress(readNow, totalLen)
-                                }
-                            }
                         }
                     }
                 }
-                onProgress?.invoke(totalLen, totalLen)
             }
             if (!isZipArchiveFile(destZipFile)) {
                 throw BackupInvalidPassphraseOrCorruptException("Decrypted payload is not a valid archive")
@@ -2634,31 +2404,11 @@ object BackupManager {
     fun readBackupArchiveFromFile(
         file: File,
         targetFilesDir: File,
-        passphrase: String? = null,
-        onProgress: ((BackupProgressUpdate) -> Unit)? = null
+        passphrase: String? = null
     ): BackupSnapshot {
         val envelope = inspectBackupEnvelope(file)
         if (envelope == BackupEnvelopeType.PLAIN_JSON) {
-            onProgress?.invoke(
-                BackupProgressUpdate(
-                    fraction = 0.5f,
-                    processedBytes = 0L,
-                    totalBytes = file.length(),
-                    stageAr = "جاري قراءة وفك سجل البيانات...",
-                    stageEn = "Reading & decoding backup JSON..."
-                )
-            )
-            val decoded = decodeFromJson(file.readText(Charsets.UTF_8))
-            onProgress?.invoke(
-                BackupProgressUpdate(
-                    fraction = 1.0f,
-                    processedBytes = file.length(),
-                    totalBytes = file.length(),
-                    stageAr = "تمت قراءة النسخة بنجاح",
-                    stageEn = "Backup archive decoded"
-                )
-            )
-            return decoded
+            return decodeFromJson(file.readText(Charsets.UTF_8))
         }
         if (envelope == BackupEnvelopeType.UNKNOWN) {
             throw IllegalStateException("Unrecognized or corrupted backup file")
@@ -2676,45 +2426,16 @@ object BackupManager {
                 BackupEnvelopeType.ENCRYPTED_AQARENC1 -> {
                     val decZip = File(restoreBatchDir, "_decrypted_stage.zip")
                     tempDecryptedZip = decZip
-                    decryptEnvelopeToZipFile(file, decZip, passphrase.orEmpty()) { readBytes, totalBytes ->
-                        val frac = 0.02f + 0.28f * (readBytes.toDouble() / totalBytes.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
-                        onProgress?.invoke(
-                            BackupProgressUpdate(
-                                fraction = frac,
-                                processedBytes = readBytes,
-                                totalBytes = totalBytes,
-                                stageAr = "جاري فك تشفير النسخة الاحتياطية...",
-                                stageEn = "Decrypting backup archive..."
-                            )
-                        )
-                    }
+                    decryptEnvelopeToZipFile(file, decZip, passphrase.orEmpty())
                     decZip
                 }
                 BackupEnvelopeType.SPLIT_MANIFEST -> {
-                    onProgress?.invoke(
-                        BackupProgressUpdate(
-                            fraction = 0.05f,
-                            stageAr = "جاري تجميع أجزاء النسخة الاحتياطية...",
-                            stageEn = "Reassembling split backup parts..."
-                        )
-                    )
                     val merged = File(restoreBatchDir, "_reassembled_stage.bak")
                     reassembleSplitBackupParts(file, merged)
                     if (isEncryptedBackupFile(merged)) {
                         val decZip = File(restoreBatchDir, "_decrypted_stage.zip")
                         tempDecryptedZip = decZip
-                        decryptEnvelopeToZipFile(merged, decZip, passphrase.orEmpty()) { readBytes, totalBytes ->
-                            val frac = 0.14f + 0.18f * (readBytes.toDouble() / totalBytes.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
-                            onProgress?.invoke(
-                                BackupProgressUpdate(
-                                    fraction = frac,
-                                    processedBytes = readBytes,
-                                    totalBytes = totalBytes,
-                                    stageAr = "جاري فك تشفير النسخة الاحتياطية...",
-                                    stageEn = "Decrypting backup archive..."
-                                )
-                            )
-                        }
+                        decryptEnvelopeToZipFile(merged, decZip, passphrase.orEmpty())
                         merged.delete()
                         decZip
                     } else {
@@ -2730,35 +2451,8 @@ object BackupManager {
             val restoredByZipEntry = linkedMapOf<String, File>()
             val shaByZipEntry = linkedMapOf<String, String>()
             val buffer = ByteArray(IO_BUFFER_SIZE)
-            val totalZipBytes = zipSourceFile.length().coerceAtLeast(1L)
-            val zipStartFraction = if (envelope == BackupEnvelopeType.ZIP_ARCHIVE) 0.04f else 0.32f
-            val zipSpan = 0.84f - zipStartFraction
-            var extractedFilesCount = 0
-            var lastExtractFraction = -1f
-            val countingZipIn = CountingInputStream(FileInputStream(zipSourceFile))
 
-            fun emitExtractProgress(force: Boolean = false) {
-                if (onProgress == null) return
-                val bytesNow = countingZipIn.bytesRead.coerceAtMost(totalZipBytes)
-                val ratio = (bytesNow.toDouble() / totalZipBytes.toDouble()).toFloat().coerceIn(0f, 1f)
-                val frac = (zipStartFraction + zipSpan * ratio).coerceIn(zipStartFraction, 0.84f)
-                if (force || frac - lastExtractFraction >= 0.01f) {
-                    lastExtractFraction = frac
-                    onProgress(
-                        BackupProgressUpdate(
-                            fraction = frac,
-                            processedCount = extractedFilesCount,
-                            totalCount = 0,
-                            processedBytes = bytesNow,
-                            totalBytes = totalZipBytes,
-                            stageAr = "جاري فك الضغط واستخراج المرفقات...",
-                            stageEn = "Extracting data & attachments..."
-                        )
-                    )
-                }
-            }
-
-            ZipInputStream(BufferedInputStream(countingZipIn, IO_BUFFER_SIZE)).use { zip ->
+            ZipInputStream(BufferedInputStream(FileInputStream(zipSourceFile), IO_BUFFER_SIZE)).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     if (entry.isDirectory) {
@@ -2769,11 +2463,9 @@ object BackupManager {
                     when (entryName) {
                         BACKUP_JSON_ENTRY -> {
                             jsonText = readSmallUtf8Entry(zip)
-                            emitExtractProgress(force = true)
                         }
                         BACKUP_MANIFEST_ENTRY -> {
                             manifestText = readSmallUtf8Entry(zip)
-                            emitExtractProgress(force = true)
                         }
                         else -> {
                             if (entryName.startsWith(ARCHIVE_FILES_DIR)) {
@@ -2792,13 +2484,10 @@ object BackupManager {
                                             if (read <= 0) break
                                             digest.update(buffer, 0, read)
                                             out.write(buffer, 0, read)
-                                            emitExtractProgress(force = false)
                                         }
                                     }
                                     restoredByZipEntry[entryName] = destFile
                                     shaByZipEntry[entryName] = digest.digest().joinToString("") { "%02x".format(it) }
-                                    extractedFilesCount++
-                                    emitExtractProgress(force = true)
                                 }
                             }
                         }
@@ -2809,18 +2498,6 @@ object BackupManager {
             tempDecryptedZip?.delete()
 
             val rawJson = jsonText ?: throw IllegalStateException("Backup archive missing $BACKUP_JSON_ENTRY")
-
-            onProgress?.invoke(
-                BackupProgressUpdate(
-                    fraction = 0.86f,
-                    processedCount = extractedFilesCount,
-                    totalCount = restoredByZipEntry.size,
-                    processedBytes = totalZipBytes,
-                    totalBytes = totalZipBytes,
-                    stageAr = "جاري التحقق من سلامة الملفات والفهرس...",
-                    stageEn = "Verifying file checksums & manifest..."
-                )
-            )
 
             val tokenToLocalPath = linkedMapOf<String, String>()
             if (!manifestText.isNullOrBlank()) {
@@ -2850,21 +2527,8 @@ object BackupManager {
                 }
             }
 
-            onProgress?.invoke(
-                BackupProgressUpdate(
-                    fraction = 0.90f,
-                    processedCount = restoredByZipEntry.size,
-                    totalCount = restoredByZipEntry.size,
-                    processedBytes = totalZipBytes,
-                    totalBytes = totalZipBytes,
-                    stageAr = "جاري قراءة السجلات المالية والعقارية...",
-                    stageEn = "Decoding properties, leases & payments..."
-                )
-            )
             val decoded = decodeFromJson(rawJson)
-            if (decoded.settings.compressBeforeEncryptLocal && restoredByZipEntry.isNotEmpty()) {
-                val totalToEncrypt = restoredByZipEntry.size
-                var encIdx = 0
+            if (decoded.settings.compressBeforeEncryptLocal) {
                 restoredByZipEntry.forEach { (zipEntry, restoredFile) ->
                     if (!restoredFile.exists() || !restoredFile.isFile || !restoredFile.canRead()) {
                         throw IllegalStateException("Restored file is missing or unreadable: $zipEntry")
@@ -2883,36 +2547,11 @@ object BackupManager {
                             throw IllegalStateException("Failed to encrypt restored file locally: $zipEntry")
                         }
                     }
-                    encIdx++
-                    val encFrac = 0.90f + 0.08f * (encIdx.toFloat() / totalToEncrypt.toFloat())
-                    onProgress?.invoke(
-                        BackupProgressUpdate(
-                            fraction = encFrac,
-                            processedCount = encIdx,
-                            totalCount = totalToEncrypt,
-                            processedBytes = totalZipBytes,
-                            totalBytes = totalZipBytes,
-                            stageAr = "جاري تأمين المرفقات المستعادة محلياً...",
-                            stageEn = "Securing restored attachments locally..."
-                        )
-                    )
                 }
             }
-            val rewritten = rewriteSnapshotPaths(decoded) { raw, _ ->
+            return rewriteSnapshotPaths(decoded) { raw, _ ->
                 tokenToLocalPath[raw.trim()] ?: raw
             }
-            onProgress?.invoke(
-                BackupProgressUpdate(
-                    fraction = 1.0f,
-                    processedCount = restoredByZipEntry.size,
-                    totalCount = restoredByZipEntry.size,
-                    processedBytes = totalZipBytes,
-                    totalBytes = totalZipBytes,
-                    stageAr = "تم تجهيز الملفات للاستعادة",
-                    stageEn = "Archive ready for database restore"
-                )
-            )
-            return rewritten
         } catch (t: Throwable) {
             tempDecryptedZip?.delete()
             restoreBatchDir.deleteRecursively()

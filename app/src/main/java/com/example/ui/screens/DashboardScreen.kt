@@ -95,7 +95,9 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1031,14 +1033,18 @@ internal object HeroChartGeometry {
         metrics: DashboardMetrics,
         currency: String,
         isRtl: Boolean,
-        isEn: Boolean
+        isEn: Boolean,
+        plotTopOverride: Float? = null,
+        plotBottomOverride: Float? = null
     ): HeroChartLayout {
         val safeWidth = width.coerceAtLeast(1f)
         val safeHeight = height.coerceAtLeast(1f)
         val plotLeft = (safeWidth * 0.06f).coerceIn(14f, safeWidth * 0.16f)
         val plotRight = (safeWidth - plotLeft).coerceAtLeast(plotLeft + 24f)
-        val plotTop = (safeHeight * 0.38f).coerceIn(50f, safeHeight * 0.48f)
-        val plotBottom = (safeHeight * 0.69f).coerceAtLeast(plotTop + 28f)
+        val fallbackTop = (safeHeight * 0.56f).coerceIn(50f, safeHeight * 0.66f)
+        val fallbackBottom = (safeHeight * 0.78f).coerceAtLeast(fallbackTop + 28f)
+        val plotTop = (plotTopOverride ?: fallbackTop).coerceIn(4f, (safeHeight - 20f).coerceAtLeast(4f))
+        val plotBottom = (plotBottomOverride ?: fallbackBottom).coerceIn(plotTop + 16f, safeHeight.coerceAtLeast(plotTop + 16f))
         val plotWidth = (plotRight - plotLeft).coerceAtLeast(1f)
         val plotHeight = (plotBottom - plotTop).coerceAtLeast(1f)
 
@@ -1301,9 +1307,12 @@ internal fun HeroFinancialOverviewCard(
     val isRtl = layoutDirection == LayoutDirection.Rtl
     val timeRefreshSnapshot by TimeStatusRefreshHelper.refreshStateFlow.collectAsStateWithLifecycle()
 
+    val density = LocalDensity.current
     var selectedPeriod by rememberSaveable { mutableStateOf(HeroIncomePeriod.MONTHLY) }
     var handledPeriodResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    var upperSectionHeightPx by remember { mutableStateOf(0f) }
+    var dividerTopYPx by remember { mutableStateOf(0f) }
 
     LaunchedEffect(resetTick) {
         if (resetTick != handledPeriodResetTick) {
@@ -1494,10 +1503,31 @@ internal fun HeroFinancialOverviewCard(
         else -> MaterialTheme.typography.displaySmall.fontSize
     }
 
-    val chartLayout = remember(cardSize, snapshot.periodStats, metrics, cleanCurrency, isRtl, isEn) {
+    val chartLayout = remember(
+        cardSize,
+        upperSectionHeightPx,
+        dividerTopYPx,
+        density,
+        snapshot.periodStats,
+        metrics,
+        cleanCurrency,
+        isRtl,
+        isEn
+    ) {
         if (cardSize.width <= 0 || cardSize.height <= 0) {
             null
         } else {
+            val hasMeasuredGap = upperSectionHeightPx > 0f && dividerTopYPx > upperSectionHeightPx + 18f
+            val channelPadPx = with(density) { 5.dp.toPx() }
+            val (topOverride, bottomOverride) = if (hasMeasuredGap) {
+                val gapHeight = dividerTopYPx - upperSectionHeightPx
+                val inset = min(channelPadPx, gapHeight * 0.14f)
+                val pTop = upperSectionHeightPx + inset
+                val pBottom = (dividerTopYPx - inset).coerceAtLeast(pTop + 16f)
+                pTop to pBottom
+            } else {
+                null to null
+            }
             HeroChartGeometry.computeLayout(
                 width = cardSize.width.toFloat(),
                 height = cardSize.height.toFloat(),
@@ -1505,7 +1535,9 @@ internal fun HeroFinancialOverviewCard(
                 metrics = metrics,
                 currency = cleanCurrency,
                 isRtl = isRtl,
-                isEn = isEn
+                isEn = isEn,
+                plotTopOverride = topOverride,
+                plotBottomOverride = bottomOverride
             )
         }
     }
@@ -1539,7 +1571,13 @@ internal fun HeroFinancialOverviewCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                    .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 0.dp)
+                    .onSizeChanged { size ->
+                        val h = size.height.toFloat()
+                        if (abs(upperSectionHeightPx - h) > 0.5f) {
+                            upperSectionHeightPx = h
+                        }
+                    }
             ) {
                 // Header: Wallet + Main Total on Start, Frosted Segmented Period Pill on End
                 Row(
@@ -1759,7 +1797,9 @@ internal fun HeroFinancialOverviewCard(
 
                 // 2-Column Income Breakdown Grid
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hero_submetrics_row"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     HeroSubMetric(
@@ -1805,10 +1845,26 @@ internal fun HeroFinancialOverviewCard(
 
             }
 
+            // Dedicated centered plot band between sub-metric icons/numbers and footer strip
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .testTag("hero_curve_channel")
+            )
+
             // Darker Theme-Tinted Translucent Footer Action Strip
             HorizontalDivider(
                 thickness = 1.dp,
-                color = heroTheme.pillDivider
+                color = heroTheme.pillDivider,
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        val topY = coords.positionInParent().y
+                        if (abs(dividerTopYPx - topY) > 0.5f) {
+                            dividerTopYPx = topY
+                        }
+                    }
+                    .testTag("hero_footer_divider")
             )
             Row(
                 modifier = Modifier
@@ -2277,8 +2333,8 @@ private fun HeroFinTechCanvasBackdrop(
 
             val collectedOffsets = chartLayout?.points?.map { it.collectedOffset }.orEmpty()
             val pendingOffsets = chartLayout?.points?.map { it.pendingOffset }.orEmpty()
-            val plotTop = chartLayout?.plotTop ?: (size.height * 0.38f)
-            val plotBottom = chartLayout?.plotBottom ?: (size.height * 0.69f)
+            val plotTop = chartLayout?.plotTop ?: (size.height * 0.56f)
+            val plotBottom = chartLayout?.plotBottom ?: (size.height * 0.78f)
             val plotLeft = chartLayout?.plotLeft ?: (size.width * 0.06f)
             val plotRight = chartLayout?.plotRight ?: (size.width * 0.94f)
 

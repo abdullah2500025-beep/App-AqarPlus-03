@@ -4,6 +4,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +53,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -72,12 +76,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.data.local.AvailableCountries
 import com.example.data.local.AvailableCurrencies
 import com.example.data.local.CompanySettings
 import com.example.migration.mstodo.MsToDoImportCoordinator
+import com.example.ui.BackupProgressState
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldDropdownSelector
 import com.example.ui.components.EmeraldTextField
@@ -576,12 +585,14 @@ fun BackupScreen(
     onShareBackupWithPassphrase: ((String?) -> Unit)? = null,
     pendingEncryptedRestorePrompt: Boolean = false,
     onSubmitEncryptedRestorePassphrase: (String) -> Unit = {},
-    onCancelEncryptedRestore: () -> Unit = {}
+    onCancelEncryptedRestore: () -> Unit = {},
+    backupProgress: BackupProgressState = BackupProgressState()
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
     val settings = uiState.settings
     val listState = rememberLazyListState()
+    val isBackupBusy = uiState.isExporting || backupProgress.isActive
     var showMsToDoSheet by remember { mutableStateOf(false) }
     var encryptBackupEnabled by remember { mutableStateOf(false) }
     var exportPassphrase by remember { mutableStateOf("") }
@@ -831,6 +842,7 @@ fun BackupScreen(
                         onClick = {
                             validateAndLaunchDeviceBackup("AqarPlus_Backup_${Formatters.formatFileTimestamp()}")
                         },
+                        enabled = !isBackupBusy,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                         modifier = Modifier
@@ -886,6 +898,7 @@ fun BackupScreen(
                                 }
                             }
                         },
+                        enabled = !isBackupBusy,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
                         modifier = Modifier
@@ -902,6 +915,7 @@ fun BackupScreen(
                         onClick = {
                             validateAndLaunchDeviceBackup("AqarPlus_Drive_Backup_${Formatters.formatFileTimestamp()}")
                         },
+                        enabled = !isBackupBusy,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, colors.inputBorder),
                         modifier = Modifier.fillMaxWidth().height(46.dp)
@@ -944,6 +958,7 @@ fun BackupScreen(
                         onClick = {
                             restoreBackupLauncher.launch(arrayOf("application/zip", "application/json", "*/*"))
                         },
+                        enabled = !isBackupBusy,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, colors.primaryAccent),
                         modifier = Modifier
@@ -1185,5 +1200,174 @@ fun BackupScreen(
                 }
             }
         )
+    }
+
+    if (backupProgress.isActive) {
+        BackupProgressDialog(
+            progress = backupProgress,
+            lang = lang
+        )
+    }
+}
+
+@Composable
+private fun BackupProgressDialog(
+    progress: BackupProgressState,
+    lang: String
+) {
+    val colors = AppColors.current
+    val isEn = lang == "en"
+    val targetFraction = progress.progressFraction.coerceIn(0f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "backup_progress_fraction"
+    )
+    val displayPercent = (animatedFraction * 100f).toInt().coerceIn(0, 100)
+    val titleText = if (progress.isRestore) {
+        tr("جاري استعادة النسخة الاحتياطية", "Restoring Backup Archive")
+    } else {
+        tr("جاري حفظ النسخة الاحتياطية", "Saving Backup Archive")
+    }
+    val stageText = (if (isEn) progress.stageEn else progress.stageAr).ifBlank {
+        if (progress.isRestore) {
+            tr("جاري معالجة الملفات والسجلات...", "Processing files & records...")
+        } else {
+            tr("جاري ضغط وتجهيز الملفات...", "Compressing & preparing files...")
+        }
+    }
+    val itemsCounterText = when {
+        progress.totalCount > 0 -> {
+            val done = Formatters.formatDisplayDigits(progress.processedCount.toString())
+            val total = Formatters.formatDisplayDigits(progress.totalCount.toString())
+            lLang(lang, "$done / $total عنصر", "$done / $total items")
+        }
+        progress.processedCount > 0 -> {
+            val done = Formatters.formatDisplayDigits(progress.processedCount.toString())
+            lLang(lang, "$done ملف", "$done files")
+        }
+        else -> ""
+    }
+    val bytesCounterText = when {
+        progress.totalBytes > 0L -> {
+            "${Formatters.formatFileSize(progress.processedBytes)} / ${Formatters.formatFileSize(progress.totalBytes)}"
+        }
+        progress.processedBytes > 0L -> {
+            Formatters.formatFileSize(progress.processedBytes)
+        }
+        else -> ""
+    }
+    val combinedCounterText = listOf(itemsCounterText, bytesCounterText)
+        .filter { it.isNotBlank() }
+        .joinToString(" • ")
+
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.border),
+            tonalElevation = 6.dp,
+            shadowElevation = 12.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("backup_progress_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(86.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        progress = { animatedFraction },
+                        modifier = Modifier.fillMaxSize(),
+                        color = colors.primaryAccent,
+                        trackColor = colors.border.copy(alpha = 0.45f),
+                        strokeWidth = 6.dp
+                    )
+                    Text(
+                        text = Formatters.formatPercent(displayPercent.toDouble()),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.primaryAccent,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("backup_progress_percentage")
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = stageText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("backup_progress_stage")
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { animatedFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .testTag("backup_progress_bar"),
+                    color = colors.primaryAccent,
+                    trackColor = colors.surfaceSubtle
+                )
+
+                if (combinedCounterText.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surfaceSubtle,
+                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = combinedCounterText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("backup_progress_counter")
+                        )
+                    }
+                }
+
+                Text(
+                    text = tr(
+                        "يرجى الانتظار وعدم إغلاق التطبيق حتى اكتمال العملية.",
+                        "Please wait and keep the app open until the operation completes."
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
     }
 }

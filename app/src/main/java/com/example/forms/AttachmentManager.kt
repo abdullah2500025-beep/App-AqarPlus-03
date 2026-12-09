@@ -117,7 +117,7 @@ object AttachmentHelper {
             val prefs = runCatching { SettingsDataStore(context).settingsFlow.first() }.getOrNull()
             val ingested = FileOptimizationEngine.ingestUri(
                 context = context,
-                db = AppDatabase.getInstance(context),
+                db = AppDatabase.initializeAndVerify(context),
                 uri = uri,
                 prefix = prefix,
                 subDirName = "smart_form_attachments",

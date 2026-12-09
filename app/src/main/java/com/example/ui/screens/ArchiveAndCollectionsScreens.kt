@@ -44,8 +44,11 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Today
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -58,6 +61,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -108,6 +112,7 @@ import com.example.domain.receipts.ReceiptContextResolver
 import com.example.domain.receipts.ReceiptTemplateType
 import com.example.ui.MainUiState
 import com.example.ui.components.EmeraldFormBottomSheet
+import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LocalRouteActive
 import com.example.ui.components.PaymentStatusPill
@@ -141,7 +146,8 @@ fun ContractsArchiveScreen(
     onRenewContract: (TenantEntity, Long, Double) -> Unit,
     onTerminateContract: (TenantEntity, Boolean) -> Unit,
     onOpenTenantDetail: (TenantEntity) -> Unit = {},
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onTerminateContractWithReason: ((TenantEntity, Boolean, String) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -153,7 +159,17 @@ fun ContractsArchiveScreen(
     var sortByProperty by rememberSaveable { mutableStateOf(false) }
     var showPropertyFilterMenu by remember { mutableStateOf(false) }
     var pullDownAccumulated by remember { mutableFloatStateOf(0f) }
+    var terminateTargetTenant by remember { mutableStateOf<TenantEntity?>(null) }
+    var terminationReason by remember { mutableStateOf("") }
+    var applyEarlyCancellationFee by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    var lastArchiveTab by rememberSaveable { mutableStateOf(selectedTab) }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != lastArchiveTab) {
+            lastArchiveTab = selectedTab
+            listState.scrollToItem(0)
+        }
+    }
 
     val pullToSearchConnection = remember(listState) {
         object : NestedScrollConnection {
@@ -182,7 +198,7 @@ fun ContractsArchiveScreen(
     val propMap = remember(uiState.properties) { uiState.properties.associateBy { it.id } }
     val unitMap = remember(uiState.units) { uiState.units.associateBy { it.id } }
 
-    val now = remember(uiState.tenants) { System.currentTimeMillis() }
+    val now = rememberCurrentLocalDayMillis()
     val thirtyDaysMillis = 30L * 86_400_000L
 
     val matchingTenants = remember(uiState.tenants, searchQuery, selectedPropertyFilterId, sortByProperty, unitMap, propMap) {
@@ -647,10 +663,16 @@ fun ContractsArchiveScreen(
                             }
                             if (tenant.isActive) {
                                 OutlinedButton(
-                                    onClick = { onTerminateContract(tenant, false) },
+                                    onClick = {
+                                        terminateTargetTenant = tenant
+                                        terminationReason = ""
+                                        applyEarlyCancellationFee = false
+                                    },
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("archive_terminate_contract_button_${tenant.id}")
                                 ) {
                                     Text(tr("أرشفة / إنهاء", "Archive / End"), color = colors.error)
                                 }
@@ -663,6 +685,84 @@ fun ContractsArchiveScreen(
 
         item { Spacer(modifier = Modifier.height(24.dp)) }
         }
+    }
+
+    terminateTargetTenant?.let { target ->
+        AlertDialog(
+            onDismissRequest = { terminateTargetTenant = null },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    tr("أرشفة / إنهاء العقد", "Archive / End Contract"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (lang == "en") {
+                            "End lease for ${target.fullName} and archive this contract? Future uncollected rent installments will be cancelled while preserving paid receipts and arrears."
+                        } else {
+                            "هل تريد إنهاء عقد ${target.fullName} وأرشفته؟ سيتم إلغاء الأقساط المستقبلية غير المحصلة مع الاحتفاظ بالسندات المدفوعة والمتأخرات."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                    EmeraldTextField(
+                        value = terminationReason,
+                        onValueChange = { terminationReason = it },
+                        label = tr("سبب الإنهاء / الإخلاء", "Termination / Vacate Reason"),
+                        placeholder = tr("اختياري", "Optional"),
+                        testTag = "archive_termination_reason_input"
+                    )
+                    if (target.earlyCancellationFee > 0.0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { applyEarlyCancellationFee = !applyEarlyCancellationFee }
+                        ) {
+                            Checkbox(
+                                checked = applyEarlyCancellationFee,
+                                onCheckedChange = { applyEarlyCancellationFee = it },
+                                colors = CheckboxDefaults.colors(checkedColor = colors.primaryAccent)
+                            )
+                            Text(
+                                text = tr(
+                                    "تطبيق الشرط الجزائي (${Formatters.formatAmount(target.earlyCancellationFee, currency)})",
+                                    "Apply early cancellation fee (${Formatters.formatAmount(target.earlyCancellationFee, currency)})"
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val reason = terminationReason.trim()
+                        val feeApplied = applyEarlyCancellationFee && target.earlyCancellationFee > 0.0
+                        terminateTargetTenant = null
+                        if (onTerminateContractWithReason != null) {
+                            onTerminateContractWithReason(target, feeApplied, reason)
+                        } else {
+                            onTerminateContract(target, feeApplied)
+                        }
+                    },
+                    modifier = Modifier.testTag("archive_confirm_terminate_button")
+                ) {
+                    Text(tr("تأكيد الإنهاء", "Confirm End"), color = colors.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { terminateTargetTenant = null }) {
+                    Text(tr("تراجع", "Cancel"), color = colors.textMuted)
+                }
+            }
+        )
     }
 }
 
@@ -719,7 +819,7 @@ fun ExpectedCollectionsScreen(
 
     val pendingAndOverdue = remember(uiState.payments) {
         uiState.payments
-            .filter { it.statusEnum != PaymentStatus.PAID }
+            .filter { it.isUnpaidOpen }
             .sortedBy { it.dueDateMillis }
     }
 
@@ -1296,23 +1396,25 @@ fun ExpectedCollectionsScreen(
                                     Text(tr("السند", "Receipt"), color = colors.onPrimary, fontWeight = FontWeight.Bold)
                                 }
 
-                                OutlinedButton(
-                                    onClick = { pendingReversalPayment = payment },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.6f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("paid_revert_btn_${payment.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Undo,
-                                        contentDescription = null,
-                                        tint = colors.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(tr("التراجع", "Revert"), color = colors.error, fontWeight = FontWeight.Bold)
+                                if (payment.statusEnum == PaymentStatus.PAID) {
+                                    OutlinedButton(
+                                        onClick = { pendingReversalPayment = payment },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("paid_revert_btn_${payment.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                            contentDescription = null,
+                                            tint = colors.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(tr("التراجع", "Revert"), color = colors.error, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -1375,7 +1477,14 @@ fun ExpectedCollectionsScreen(
                 if (onRevertPayment != null) {
                     onRevertPayment(pay, reason, onComplete)
                 } else {
-                    onComplete()
+                    PaymentReversalFeedbackBus.emitFailure(
+                        pay.id,
+                        if (lang == "en") {
+                            "Reversal handler is unavailable; physical deletion is disabled."
+                        } else {
+                            "مسار التراجع غير متاح؛ تم إيقاف الحذف الفيزيائي للسندات."
+                        }
+                    )
                 }
             }
         )

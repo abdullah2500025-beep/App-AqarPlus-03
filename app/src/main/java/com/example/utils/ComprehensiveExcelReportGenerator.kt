@@ -9,6 +9,7 @@ import com.example.domain.receipts.DocumentFormattingContext
 import com.example.domain.receipts.DocumentLanguage
 import com.example.domain.receipts.ReceiptNumberFormatter
 import com.example.domain.reports.ReportPeriodFilter
+import com.example.domain.reports.ReportsAnalyticsEngine
 import com.example.domain.reports.ReportsAnalyticsSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -88,22 +89,32 @@ object ComprehensiveExcelReportGenerator {
             rowText(f.label("اسم المنشأة", "Organization"), 0.0, settings.officeName.ifBlank { "Aqar Plus" }, false),
             rowText(f.label("الفترة الزمنية", "Reporting Period"), 0.0, periodDesc, true),
             rowText(f.label("تاريخ الإصدار", "Generated At"), 0.0, generatedStr, false),
-            rowNum(f.label("إجمالي الإيرادات المحصلة", "Total Collected Revenue"), k.collectedTotal, settings.currencyCode, true),
-            rowNum(f.label("المبالغ المعلقة", "Pending Receivables"), k.pendingTotal, settings.currencyCode, false),
-            rowNum(f.label("المبالغ المتأخرة", "Overdue Receivables"), k.overdueTotal, settings.currencyCode, true),
-            rowNum(f.label("إجمالي المصاريف والصيانة", "Total Expenses & Maintenance"), k.expensesTotal, settings.currencyCode, false),
-            rowNum(f.label("المصاريف المدفوعة فعلياً", "Paid Expenses"), k.paidExpensesTotal, settings.currencyCode, true),
-            rowNum(f.label("صافي الدخل الفعلي", "Actual Net Income"), k.netProfit, settings.currencyCode, false, isTotal = true),
-            rowNum(f.label("معدل التحصيل (%)", "Collection Rate (%)"), k.collectionRate * 100.0, "${f.formatInt(k.paidPaymentsCount)} / ${f.formatInt(k.paymentsCount)}", true),
-            rowNum(f.label("معدل الإشغال (%)", "Occupancy Rate (%)"), k.occupancyRate * 100.0, "${f.formatInt(k.occupiedUnits)} / ${f.formatInt(k.leasableUnits)}", false),
-            rowInt(f.label("عدد العقارات", "Total Properties"), k.totalProperties, "", true),
-            rowInt(f.label("إجمالي الوحدات", "Total Units"), k.totalUnits, "${f.label("شاغرة", "Vacant")}: ${k.vacantUnits} • ${f.label("صيانة", "Maint")}: ${k.maintenanceUnits}", false),
-            rowInt(f.label("العقود النشطة", "Active Contracts"), k.activeContractsCount, "${f.label("قريبة الانتهاء", "Expiring Soon")}: ${k.expiringSoonContractsCount}", true),
+            rowNum(f.label("الإيجار المحصل", "Collected Rent"), k.rentCollectedTotal, settings.currencyCode, true),
+            rowNum(f.label("إيرادات تشغيلية أخرى (سعي/إلغاء/رسوم)", "Other Operating Revenue"), k.otherOperatingCollectedTotal, settings.currencyCode, false),
+            rowNum(f.label("عمولات السعي المحصلة", "Collected Brokerage Fees"), k.brokerageFeesTotal, settings.currencyCode, true),
+            rowNum(f.label("رسوم الإلغاء المبكر المحصلة", "Collected Cancellation Fees"), k.cancellationFeesTotal, settings.currencyCode, false),
+            rowNum(f.label("رسوم تشغيلية أخرى محصلة", "Collected Other Operating Fees"), k.otherFeesCollectedTotal, settings.currencyCode, true),
+            rowNum(f.label("إجمالي النقد المحصل", "Gross Cash Collected"), k.grossCashInflowTotal, settings.currencyCode, true),
+            rowNum(f.label("إجمالي الإيرادات التشغيلية المحصلة", "Total Operating Collected Revenue"), k.collectedTotal, settings.currencyCode, false),
+            rowNum(f.label("المبالغ المعلقة المؤكدة", "Pending Confirmed Receivables"), k.pendingTotal, settings.currencyCode, true),
+            rowNum(f.label("المبالغ المتأخرة المؤكدة", "Overdue Confirmed Receivables"), k.overdueTotal, settings.currencyCode, false),
+            rowNum(f.label("التزامات قيد المراجعة (مستبعدة)", "Pending Review Obligations (Excluded)"), k.pendingReviewExpectedTotal, settings.currencyCode, true),
+            rowNum(f.label("التأمينات المستردة (مستبعدة من الإيراد)", "Security Deposits (Refundable - Excluded)"), k.securityDepositsCollectedTotal, settings.currencyCode, false),
+            rowNum(f.label("الدفعات المقدمة غير المخصصة (مستبعدة)", "Unallocated Advances (Excluded)"), k.advanceCollectedTotal, settings.currencyCode, true),
+            rowNum(f.label("تحصيلات غير مخصصة", "Unallocated Collections"), k.unallocatedCollectedTotal, settings.currencyCode, false),
+            rowNum(f.label("إجمالي المصاريف والصيانة", "Total Expenses & Maintenance"), k.expensesTotal, settings.currencyCode, true),
+            rowNum(f.label("المصاريف المدفوعة فعلياً", "Paid Expenses"), k.paidExpensesTotal, settings.currencyCode, false),
+            rowNum(f.label("صافي الدخل التشغيلي الفعلي", "Actual Net Operating Income"), k.netProfit, settings.currencyCode, true, isTotal = true),
+            rowNum(f.label("معدل التحصيل (%)", "Collection Rate (%)"), k.collectionRate * 100.0, "${f.formatInt(k.paidPaymentsCount)} / ${f.formatInt(k.paymentsCount)}", false),
+            rowNum(f.label("معدل الإشغال (%)", "Occupancy Rate (%)"), k.occupancyRate * 100.0, "${f.formatInt(k.occupiedUnits)} / ${f.formatInt(k.leasableUnits)}", true),
+            rowInt(f.label("عدد العقارات", "Total Properties"), k.totalProperties, "", false),
+            rowInt(f.label("إجمالي الوحدات", "Total Units"), k.totalUnits, "${f.label("شاغرة", "Vacant")}: ${k.vacantUnits} • ${f.label("صيانة", "Maint")}: ${k.maintenanceUnits}", true),
+            rowInt(f.label("العقود النشطة", "Active Contracts"), k.activeContractsCount, "${f.label("قريبة الانتهاء", "Expiring Soon")}: ${k.expiringSoonContractsCount}", false),
             rowNum(
                 f.label("تحقق المطابقة المالية (مجموع العقارات مقابل الإجمالي)", "Financial Reconciliation (Properties Sum vs Total)"),
                 rec.kpiCollected,
                 if (rec.isReconciled) f.label("متطابق 100%", "100% Reconciled") else "${f.label("غير مربوط:", "Unallocated:")} ${rec.unallocatedCollected}",
-                false,
+                true,
                 isTotal = true
             )
         )
@@ -124,46 +135,62 @@ object ComprehensiveExcelReportGenerator {
             f.label("الحالة", "Status"),
             f.label("ملاحظات", "Notes")
         )
+        val normalizedLedger = ReportsAnalyticsEngine.buildNormalizedLedgerRows(
+            snapshot = snapshot,
+            sequenceResolution = sequenceResolution,
+            tenants = tenants
+        )
         val receiptRows = mutableListOf<List<XlsxCell>>(receiptHeaders.map { XlsxCell.Text(it, STYLE_HEADER) })
-        snapshot.filteredPayments.forEachIndexed { idx, p ->
+        normalizedLedger.forEachIndexed { idx, row ->
             val st = if (idx % 2 == 0) STYLE_BODY else STYLE_BODY_ALT
             val nt = if (idx % 2 == 0) STYLE_NUM else STYLE_NUM_ALT
-            val seq = sequenceResolution.sequenceForPayment(p.id)
-            val instCode = p.installmentCode.ifBlank { seq?.installmentCode().orEmpty() }
-            val recNo = ReceiptNumberFormatter.resolveDisplayReceiptNumber(
-                p.receiptNumber, p.id, settings, f, p.paidDateMillis ?: p.dueDateMillis
-            )
+            val instCode = row.installmentCode
+            val recNo = row.originalPayment?.let { p ->
+                ReceiptNumberFormatter.resolveDisplayReceiptNumber(
+                    p.receiptNumber, p.id, settings, f, p.paidDateMillis ?: p.dueDateMillis
+                )
+            } ?: row.receiptNumber
             receiptRows.add(
                 listOf(
                     XlsxCell.Text(recNo, st),
                     XlsxCell.Text(if (instCode.isNotBlank()) f.localizeDigits(instCode) else "-", st),
-                    XlsxCell.Text(p.tenantNameSnapshot, st),
-                    XlsxCell.Text(p.propertyNameSnapshot, st),
-                    XlsxCell.Text(p.unitNumberSnapshot, st),
-                    XlsxCell.Text(f.paymentCategoryLabel(p.categoryEnum), st),
-                    XlsxCell.Text(f.paymentMethodLabel(p.methodEnum), st),
-                    XlsxCell.Text(p.issuedByName.ifBlank { "-" }, st),
-                    XlsxCell.Number(p.amount, nt),
-                    XlsxCell.Text(f.formatDate(p.dueDateMillis), st),
-                    XlsxCell.Text(p.paidDateMillis?.let { f.formatDate(it) } ?: "-", st),
-                    XlsxCell.Text(f.paymentStatusLabel(p.statusEnum), st),
-                    XlsxCell.Text(p.notes, st)
+                    XlsxCell.Text(row.tenantName, st),
+                    XlsxCell.Text(row.propertyName, st),
+                    XlsxCell.Text(row.unitNumber, st),
+                    XlsxCell.Text(f.paymentCategoryLabel(row.category), st),
+                    XlsxCell.Text(f.paymentMethodLabel(row.paymentMethod), st),
+                    XlsxCell.Text(row.issuedByName.ifBlank { "-" }, st),
+                    XlsxCell.Number(row.amount, nt),
+                    XlsxCell.Text(f.formatDate(row.dueDateMillis), st),
+                    XlsxCell.Text(row.paidDateMillis?.let { f.formatDate(it) } ?: "-", st),
+                    XlsxCell.Text(f.label(row.statusAr, row.statusEn), st),
+                    XlsxCell.Text(row.notes, st)
                 )
             )
         }
-        if (snapshot.filteredPayments.isNotEmpty()) {
-            receiptRows.add(
-                listOf(
-                    XlsxCell.Text(f.label("إجمالي المحصل", "Collected Total"), STYLE_TOTAL_LABEL),
-                    XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL),
-                    XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL),
-                    XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL),
-                    XlsxCell.Text("", STYLE_TOTAL_LABEL),
-                    XlsxCell.Number(k.collectedTotal, STYLE_TOTAL_NUM),
-                    XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL),
-                    XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL)
+        if (normalizedLedger.isNotEmpty()) {
+            fun addSeparatedReceiptFooter(labelAr: String, labelEn: String, amount: Double) {
+                receiptRows.add(
+                    listOf(
+                        XlsxCell.Text(f.label(labelAr, labelEn), STYLE_TOTAL_LABEL),
+                        XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL),
+                        XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL),
+                        XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL),
+                        XlsxCell.Text("", STYLE_TOTAL_LABEL),
+                        XlsxCell.Number(amount, STYLE_TOTAL_NUM),
+                        XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL),
+                        XlsxCell.Text("", STYLE_TOTAL_LABEL), XlsxCell.Text("", STYLE_TOTAL_LABEL)
+                    )
                 )
-            )
+            }
+            addSeparatedReceiptFooter("إجمالي النقد المحصل", "Gross Cash Collected", k.grossCashInflowTotal)
+            addSeparatedReceiptFooter("إجمالي الإيراد التشغيلي المحصل (إيجار + رسوم)", "Operating Collected Total (Rent + Fees)", k.collectedTotal)
+            addSeparatedReceiptFooter("إجمالي الإيجار المحصل", "Collected Rent Total", k.rentCollectedTotal)
+            addSeparatedReceiptFooter("إيرادات تشغيلية أخرى محصلة", "Other Operating Revenue Collected", k.otherOperatingCollectedTotal)
+            addSeparatedReceiptFooter("التأمينات المستردة (مستبعدة من الإيراد)", "Security Deposits (Excluded)", k.securityDepositsCollectedTotal)
+            addSeparatedReceiptFooter("الدفعات المقدمة غير المخصصة (مستبعدة)", "Unallocated Advances (Excluded)", k.advanceCollectedTotal)
+            addSeparatedReceiptFooter("تحصيلات غير مخصصة", "Unallocated Collections", k.unallocatedCollectedTotal)
+            addSeparatedReceiptFooter("المستحقات المؤكدة غير المسددة (معلق + متأخر)", "Confirmed Unpaid (Pending + Overdue)", k.expectedTotal)
         }
 
         // 3. Expenses & Maintenance

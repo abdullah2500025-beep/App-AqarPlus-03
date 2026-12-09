@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -161,17 +162,21 @@ class PaymentConfirmationAndDrawerTest {
             }
         }
         composeTestRule.mainClock.advanceTimeByFrame()
-        val frame1Bounds = composeTestRule.onNodeWithTag("drawer_marketing_button").fetchSemanticsNode().boundsInRoot
+        val frame1Bounds = composeTestRule.onNodeWithTag("dashboard_drawer_sheet", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         composeTestRule.mainClock.autoAdvance = true
         composeTestRule.waitForIdle()
-        val settledBounds = composeTestRule.onNodeWithTag("drawer_marketing_button").fetchSemanticsNode().boundsInRoot
+        val settledBounds = composeTestRule.onNodeWithTag("dashboard_drawer_sheet", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
 
         assertEquals(DrawerValue.Closed, currentValueObserved)
         assertEquals(DrawerValue.Closed, targetValueObserved)
         assertTrue(!isOpenObserved)
         assertTrue("Expected drawer offscreen right on frame 1, was $frame1Bounds", frame1Bounds.left >= 412f)
         assertTrue("Expected drawer offscreen right when settled, was $settledBounds", settledBounds.left >= 412f)
-        composeTestRule.onNodeWithTag("drawer_marketing_button").assertIsNotDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_drawer_sheet", useUnmergedTree = true).assertIsNotDisplayed()
+        assertTrue(
+            composeTestRule.onAllNodesWithTag("drawer_marketing_button", useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty()
+        )
     }
 
     @Test

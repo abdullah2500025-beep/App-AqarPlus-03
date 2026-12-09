@@ -495,14 +495,27 @@ fun ReportsScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(tr("الملخص المالي للفترة", "Period Financial Summary"), style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                             }
-                            ReportRow(tr("إجمالي الإيرادات المحصلة", "Total Collected Revenue"), Formatters.formatAmount(kpis.collectedTotal, currency), colors.successText)
+                            ReportRow(tr("إجمالي النقد المحصل", "Gross Cash Collected"), Formatters.formatAmount(kpis.grossCashInflowTotal, currency), colors.primaryAccent, bold = true)
+                            ReportRow(tr("إجمالي الإيرادات التشغيلية المحصلة", "Operating Collected Revenue"), Formatters.formatAmount(kpis.collectedTotal, currency), colors.successText)
+                            ReportRow(tr("الإيجار المحصل", "Collected Rent"), Formatters.formatAmount(kpis.rentCollectedTotal, currency), colors.successText)
+                            ReportRow(tr("الإيجار المستحق (معلق + متأخر)", "Due & Uncollected Rent"), Formatters.formatAmount(kpis.rentExpectedTotal, currency), colors.tertiary)
                             ReportRow(tr("إجمالي المصاريف والصيانات", "Total Maintenance & Expenses"), Formatters.formatAmount(kpis.expensesTotal, currency), colors.error)
                             HorizontalDivider(color = colors.border)
-                            ReportRow(tr("صافي الدخل الفعلي", "Actual Net Income"), Formatters.formatAmount(kpis.netProfit, currency), colors.primaryAccent, bold = true)
-                            ReportRow(tr("المتوقع تحصيله (معلق + متأخر)", "Expected Collections (Pending + Overdue)"), Formatters.formatAmount(kpis.expectedTotal, currency), colors.tertiary)
+                            ReportRow(tr("صافي الدخل الفعلي (تشغيلي)", "Actual Net Operating Income"), Formatters.formatAmount(kpis.netProfit, currency), colors.primaryAccent, bold = true)
+                            ReportRow(tr("المتوقع تحصيله (تشغيلي: معلق + متأخر)", "Expected Operating Collections"), Formatters.formatAmount(kpis.expectedTotal, currency), colors.tertiary)
                             ReportRow(tr("مديونية الأقساط الجزئية", "Partial Payment Debts"), Formatters.formatAmount(kpis.debtPendingOrOverdueTotal, currency), colors.error)
                             ReportRow(tr("عمولات السعي المسجلة", "Recorded Brokerage Fees"), Formatters.formatAmount(kpis.brokerageFeesTotal, currency), colors.textPrimary)
                             ReportRow(tr("رسوم الإلغاء المبكر", "Early Cancellation Fees"), Formatters.formatAmount(kpis.cancellationFeesTotal, currency), colors.textPrimary)
+                            ReportRow(tr("رسوم إضافية ومرافق", "Other Fees & Utilities"), Formatters.formatAmount(kpis.otherFeesCollectedTotal, currency), colors.textPrimary)
+                            HorizontalDivider(color = colors.border)
+                            ReportRow(tr("مبالغ التأمين (أمانات مستردة - خارج الدخل)", "Security Deposits (Refundable - Excluded)"), Formatters.formatAmount(kpis.securityDepositsCollectedTotal, currency), colors.textMuted)
+                            ReportRow(tr("العربون والدفعات المقدمة", "Earnest Money & Advances"), Formatters.formatAmount(kpis.advanceCollectedTotal, currency), colors.textMuted)
+                            if (kpis.unallocatedCollectedTotal > 0.004) {
+                                ReportRow(tr("تحصيلات غير مخصصة للمراجعة", "Unallocated Collections"), Formatters.formatAmount(kpis.unallocatedCollectedTotal, currency), colors.amberText)
+                            }
+                            if (kpis.pendingReviewExpectedTotal > 0.004) {
+                                ReportRow(tr("التزامات بانتظار الاعتماد (مراجعة)", "Pending Review Obligations"), Formatters.formatAmount(kpis.pendingReviewExpectedTotal, currency), colors.amberText)
+                            }
                         }
                     }
                 }

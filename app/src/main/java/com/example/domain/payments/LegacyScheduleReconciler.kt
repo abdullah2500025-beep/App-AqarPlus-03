@@ -538,7 +538,7 @@ object LegacyScheduleReconciler {
                 slotPayments.forEach { consumedPaymentIds.add(it.id) }
 
                 val paidInSlot = slotPayments.filter { it.statusEnum == PaymentStatus.PAID }
-                val unpaidInSlot = slotPayments.filter { it.statusEnum != PaymentStatus.PAID }
+                val unpaidInSlot = slotPayments.filter { it.isUnpaidOpen }
                 val provenE = analysis.provenInstallmentExpectedHalalas
 
                 if (paidInSlot.isNotEmpty() && unpaidInSlot.isEmpty()) {
@@ -677,8 +677,29 @@ object LegacyScheduleReconciler {
                     }
                     coveredSlotKeys.add(tenantId to slotIdx)
                 } else {
-                    // Mixed PAID + PENDING/OVERDUE in the exact same period -> preserve receipts cleanly without dropping anything
+                    // Mixed PAID + PENDING/OVERDUE in the exact same period ->
+                    // Consolidate into at most ONE period obligation row without duplicating period debt
+                    // and preserve ALL paid receipts/collections verbatim with an explicit conflict issue.
                     val sumPaid = paidInSlot.sumOf { MoneyHalala.toHalalas(it.amount) }
+                    val paidRefs = paidInSlot.joinToString("، ") { p ->
+                        val ref = p.receiptNumber.ifBlank { "#${p.id}" }
+                        "$ref (${MoneyHalala.toBigDecimalMajor(MoneyHalala.toHalalas(p.amount))})"
+                    }
+                    val unpaidRefs = unpaidInSlot.joinToString("، ") { p ->
+                        val ref = p.receiptNumber.ifBlank { "#${p.id}" }
+                        "$ref (${MoneyHalala.toBigDecimalMajor(MoneyHalala.toHalalas(p.amount))})"
+                    }
+                    issues.add(
+                        ReconciliationIssue(
+                            severity = ReconciliationSeverity.WARNING,
+                            code = "PAID_PENDING_SAME_PERIOD_CONFLICT",
+                            entityType = "PaymentEntity",
+                            entityId = unpaidInSlot.first().id,
+                            messageAr = "تعارض في نفس الفترة بين تحصيل ($paidRefs) ومطالبة معلقة ($unpaidRefs)؛ تم توحيد التزام الفترة دون إنشاء قسط مكرر ودون حذف السندات.",
+                            messageEn = "Same-period PAID ($paidRefs) + PENDING ($unpaidRefs) conflict consolidated into single reviewable period obligation without duplication or deletion."
+                        )
+                    )
+
                     if (provenE != null && sumPaid < provenE && unpaidInSlot.size == 1 && !analysis.hasAdvancePayment && !analysis.hasWaiverNote) {
                         val primary = paidInSlot.first()
                         val instKey = "LEGACY_PAY_${primary.id}"
@@ -709,84 +730,84 @@ object LegacyScheduleReconciler {
                                 createdAtMillis = primary.createdAt,
                                 approvalState = InstallmentApprovalState.PENDING_REVIEW,
                                 originType = InstallmentOriginType.LEGACY_PAYMENT,
-                                reviewReason = "تزامن تحصيل جزئي مع سجل متبقي مكرر في نفس الفترة"
+                                contractReferenceExpectedHalalas = MoneyHalala.toHalalas(unpaidInSlot.first().amount),
+                                reviewReason = "تعارض تحصيل جزئي ($paidRefs) مع سجل متبقٍ/معلق ($unpaidRefs) في نفس الفترة — التزام واحد موحد للمراجعة"
                             )
                         )
                         paidInSlot.forEach { p -> transactions.add(buildTx(p, instKey, CollectionAllocationStatus.ALLOCATED)) }
-                        unpaidInSlot.forEach { p ->
-                            val a = MoneyHalala.toHalalas(p.amount)
-                            val dueD = RiyadhDate.fromEpochMillis(p.dueDateMillis)
-                            val (uT, uP, uU) = resolveSnapshots(p)
-                            installments.add(
-                                ScheduledInstallmentRecord(
-                                    installmentKey = "LEGACY_PAY_${p.id}",
-                                    scheduleKey = analysis.scheduleKey,
-                                    tenantId = tenantId,
-                                    propertyId = p.propertyId ?: analysis.resolvedPropertyId,
-                                    unitId = p.unitId ?: analysis.resolvedUnitId,
-                                    tenantNameSnapshot = uT,
-                                    propertyNameSnapshot = uP,
-                                    unitNumberSnapshot = uU,
-                                    periodIndex = nextPeriodIndex(analysis.scheduleKey),
-                                    category = PaymentCategory.RENT,
-                                    title = p.notes.trim().ifBlank { slot.title },
-                                    dueDate = dueD,
-                                    dueDateMillis = p.dueDateMillis,
-                                    periodStartMillis = slot.periodStartMillis,
-                                    periodEndMillis = slot.periodEndMillis,
-                                    expectedHalalas = a,
-                                    collectedHalalas = 0L,
-                                    status = InstallmentStatusAutoUpdater.resolveInitialStatus(dueD, today),
-                                    isHistorical = dueD < today,
-                                    legacyPaymentId = p.id,
-                                    notes = p.notes,
-                                    createdAtMillis = p.createdAt,
-                                    approvalState = InstallmentApprovalState.PENDING_REVIEW,
-                                    originType = InstallmentOriginType.LEGACY_PAYMENT,
-                                    contractReferenceExpectedHalalas = provenE,
-                                    reviewReason = "سجل متنازع عليه مع سجل تحصيل داخل نفس الفترة"
-                                )
+                    } else if (provenE != null && sumPaid == provenE && !analysis.hasAdvancePayment && !analysis.hasWaiverNote) {
+                        val primary = paidInSlot.first()
+                        val instKey = "LEGACY_PAY_${primary.id}"
+                        val (tName, pName, uNum) = resolveSnapshots(primary)
+                        installments.add(
+                            ScheduledInstallmentRecord(
+                                installmentKey = instKey,
+                                scheduleKey = analysis.scheduleKey,
+                                tenantId = tenantId,
+                                propertyId = primary.propertyId ?: analysis.resolvedPropertyId,
+                                unitId = primary.unitId ?: analysis.resolvedUnitId,
+                                tenantNameSnapshot = tName,
+                                propertyNameSnapshot = pName,
+                                unitNumberSnapshot = uNum,
+                                periodIndex = nextPeriodIndex(analysis.scheduleKey),
+                                category = PaymentCategory.RENT,
+                                title = primary.notes.trim().ifBlank { slot.title },
+                                dueDate = slot.dueDate,
+                                dueDateMillis = slot.dueDateMillis,
+                                periodStartMillis = slot.periodStartMillis,
+                                periodEndMillis = slot.periodEndMillis,
+                                expectedHalalas = provenE,
+                                collectedHalalas = sumPaid,
+                                status = InstallmentStatus.PAID,
+                                isHistorical = slot.dueDate < today,
+                                legacyPaymentId = primary.id,
+                                notes = primary.notes,
+                                createdAtMillis = primary.createdAt,
+                                approvalState = InstallmentApprovalState.PENDING_REVIEW,
+                                originType = InstallmentOriginType.LEGACY_PAYMENT,
+                                contractReferenceExpectedHalalas = unpaidInSlot.sumOf { MoneyHalala.toHalalas(it.amount) },
+                                reviewReason = "تعارض: الفترة مسددة ($paidRefs) مع وجود مطالبة معلقة منافسة ($unpaidRefs) — بانتظار المراجعة دون تكرار التزام"
                             )
-                        }
+                        )
+                        paidInSlot.forEach { p -> transactions.add(buildTx(p, instKey, CollectionAllocationStatus.ALLOCATED)) }
                     } else {
                         paidInSlot.forEach { p ->
                             transactions.add(buildTx(p, null, CollectionAllocationStatus.UNALLOCATED_HISTORICAL))
                         }
-                        unpaidInSlot.forEach { p ->
-                            val a = MoneyHalala.toHalalas(p.amount)
-                            val dueD = RiyadhDate.fromEpochMillis(p.dueDateMillis)
-                            val (uT, uP, uU) = resolveSnapshots(p)
-                            installments.add(
-                                ScheduledInstallmentRecord(
-                                    installmentKey = "LEGACY_PAY_${p.id}",
-                                    scheduleKey = analysis.scheduleKey,
-                                    tenantId = tenantId,
-                                    propertyId = p.propertyId ?: analysis.resolvedPropertyId,
-                                    unitId = p.unitId ?: analysis.resolvedUnitId,
-                                    tenantNameSnapshot = uT,
-                                    propertyNameSnapshot = uP,
-                                    unitNumberSnapshot = uU,
-                                    periodIndex = nextPeriodIndex(analysis.scheduleKey),
-                                    category = PaymentCategory.RENT,
-                                    title = p.notes.trim().ifBlank { slot.title },
-                                    dueDate = dueD,
-                                    dueDateMillis = p.dueDateMillis,
-                                    periodStartMillis = slot.periodStartMillis,
-                                    periodEndMillis = slot.periodEndMillis,
-                                    expectedHalalas = a,
-                                    collectedHalalas = 0L,
-                                    status = InstallmentStatusAutoUpdater.resolveInitialStatus(dueD, today),
-                                    isHistorical = dueD < today,
-                                    legacyPaymentId = p.id,
-                                    notes = p.notes,
-                                    createdAtMillis = p.createdAt,
-                                    approvalState = InstallmentApprovalState.PENDING_REVIEW,
-                                    originType = InstallmentOriginType.LEGACY_PAYMENT,
-                                    contractReferenceExpectedHalalas = provenE,
-                                    reviewReason = "سجل معلق متنازع عليه داخل نفس الفترة"
-                                )
+                        val firstUnpaid = unpaidInSlot.first()
+                        val consolidatedExpected = provenE ?: MoneyHalala.toHalalas(firstUnpaid.amount)
+                        val dueD = RiyadhDate.fromEpochMillis(firstUnpaid.dueDateMillis)
+                        val (uT, uP, uU) = resolveSnapshots(firstUnpaid)
+                        installments.add(
+                            ScheduledInstallmentRecord(
+                                installmentKey = "LEGACY_PAY_${firstUnpaid.id}",
+                                scheduleKey = analysis.scheduleKey,
+                                tenantId = tenantId,
+                                propertyId = firstUnpaid.propertyId ?: analysis.resolvedPropertyId,
+                                unitId = firstUnpaid.unitId ?: analysis.resolvedUnitId,
+                                tenantNameSnapshot = uT,
+                                propertyNameSnapshot = uP,
+                                unitNumberSnapshot = uU,
+                                periodIndex = nextPeriodIndex(analysis.scheduleKey),
+                                category = PaymentCategory.RENT,
+                                title = firstUnpaid.notes.trim().ifBlank { slot.title },
+                                dueDate = dueD,
+                                dueDateMillis = firstUnpaid.dueDateMillis,
+                                periodStartMillis = slot.periodStartMillis,
+                                periodEndMillis = slot.periodEndMillis,
+                                expectedHalalas = consolidatedExpected,
+                                collectedHalalas = 0L,
+                                status = InstallmentStatusAutoUpdater.resolveInitialStatus(dueD, today),
+                                isHistorical = dueD < today,
+                                legacyPaymentId = firstUnpaid.id,
+                                notes = firstUnpaid.notes,
+                                createdAtMillis = firstUnpaid.createdAt,
+                                approvalState = InstallmentApprovalState.PENDING_REVIEW,
+                                originType = InstallmentOriginType.LEGACY_PAYMENT,
+                                contractReferenceExpectedHalalas = sumPaid,
+                                reviewReason = "تعارض سجلات معلقة ($unpaidRefs) مع تحصيلات ($paidRefs) داخل نفس الفترة — قسط مراجعة موحد دون تكرار"
                             )
-                        }
+                        )
                     }
                     coveredSlotKeys.add(tenantId to slotIdx)
                 }
@@ -1282,7 +1303,10 @@ object LegacyScheduleReconciler {
                 cancelledExpectedHalalas = metrics.totalCancelledHalalas,
                 backfilledInstallmentsCount = backfilledCount,
                 pendingReviewInstallmentsCount = metrics.pendingReviewCount,
-                unallocatedTransactionsCount = transactions.count { it.allocationStatus != CollectionAllocationStatus.ALLOCATED },
+                unallocatedTransactionsCount = transactions.count {
+                    it.allocationStatus == CollectionAllocationStatus.UNALLOCATED_HISTORICAL ||
+                        it.allocationStatus == CollectionAllocationStatus.UNALLOCATED_REVIEW
+                },
                 partialSingleRowCount = installments.count { it.status == InstallmentStatus.PARTIALLY_PAID },
                 skippedPostEvictionCount = skippedPostEvictionCount,
                 skippedNonContractContactCount = skippedNonContractContactCount

@@ -683,7 +683,7 @@ class ContactExportAndTemplatesTest {
         composeTestRule.waitForIdle()
 
         // Navigate to Actions section -> open Export to Contacts sheet
-        composeTestRule.onNodeWithText("الإجراءات").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("tenant_section_ACTIONS").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tenant_export_to_contacts_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()

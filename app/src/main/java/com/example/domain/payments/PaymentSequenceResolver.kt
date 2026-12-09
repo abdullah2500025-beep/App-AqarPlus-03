@@ -136,10 +136,16 @@ object PaymentBondClassifier {
         }
     }
 
+    private val explicitAdvanceKeywords = listOf(
+        "دفعة مقدمة", "تأمين ومقدم", "مبلغ مقدم", "عربون",
+        "earnest", "advance payment"
+    )
+
     fun detectUnambiguousFeeCategoryFromNotes(notes: String): PaymentCategory? {
         val text = notes.trim().lowercase()
         if (text.isBlank()) return null
         if (rentKeywords.any { text.contains(it) }) return null
+        if (explicitAdvanceKeywords.any { text.contains(it) }) return null
 
         val hasBrokerage = brokerageKeywords.any { text.contains(it) }
         val hasDeposit = depositKeywords.any { text.contains(it) }
@@ -210,6 +216,12 @@ object PaymentBondClassifier {
                     PaymentCategory.BROKERAGE_FEE -> BondClassification(
                         bondType = FinancialBondType.BROKERAGE_COMMISSION,
                         effectiveCategory = PaymentCategory.BROKERAGE_FEE,
+                        isContractInstallment = false,
+                        wasReclassifiedFromLegacy = true
+                    )
+                    PaymentCategory.CANCELLATION_FEE -> BondClassification(
+                        bondType = FinancialBondType.CANCELLATION_FEE,
+                        effectiveCategory = PaymentCategory.CANCELLATION_FEE,
                         isContractInstallment = false,
                         wasReclassifiedFromLegacy = true
                     )
@@ -420,6 +432,7 @@ object PaymentSequenceResolver {
         // Multiple partial transfers linked to the SAME installmentId share that installment's exact
         // planSequence/installmentIndex (e.g. 12/2) without advancing or shifting indices.
         collections.forEach { tx ->
+            if (tx.allocationStatus == CollectionAllocationStatus.REVERSED.name) return@forEach
             val targetInstId = tx.installmentId ?: return@forEach
             val info = installmentSeqMap[targetInstId] ?: return@forEach
             collectionSeqMap[tx.id] = info
@@ -578,7 +591,7 @@ object PaymentSequenceResolver {
                 val lastPaidIdx = tenantRentPayments.indexOfLast { it.statusEnum == PaymentStatus.PAID }
                     .takeIf { it >= 0 }
                     ?.let { idx -> paymentSeqMap[tenantRentPayments[idx].id]?.index ?: (idx + 1) }
-                val nextDueIdx = tenantRentPayments.indexOfFirst { it.statusEnum != PaymentStatus.PAID }
+                val nextDueIdx = tenantRentPayments.indexOfFirst { it.isUnpaidOpen }
                     .takeIf { it >= 0 }
                     ?.let { idx -> paymentSeqMap[tenantRentPayments[idx].id]?.index ?: (idx + 1) }
 

@@ -529,12 +529,13 @@ private fun MarketingOffersTab(
                                             }
                                             else -> {
                                                 val ctx = androidx.compose.ui.platform.LocalContext.current
-                                                val thumbReq = remember(file.absolutePath, ctx) {
-                                                    val thumb = com.example.storage.FileOptimizationEngine
-                                                        .resolveDisplayImageModel(ctx, file.absolutePath, preferThumbnail = true)
-                                                        ?: file
+                                                val resolvedThumb = com.example.ui.components.rememberDisplayImageModel(
+                                                    path = file.absolutePath,
+                                                    preferThumbnail = true
+                                                )
+                                                val thumbReq = remember(resolvedThumb, file, ctx) {
                                                     coil.request.ImageRequest.Builder(ctx)
-                                                        .data(thumb)
+                                                        .data(resolvedThumb ?: file)
                                                         .size(220, 220)
                                                         .crossfade(false)
                                                         .build()
@@ -1002,12 +1003,13 @@ fun MarketingOfferFormSheet(
                                     }
                                 } else {
                                     val ctx = androidx.compose.ui.platform.LocalContext.current
-                                    val thumbReq = remember(file.absolutePath, ctx) {
-                                        val thumb = com.example.storage.FileOptimizationEngine
-                                            .resolveDisplayImageModel(ctx, file.absolutePath, preferThumbnail = true)
-                                            ?: file
+                                    val resolvedThumb = com.example.ui.components.rememberDisplayImageModel(
+                                        path = file.absolutePath,
+                                        preferThumbnail = true
+                                    )
+                                    val thumbReq = remember(resolvedThumb, file, ctx) {
                                         coil.request.ImageRequest.Builder(ctx)
-                                            .data(thumb)
+                                            .data(resolvedThumb ?: file)
                                             .size(120, 120)
                                             .crossfade(false)
                                             .build()

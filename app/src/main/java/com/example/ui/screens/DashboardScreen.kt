@@ -120,6 +120,7 @@ import com.example.data.local.DashboardQuickShortcut
 import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
+import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
@@ -200,7 +201,7 @@ fun DashboardScreen(
     )
     val attentionPayments = remember(uiState.payments) {
         uiState.payments
-            .filter { it.statusEnum != PaymentStatus.PAID }
+            .filter { it.isUnpaidOpen }
             .take(4)
     }
 
@@ -251,6 +252,7 @@ fun DashboardScreen(
                 metrics = metrics,
                 payments = uiState.payments,
                 collections = uiState.paymentCollectionTransactions,
+                installments = uiState.scheduledInstallments,
                 currency = currency,
                 isEn = isEn,
                 colors = colors,
@@ -1301,6 +1303,7 @@ internal fun HeroFinancialOverviewCard(
     metrics: DashboardMetrics,
     payments: List<PaymentEntity>,
     collections: List<PaymentCollectionTransactionEntity> = emptyList(),
+    installments: List<ScheduledInstallmentEntity> = emptyList(),
     currency: String,
     isEn: Boolean,
     colors: AppPalette,
@@ -1341,6 +1344,7 @@ internal fun HeroFinancialOverviewCard(
         metrics,
         payments,
         collections,
+        installments,
         selectedPeriod,
         isEn,
         timeRefreshSnapshot.sequence,
@@ -1367,7 +1371,8 @@ internal fun HeroFinancialOverviewCard(
             payments = payments,
             collections = collections,
             nowMillis = effectiveNowMillis,
-            timeZone = timeZone
+            timeZone = timeZone,
+            installments = installments
         )
 
         val effectiveStats = if (hasRealRecords) {
@@ -1391,6 +1396,7 @@ internal fun HeroFinancialOverviewCard(
             }
             computedStats.copy(
                 collectedTotal = fallbackCollected,
+                operatingRevenueCollected = fallbackCollected,
                 rentCollected = fallbackCollected,
                 pendingAmount = fallbackPending
             )
@@ -1694,6 +1700,33 @@ internal fun HeroFinancialOverviewCard(
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            val operatingBreakdownText = buildString {
+                                append(
+                                    if (isEn) {
+                                        "Confirmed Operating: ${Formatters.formatAmount(snapshot.periodStats.operatingRevenueCollected, cleanCurrency)}"
+                                    } else {
+                                        "التشغيلي المؤكد: ${Formatters.formatAmount(snapshot.periodStats.operatingRevenueCollected, cleanCurrency)}"
+                                    }
+                                )
+                                if (snapshot.periodStats.unallocatedCollected > 0.01) {
+                                    append(
+                                        if (isEn) {
+                                            " • Unallocated: ${Formatters.formatAmount(snapshot.periodStats.unallocatedCollected, cleanCurrency)}"
+                                        } else {
+                                            " • غير مخصص: ${Formatters.formatAmount(snapshot.periodStats.unallocatedCollected, cleanCurrency)}"
+                                        }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = operatingBreakdownText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = heroTheme.subtleTitle.copy(alpha = 0.88f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("hero_operating_revenue_breakdown")
+                            )
                         }
                     }
 

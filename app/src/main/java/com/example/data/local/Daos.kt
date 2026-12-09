@@ -172,13 +172,13 @@ interface PaymentDao {
     @Query("SELECT id FROM payments WHERE tenantId = :tenantId")
     suspend fun getIdsForTenantOnce(tenantId: Long): List<Long>
 
-    @Query("DELETE FROM payments WHERE propertyId = :propertyId AND status != 'PAID'")
+    @Query("DELETE FROM payments WHERE propertyId = :propertyId AND status IN ('PENDING', 'OVERDUE')")
     suspend fun deleteUnpaidForProperty(propertyId: Long)
 
     @Query("UPDATE payments SET propertyId = NULL, unitId = NULL WHERE propertyId = :propertyId")
     suspend fun clearPropertyAndUnitForProperty(propertyId: Long)
 
-    @Query("DELETE FROM payments WHERE unitId = :unitId AND status != 'PAID'")
+    @Query("DELETE FROM payments WHERE unitId = :unitId AND status IN ('PENDING', 'OVERDUE')")
     suspend fun deleteUnpaidForUnit(unitId: Long)
 
     @Query("UPDATE payments SET unitId = NULL WHERE unitId = :unitId")
@@ -193,7 +193,7 @@ interface PaymentDao {
     @Query("UPDATE payments SET installmentId = NULL WHERE tenantId = :tenantId")
     suspend fun clearInstallmentReferenceForTenant(tenantId: Long)
 
-    @Query("DELETE FROM payments WHERE tenantId = :tenantId AND status != 'PAID'")
+    @Query("DELETE FROM payments WHERE tenantId = :tenantId AND status IN ('PENDING', 'OVERDUE')")
     suspend fun deleteUnpaidForTenant(tenantId: Long)
 
     @Query("DELETE FROM payments")

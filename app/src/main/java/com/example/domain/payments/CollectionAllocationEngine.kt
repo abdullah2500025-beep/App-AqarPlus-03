@@ -5,6 +5,7 @@ import com.example.data.local.PaymentMethod
 enum class CollectionRejectionReason {
     NON_POSITIVE_AMOUNT,
     INSTALLMENT_CANCELLED,
+    INSTALLMENT_PENDING_REVIEW,
     INSTALLMENT_ALREADY_PAID,
     DUPLICATE_TRANSACTION_KEY,
     OVERPAYMENT_NOT_ALLOWED,
@@ -78,6 +79,13 @@ object CollectionAllocationEngine {
                 reason = CollectionRejectionReason.INSTALLMENT_CANCELLED,
                 messageAr = "لا يمكن التحصيل على دفعة ملغاة.",
                 messageEn = "Cannot collect payment against a cancelled installment."
+            )
+        }
+        if (installment.approvalState == InstallmentApprovalState.PENDING_REVIEW) {
+            return CollectionOutcome.Rejected(
+                reason = CollectionRejectionReason.INSTALLMENT_PENDING_REVIEW,
+                messageAr = "لا يمكن التحصيل على قسط بانتظار المراجعة والاعتماد. يرجى اعتماده أولاً.",
+                messageEn = "Cannot collect payment against an unapproved (pending review) installment. Please confirm it first."
             )
         }
         if (existingTransactions.any { it.transactionKey == request.transactionKey }) {

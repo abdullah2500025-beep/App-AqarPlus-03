@@ -3,6 +3,8 @@ package com.example.storage
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.data.local.AppDatabase
@@ -11,8 +13,10 @@ import com.example.data.local.DelimitedPathCodec
 import com.example.data.local.ManagedFileEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
@@ -74,7 +78,8 @@ data class StorageOptimizationStats(
 object FileOptimizationEngine {
 
     private const val THUMB_DIR_NAME = "media_thumbnails"
-    private const val MAX_IMAGE_DIMENSION = 1600
+    private const val MAX_DOCUMENT_IMAGE_DIMENSION = 1600
+    private const val MAX_PHOTO_IMAGE_DIMENSION = 1280
     private const val THUMB_DIMENSION = 320
     private val FILE_SEQ = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -125,6 +130,8 @@ object FileOptimizationEngine {
         return File(thumbDir, "$keyHash.jpg")
     }
 
+    private const val IO_BUFFER_SIZE = 16 * 1024
+
     fun generateThumbnailForFile(
         context: Context,
         sourceFile: File,
@@ -145,24 +152,34 @@ object FileOptimizationEngine {
                 return@runCatching thumbFile
             }
 
-            val rawBytes = LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(sourceFile)
-                ?: return@runCatching null
-            if (rawBytes.isEmpty()) return@runCatching null
+            if (!LocalFileCryptoEngine.isEncryptedFile(sourceFile)) {
+                return@runCatching generateThumbnailFromPlainFile(sourceFile, thumbFile)
+            }
 
-            generateThumbnailFromBytes(context, sourceFile, rawBytes, thumbFile)
+            val stageDir = File(context.cacheDir, "thumb_stage").apply { mkdirs() }
+            val tempPlain = File(stageDir, ".thumb_src_${System.nanoTime()}.img")
+            try {
+                if (!LocalFileCryptoEngine.decryptFileToStagingFile(sourceFile, tempPlain) ||
+                    !tempPlain.exists() || tempPlain.length() == 0L
+                ) {
+                    return@runCatching null
+                }
+                generateThumbnailFromPlainFile(tempPlain, thumbFile)
+            } finally {
+                if (tempPlain.exists()) runCatching { tempPlain.delete() }
+            }
         }.getOrNull()
     }
 
-    private fun generateThumbnailFromBytes(
-        context: Context,
-        sourceFile: File,
-        rawBytes: ByteArray,
-        thumbFile: File = thumbnailFileForSource(context, sourceFile)
+    private fun generateThumbnailFromPlainFile(
+        plainFile: File,
+        thumbFile: File
     ): File? {
-        if (rawBytes.isEmpty() || !hasValidImageSignature(rawBytes)) return null
+        if (!plainFile.exists() || !plainFile.isFile || plainFile.length() == 0L) return null
+        if (!hasValidImageSignature(plainFile)) return null
         return runCatching {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+            BitmapFactory.decodeFile(plainFile.absolutePath, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@runCatching null
 
             var sampleSize = 1
@@ -174,35 +191,37 @@ object FileOptimizationEngine {
             }
 
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return@runCatching null
+            val decoded = BitmapFactory.decodeFile(plainFile.absolutePath, decodeOpts) ?: return@runCatching null
+            val oriented = applyExifOrientationIfNeeded(plainFile, decoded)
             val tmpThumb = File(thumbFile.parentFile, ".${thumbFile.name}.${System.nanoTime()}.tmp")
             try {
                 val scale = minOf(
-                    THUMB_DIMENSION.toFloat() / bitmap.width.coerceAtLeast(1),
-                    THUMB_DIMENSION.toFloat() / bitmap.height.coerceAtLeast(1),
+                    THUMB_DIMENSION.toFloat() / oriented.width.coerceAtLeast(1),
+                    THUMB_DIMENSION.toFloat() / oriented.height.coerceAtLeast(1),
                     1f
                 )
-                val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
-                val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
-                val scaled = if (targetW != bitmap.width || targetH != bitmap.height) {
-                    Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                val targetW = (oriented.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (oriented.height * scale).toInt().coerceAtLeast(1)
+                val scaled = if (targetW != oriented.width || targetH != oriented.height) {
+                    Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
                 } else {
-                    bitmap
+                    oriented
                 }
                 try {
-                    FileOutputStream(tmpThumb).use { out ->
+                    BufferedOutputStream(FileOutputStream(tmpThumb), IO_BUFFER_SIZE).use { out ->
                         scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
                         out.flush()
                     }
                 } finally {
-                    if (scaled !== bitmap) scaled.recycle()
+                    if (scaled !== oriented) scaled.recycle()
                 }
                 if (tmpThumb.exists() && tmpThumb.length() > 0L) {
                     if (thumbFile.exists()) thumbFile.delete()
                     tmpThumb.renameTo(thumbFile)
                 }
             } finally {
-                bitmap.recycle()
+                if (oriented !== decoded) oriented.recycle()
+                decoded.recycle()
                 if (tmpThumb.exists()) runCatching { tmpThumb.delete() }
             }
             if (thumbFile.exists() && thumbFile.length() > 0L) thumbFile else null
@@ -246,7 +265,10 @@ object FileOptimizationEngine {
         autoOptimize: Boolean = true,
         compressBeforeEncrypt: Boolean = false
     ): IngestedFileResult? = withContext(Dispatchers.IO) {
-        runCatching {
+        val stageDir = File(context.cacheDir, "ingest_stage").apply { mkdirs() }
+        val stagedInput = File(stageDir, "raw_${System.nanoTime()}.tmp")
+        val stagedOptimized = File(stageDir, "opt_${System.nanoTime()}.tmp")
+        try {
             val resolver = context.contentResolver
             val rawMime = resolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
             var displayName = ""
@@ -264,12 +286,27 @@ object FileOptimizationEngine {
                 displayName = uri.lastPathSegment.orEmpty()
             }
 
-            val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-            if (rawBytes.isEmpty()) return@runCatching null
+            val digest = MessageDigest.getInstance("SHA-256")
+            var originalSizeBytes = 0L
+            val buf = ByteArray(IO_BUFFER_SIZE)
+            val streamOpened = resolver.openInputStream(uri)?.use { input ->
+                BufferedOutputStream(FileOutputStream(stagedInput), IO_BUFFER_SIZE).use { out ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        digest.update(buf, 0, read)
+                        out.write(buf, 0, read)
+                        originalSizeBytes += read
+                    }
+                }
+                true
+            } ?: false
+            if (!streamOpened || originalSizeBytes <= 0L) return@withContext null
 
-            val category = classifyFile(displayName.ifBlank { prefix }, rawMime)
             val ext = resolveExtension(displayName, rawMime, prefix)
-            val originalSha = sha256Hex(rawBytes)
+            val resolvedMime = resolveMimeType(rawMime, ext)
+            val category = classifyFile(displayName.ifBlank { "$prefix.$ext" }, resolvedMime)
+            val originalSha = digest.digest().joinToString("") { "%02x".format(it) }
             val managedDao = db.managedFileDao()
 
             // Synchronize dedup check + write + upsert so rapid concurrent multi-picks stay consistent
@@ -291,14 +328,14 @@ object FileOptimizationEngine {
                     val updated = existing.copy(
                         thumbnailPath = refreshedThumb,
                         duplicateHitCount = existing.duplicateHitCount + 1,
-                        deduplicatedSavedBytes = existing.deduplicatedSavedBytes + rawBytes.size.toLong(),
+                        deduplicatedSavedBytes = existing.deduplicatedSavedBytes + originalSizeBytes,
                         updatedAtMillis = System.currentTimeMillis()
                     )
                     managedDao.upsertManagedFile(updated)
-                    return@runCatching IngestedFileResult(
+                    return@withContext IngestedFileResult(
                         filePath = existing.filePath,
                         thumbnailPath = refreshedThumb,
-                        mimeType = existing.mimeType.ifBlank { rawMime },
+                        mimeType = existing.mimeType.ifBlank { resolvedMime },
                         originalSha256 = existing.originalSha256,
                         currentSha256 = existing.currentSha256,
                         originalSizeBytes = existing.originalSizeBytes,
@@ -313,38 +350,46 @@ object FileOptimizationEngine {
                 val seq = FILE_SEQ.incrementAndGet()
                 val targetFile = File(targetDir, "${safePrefix}_${System.currentTimeMillis()}_${seq}_${originalSha.take(8)}.$ext")
 
-                var finalPlainBytes = rawBytes
+                var plainSourceFile = stagedInput
                 var optimized = false
-                if (autoOptimize && category == FileCategory.IMAGE && rawMime != "image/gif") {
-                    val compressed = compressImageBytes(rawBytes, preferJpeg = !ext.equals("png", ignoreCase = true))
-                    if (compressed != null && compressed.size < rawBytes.size) {
-                        finalPlainBytes = compressed
+                if (autoOptimize && category == FileCategory.IMAGE && resolvedMime != "image/gif") {
+                    val maxDim = targetMaxDimensionFor(prefix, displayName, subDirName)
+                    if (compressImageFile(
+                            sourceFile = stagedInput,
+                            destFile = stagedOptimized,
+                            preferJpeg = !ext.equals("png", ignoreCase = true),
+                            maxDimension = maxDim
+                        ) &&
+                        stagedOptimized.exists() &&
+                        stagedOptimized.length() in 1L until originalSizeBytes
+                    ) {
+                        plainSourceFile = stagedOptimized
                         optimized = true
                     }
                 }
 
+                val currentSha = sha256File(plainSourceFile)
                 val encryptedOnDisk = if (compressBeforeEncrypt) {
-                    val sealed = LocalFileCryptoEngine.encryptAndWriteAtomically(
+                    val sealed = LocalFileCryptoEngine.encryptFileAtomically(
+                        sourceFile = plainSourceFile,
                         targetFile = targetFile,
-                        plaintext = finalPlainBytes,
                         compressBeforeEncrypt = true
                     )
                     if (!sealed || !LocalFileCryptoEngine.isEncryptedFile(targetFile)) {
                         runCatching { targetFile.delete() }
-                        return@runCatching null
+                        return@withContext null
                     }
                     true
                 } else {
-                    FileOutputStream(targetFile).use {
-                        it.write(finalPlainBytes)
-                        it.flush()
+                    if (!copyFileStreaming(plainSourceFile, targetFile)) {
+                        runCatching { targetFile.delete() }
+                        return@withContext null
                     }
                     false
                 }
 
-                val currentSha = sha256Hex(finalPlainBytes)
                 val thumbFile = if (category == FileCategory.IMAGE) {
-                    generateThumbnailFromBytes(context, targetFile, finalPlainBytes)
+                    generateThumbnailFromPlainFile(plainSourceFile, thumbnailFileForSource(context, targetFile))
                 } else null
                 val now = System.currentTimeMillis()
                 val diskBytes = targetFile.length()
@@ -355,9 +400,9 @@ object FileOptimizationEngine {
                         thumbnailPath = thumbFile?.absolutePath.orEmpty(),
                         originalSha256 = originalSha,
                         currentSha256 = currentSha,
-                        mimeType = rawMime,
+                        mimeType = resolvedMime,
                         fileCategory = category.name,
-                        originalSizeBytes = rawBytes.size.toLong(),
+                        originalSizeBytes = originalSizeBytes,
                         optimizedSizeBytes = diskBytes,
                         isOptimized = optimized,
                         isCompressedBeforeEncrypt = compressBeforeEncrypt,
@@ -370,10 +415,10 @@ object FileOptimizationEngine {
                 IngestedFileResult(
                     filePath = targetFile.absolutePath,
                     thumbnailPath = thumbFile?.absolutePath.orEmpty(),
-                    mimeType = rawMime,
+                    mimeType = resolvedMime,
                     originalSha256 = originalSha,
                     currentSha256 = currentSha,
-                    originalSizeBytes = rawBytes.size.toLong(),
+                    originalSizeBytes = originalSizeBytes,
                     optimizedSizeBytes = diskBytes,
                     isOptimized = optimized,
                     wasDeduplicated = false
@@ -381,7 +426,12 @@ object FileOptimizationEngine {
             } finally {
                 INGEST_MUTEX.unlock()
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (stagedInput.exists()) runCatching { stagedInput.delete() }
+            if (stagedOptimized.exists()) runCatching { stagedOptimized.delete() }
+        }
     }
 
     suspend fun computeStorageDashboardStats(
@@ -435,6 +485,7 @@ object FileOptimizationEngine {
         var optimizedCount = 0
         var failedCount = 0
         var bytesSaved = 0L
+        val optStageDir = File(context.cacheDir, "opt_stage").apply { mkdirs() }
 
         for (entry in all) {
             val file = File(entry.filePath)
@@ -444,44 +495,59 @@ object FileOptimizationEngine {
             val needsEncrypt = settings.compressBeforeEncryptLocal && !LocalFileCryptoEngine.isEncryptedFile(file)
             if (!needsImageOpt && !needsEncrypt) continue
 
-            val beforeDiskBytes = file.readBytes()
-            val backupFile = File(file.parentFile, "${file.name}.bak_opt")
+            val beforeDiskSize = file.length()
+            val backupFile = File(file.parentFile, ".${file.name}.${System.nanoTime()}.bak_opt")
+            val stagePlain = File(optStageDir, "plain_${System.nanoTime()}.tmp")
+            val stageCompressed = File(optStageDir, "comp_${System.nanoTime()}.tmp")
             try {
-                backupFile.writeBytes(beforeDiskBytes)
-                val plainBytes = LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(file)
-                    ?: throw IllegalStateException("Unable to read source file for optimization")
+                if (!copyFileStreaming(file, backupFile)) {
+                    throw IllegalStateException("Unable to snapshot file before optimization")
+                }
+                if (!LocalFileCryptoEngine.decryptFileToStagingFile(file, stagePlain)) {
+                    throw IllegalStateException("Unable to read source file for optimization")
+                }
 
-                var nextPlain = plainBytes
+                var finalPlainFile = stagePlain
                 var didOpt = entry.isOptimized
                 if (needsImageOpt) {
-                    val compressed = compressImageBytes(plainBytes, preferJpeg = !file.extension.equals("png", ignoreCase = true))
-                    if (compressed != null && compressed.size < plainBytes.size) {
-                        nextPlain = compressed
+                    val maxDim = targetMaxDimensionFor(file.name, entry.filePath, file.parentFile?.name.orEmpty())
+                    if (compressImageFile(
+                            sourceFile = stagePlain,
+                            destFile = stageCompressed,
+                            preferJpeg = !file.extension.equals("png", ignoreCase = true),
+                            maxDimension = maxDim
+                        ) &&
+                        stageCompressed.exists() &&
+                        stageCompressed.length() in 1L until stagePlain.length()
+                    ) {
+                        finalPlainFile = stageCompressed
                         didOpt = true
                     }
                 }
 
                 val keepOrEnableEncrypt = entry.isEncryptedAtRest || settings.compressBeforeEncryptLocal
                 val isNowEncrypted = if (keepOrEnableEncrypt) {
-                    val ok = LocalFileCryptoEngine.encryptAndWriteAtomically(
+                    val ok = LocalFileCryptoEngine.encryptFileAtomically(
+                        sourceFile = finalPlainFile,
                         targetFile = file,
-                        plaintext = nextPlain,
                         compressBeforeEncrypt = true
                     )
                     if (!ok) throw IllegalStateException("AES-GCM encryption failed during optimization")
                     true
                 } else {
-                    file.writeBytes(nextPlain)
+                    if (!copyFileStreaming(finalPlainFile, file)) {
+                        throw IllegalStateException("Failed to write optimized image file")
+                    }
                     false
                 }
 
                 val newDiskSize = file.length()
-                val newSha = sha256Hex(nextPlain)
-                val saved = (beforeDiskBytes.size.toLong() - newDiskSize).coerceAtLeast(0L)
+                val newSha = sha256File(finalPlainFile)
+                val saved = (beforeDiskSize - newDiskSize).coerceAtLeast(0L)
                 bytesSaved += saved
                 if (didOpt && !entry.isOptimized) optimizedCount++
                 val thumb = if (category == FileCategory.IMAGE) {
-                    generateThumbnailFromBytes(context, file, nextPlain)
+                    generateThumbnailFromPlainFile(finalPlainFile, thumbnailFileForSource(context, file))
                 } else null
                 managedDao.upsertManagedFile(
                     entry.copy(
@@ -495,13 +561,11 @@ object FileOptimizationEngine {
                         updatedAtMillis = System.currentTimeMillis()
                     )
                 )
-                backupFile.delete()
             } catch (t: Throwable) {
                 failedCount++
                 runCatching {
                     if (backupFile.exists()) {
-                        backupFile.copyTo(file, overwrite = true)
-                        backupFile.delete()
+                        copyFileStreaming(backupFile, file)
                     }
                 }
                 managedDao.upsertManagedFile(
@@ -510,6 +574,10 @@ object FileOptimizationEngine {
                         updatedAtMillis = System.currentTimeMillis()
                     )
                 )
+            } finally {
+                if (backupFile.exists()) runCatching { backupFile.delete() }
+                if (stagePlain.exists()) runCatching { stagePlain.delete() }
+                if (stageCompressed.exists()) runCatching { stageCompressed.delete() }
             }
         }
 
@@ -666,6 +734,14 @@ object FileOptimizationEngine {
         return refs
     }
 
+    private fun hasValidImageSignature(file: File): Boolean {
+        val head = ByteArray(16)
+        val n = runCatching {
+            FileInputStream(file).use { it.read(head) }
+        }.getOrDefault(0)
+        return n >= 4 && hasValidImageSignature(head.copyOf(n))
+    }
+
     private fun hasValidImageSignature(bytes: ByteArray): Boolean {
         if (bytes.size < 4) return false
         // JPEG: FF D8 FF
@@ -709,48 +785,135 @@ object FileOptimizationEngine {
         return false
     }
 
-    private fun compressImageBytes(bytes: ByteArray, preferJpeg: Boolean): ByteArray? {
-        if (!hasValidImageSignature(bytes)) return null
+    private fun applyExifOrientationIfNeeded(sourceFile: File, bitmap: Bitmap): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(sourceFile.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrDefault(bitmap)
+    }
+
+    private fun targetMaxDimensionFor(prefix: String, nameOrPath: String, subDir: String): Int {
+        val combined = "$prefix $nameOrPath $subDir".lowercase(Locale.ROOT)
+        val isPhoto = combined.contains("photo") ||
+            combined.contains("offer") ||
+            combined.contains("logo") ||
+            combined.contains("property") ||
+            combined.contains("thumb")
+        val isDocScan = combined.contains("contract") ||
+            combined.contains("lease") ||
+            combined.contains("legal") ||
+            combined.contains("id_doc") ||
+            combined.contains("cr_") ||
+            combined.contains("_doc")
+        return if (isPhoto && !isDocScan) MAX_PHOTO_IMAGE_DIMENSION else MAX_DOCUMENT_IMAGE_DIMENSION
+    }
+
+    private fun resolveMimeType(rawMime: String, ext: String): String {
+        if (rawMime.isNotBlank() && rawMime != "application/octet-stream") {
+            return rawMime
+        }
+        return when (ext.lowercase(Locale.ROOT)) {
+            "pdf" -> "application/pdf"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "mp4" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "wav" -> "audio/wav"
+            "ogg" -> "audio/ogg"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "zip" -> "application/zip"
+            "txt" -> "text/plain"
+            else -> android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(ext.lowercase(Locale.ROOT))
+                ?.takeIf { it.isNotBlank() }
+                ?: "application/octet-stream"
+        }
+    }
+
+    private fun compressImageFile(
+        sourceFile: File,
+        destFile: File,
+        preferJpeg: Boolean,
+        maxDimension: Int = MAX_DOCUMENT_IMAGE_DIMENSION
+    ): Boolean {
+        if (!hasValidImageSignature(sourceFile)) return false
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching false
 
             var sampleSize = 1
             while (
-                (bounds.outWidth / sampleSize) > MAX_IMAGE_DIMENSION * 2 &&
-                (bounds.outHeight / sampleSize) > MAX_IMAGE_DIMENSION * 2
+                (bounds.outWidth / sampleSize) > maxDimension * 2 &&
+                (bounds.outHeight / sampleSize) > maxDimension * 2
             ) {
                 sampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return@runCatching null
+            val decoded = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts) ?: return@runCatching false
+            val oriented = applyExifOrientationIfNeeded(sourceFile, decoded)
             try {
-                val maxSide = maxOf(decoded.width, decoded.height)
-                val scaled = if (maxSide > MAX_IMAGE_DIMENSION) {
-                    val ratio = MAX_IMAGE_DIMENSION.toFloat() / maxSide.toFloat()
+                val maxSide = maxOf(oriented.width, oriented.height)
+                val scaled = if (maxSide > maxDimension) {
+                    val ratio = maxDimension.toFloat() / maxSide.toFloat()
                     Bitmap.createScaledBitmap(
-                        decoded,
-                        (decoded.width * ratio).toInt().coerceAtLeast(1),
-                        (decoded.height * ratio).toInt().coerceAtLeast(1),
+                        oriented,
+                        (oriented.width * ratio).toInt().coerceAtLeast(1),
+                        (oriented.height * ratio).toInt().coerceAtLeast(1),
                         true
                     )
                 } else {
-                    decoded
+                    oriented
                 }
                 try {
-                    val out = ByteArrayOutputStream()
-                    val format = if (preferJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
-                    val quality = if (preferJpeg) 82 else 100
-                    scaled.compress(format, quality, out)
-                    out.toByteArray()
+                    BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_SIZE).use { out ->
+                        val format = if (preferJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
+                        val quality = if (preferJpeg) 85 else 100
+                        scaled.compress(format, quality, out)
+                        out.flush()
+                    }
                 } finally {
-                    if (scaled !== decoded) scaled.recycle()
+                    if (scaled !== oriented) scaled.recycle()
                 }
+                destFile.exists() && destFile.length() > 0L
             } finally {
+                if (oriented !== decoded) oriented.recycle()
                 decoded.recycle()
             }
-        }.getOrNull()
+        }.getOrDefault(false)
     }
 
     private fun resolveExtension(displayName: String, mime: String, prefix: String): String {
@@ -763,6 +926,43 @@ object FileOptimizationEngine {
             mime.startsWith("video/") || prefix.contains("vid", ignoreCase = true) -> "mp4"
             mime.startsWith("image/") -> "jpg"
             else -> "bin"
+        }
+    }
+
+    private fun sha256File(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(IO_BUFFER_SIZE)
+        BufferedInputStream(FileInputStream(file), IO_BUFFER_SIZE).use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun copyFileStreaming(src: File, dst: File): Boolean {
+        dst.parentFile?.mkdirs()
+        val tmp = File(dst.parentFile, ".${dst.name}.${System.nanoTime()}.copy")
+        return try {
+            val buf = ByteArray(IO_BUFFER_SIZE)
+            BufferedInputStream(FileInputStream(src), IO_BUFFER_SIZE).use { input ->
+                BufferedOutputStream(FileOutputStream(tmp), IO_BUFFER_SIZE).use { out ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                    }
+                    out.flush()
+                }
+            }
+            if (dst.exists()) dst.delete()
+            tmp.renameTo(dst)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
         }
     }
 

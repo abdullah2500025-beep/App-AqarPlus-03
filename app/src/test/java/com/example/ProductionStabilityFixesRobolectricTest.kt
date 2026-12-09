@@ -468,10 +468,12 @@ class ProductionStabilityFixesRobolectricTest {
         assertNull(preservedTx.unitId)
         assertTrue(prefixes.contains("pay_due_${unpaidPayId}_"))
 
-        // Deleting the paid payment should safely remove linked collection tx & recompute installment collected amount without FK crash
+        // Reversing/deleting a paid payment via legacy deletePayment safely preserves REVERSED audit records and recomputes installment collected amount
         repository.deletePayment(preservedPaidPay!!)
-        assertNull(db.paymentDao().getAllPaymentsOnce().find { it.id == paidPayId })
-        assertTrue(db.paymentCollectionDao().getAllCollectionsOnce().isEmpty())
+        val reversedPay = db.paymentDao().getAllPaymentsOnce().find { it.id == paidPayId }
+        assertEquals(PaymentStatus.REVERSED, reversedPay?.statusEnum)
+        val reversedTx = db.paymentCollectionDao().getAllCollectionsOnce().single()
+        assertEquals(com.example.domain.payments.CollectionAllocationStatus.REVERSED.name, reversedTx.allocationStatus)
         val recomputedInst = db.scheduledInstallmentDao().getByIdOnce(paidInstId)!!
         assertEquals(0L, recomputedInst.collectedHalalas)
         assertNull(recomputedInst.legacyPaymentId)

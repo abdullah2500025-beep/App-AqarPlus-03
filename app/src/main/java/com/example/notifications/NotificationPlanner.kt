@@ -5,6 +5,7 @@ import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.NotificationCategory
+import com.example.data.local.PaymentCategory
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
@@ -213,15 +214,31 @@ object NotificationPlanner {
         val lang = settings.languageCode
         val isEn = lang == "en"
         val propertyById = properties.associateBy { it.id }
-        val existingTenantIds = tenants.asSequence().map { it.id }.toHashSet()
+        val tenantById = tenants.associateBy { it.id }
+        val existingTenantIds = tenantById.keys
 
         // 1. Rent & Payment Dues (Upcoming, Due Today, Overdue)
         if (settings.notifyRentDue) {
             val leadDays = settings.rentReminderDaysBefore.coerceIn(0, 14)
             payments.asSequence()
-                .filter { it.statusEnum != PaymentStatus.PAID }
+                .filter { it.isUnpaidOpen }
                 .forEach { payment ->
                     val dueDate = RiyadhDate.fromEpochMillis(payment.dueDateMillis)
+                    val linkedTenant = payment.tenantId?.let { tenantById[it] }
+                    if (linkedTenant != null &&
+                        !linkedTenant.isActive &&
+                        payment.categoryEnum == PaymentCategory.RENT
+                    ) {
+                        val evictionBoundary = RiyadhDate.fromEpochMillis(
+                            linkedTenant.evictedAtMillis ?: linkedTenant.leaseEndMillis
+                        )
+                        val isFutureOrPostEviction =
+                            (payment.statusEnum != PaymentStatus.OVERDUE && dueDate >= todayDate) ||
+                                dueDate > evictionBoundary
+                        if (isFutureOrPostEviction) {
+                            return@forEach
+                        }
+                    }
                     val dueDayStart = dueDate.toStartOfDayMillis()
                     val dueDayEpoch = dueDate.toEpochDay()
                     val unitTag = payment.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {

@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import androidx.core.app.AlarmManagerCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
@@ -24,6 +25,7 @@ import com.example.domain.payments.FinancialStatusRefreshOutcome
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.ui.components.NavRoutes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,7 +58,7 @@ object LocalNotificationScheduler {
         context: Context,
         triggerSource: String,
         nowMillis: Long = System.currentTimeMillis(),
-        database: AppDatabase = AppDatabase.getInstance(context),
+        database: AppDatabase = AppDatabase.initializeAndVerify(context),
         scheduleMidnightAlarm: Boolean = true,
         ensurePeriodicWork: Boolean = true,
         forceRefresh: Boolean = false
@@ -82,7 +84,7 @@ object LocalNotificationScheduler {
         triggerSource: String,
         nowMillis: Long = System.currentTimeMillis(),
         poster: SystemNotificationPoster = AndroidSystemNotificationPoster,
-        database: AppDatabase = AppDatabase.getInstance(context),
+        database: AppDatabase = AppDatabase.initializeAndVerify(context),
         settingsStore: SettingsDataStore = SettingsDataStore(context),
         schedulePlatformAlarm: Boolean = true,
         skipTimeStatusRefresh: Boolean = false
@@ -386,7 +388,7 @@ object LocalNotificationScheduler {
     suspend fun cancelNotificationsForPrefixes(
         context: Context,
         prefixes: List<String>,
-        database: AppDatabase = AppDatabase.getInstance(context),
+        database: AppDatabase = AppDatabase.initializeAndVerify(context),
         poster: SystemNotificationPoster = AndroidSystemNotificationPoster
     ) {
         val logDao = database.notificationLogDao()
@@ -465,7 +467,10 @@ class FinancialStatusRefreshWorker(
                 forceRefresh = LocalNotificationScheduler.shouldForceRefreshFromInput(workerParams)
             )
             Result.success()
-        } catch (_: Exception) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("FinancialRefreshWorker", "Halted background status refresh because database verification failed.", e)
             if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
@@ -483,7 +488,10 @@ class NotificationSyncWorker(
                 triggerSource = "work_manager"
             )
             Result.success()
-        } catch (_: Exception) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("NotificationSyncWorker", "Halted background notification sync because database verification failed.", e)
             if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
@@ -508,6 +516,10 @@ class NotificationAlarmReceiver : BroadcastReceiver() {
                         triggerSource = "alarm_receiver"
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e("NotificationAlarm", "Halted alarm processing safely after database error.", t)
             } finally {
                 pendingResult?.finish()
             }
@@ -535,6 +547,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 LocalNotificationScheduler.rescheduleAllAfterBoot(
                     context = context.applicationContext
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e("BootCompletedReceiver", "Halted boot reschedule safely after database error.", t)
             } finally {
                 pendingResult?.finish()
             }

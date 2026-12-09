@@ -1947,13 +1947,15 @@ private fun MultiDocumentUploadCard(
                                 ) {
                                     if (isImage && (file.exists() || path.startsWith("content://"))) {
                                         val ctx = LocalContext.current
-                                        val thumbModel = remember(path, ctx) {
-                                            val data: Any = if (path.startsWith("content://")) {
+                                        val resolvedThumb = com.example.ui.components.rememberDisplayImageModel(
+                                            path = path,
+                                            preferThumbnail = true
+                                        )
+                                        val thumbModel = remember(resolvedThumb, file, path, ctx) {
+                                            val data: Any = resolvedThumb ?: if (path.startsWith("content://")) {
                                                 Uri.parse(path)
                                             } else {
-                                                com.example.storage.FileOptimizationEngine
-                                                    .resolveDisplayImageModel(ctx, path, preferThumbnail = true)
-                                                    ?: file
+                                                file
                                             }
                                             coil.request.ImageRequest.Builder(ctx)
                                                 .data(data)

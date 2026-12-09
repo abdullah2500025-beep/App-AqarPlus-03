@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -13,6 +14,7 @@ import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.Room
 import com.example.data.local.AppDatabase
 import com.example.data.local.CommunicationTemplateEntity
 import com.example.data.local.CompanySettings
@@ -63,6 +65,8 @@ import com.example.data.local.UnitStatus
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.toDomain
 import com.example.domain.payments.CollectionAllocationStatus
+import com.example.domain.payments.InstallmentApprovalState
+import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.InstallmentStatusAutoUpdater
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.OverpaymentHandlingPolicy
@@ -84,6 +88,7 @@ import com.example.localization.localizedLabel
 import com.example.migration.mstodo.MsToDoImportCoordinator
 import com.example.notifications.LocalNotificationScheduler
 import com.example.notifications.NotificationPermissionHelper
+import com.example.storage.LocalFileCryptoEngine
 import com.example.storage.StorageOptimizationStats
 import com.example.utils.BackupArchiveExportResult
 import com.example.utils.BackupInvalidPassphraseOrCorruptException
@@ -95,12 +100,21 @@ import com.example.utils.BackupSnapshot
 import com.example.utils.ComprehensiveExcelReportGenerator
 import com.example.utils.ComprehensivePdfReportGenerator
 import com.example.utils.Formatters
+import androidx.annotation.VisibleForTesting
+import com.example.security.AppSessionGuard
+import com.example.security.PinChangeOutcome
+import com.example.security.PinCredentialState
+import com.example.security.PinSecurityEngine
+import com.example.security.PinVerifyOutcome
+import com.example.data.local.SecuritySettingsLoadResult
 import com.example.utils.ReportExporter
 import com.example.ui.screens.PaymentReversalFeedbackBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -117,7 +131,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.UUID
@@ -155,7 +174,12 @@ data class HeroPeriodStats(
     val pendingAmount: Double,
     val paidCount: Int,
     val dueCount: Int,
-    val buckets: List<HeroPeriodChartBucket>
+    val buckets: List<HeroPeriodChartBucket>,
+    val operatingRevenueCollected: Double = collectedTotal,
+    val securityDepositsCollected: Double = 0.0,
+    val advanceCollected: Double = 0.0,
+    val otherFeesCollected: Double = 0.0,
+    val unallocatedCollected: Double = 0.0
 )
 
 data class HeroPortfolioSummary(
@@ -168,20 +192,26 @@ data class HeroPortfolioSummary(
     val totalOverdue: Double,
     val overdueCount: Int,
     val totalBrokerageFees: Double,
-    val totalCancellationFees: Double
+    val totalCancellationFees: Double,
+    val rentCollectedTotal: Double = totalCollected,
+    val operatingRevenueCollected: Double = totalCollected,
+    val securityDepositsCollected: Double = 0.0,
+    val advanceCollected: Double = 0.0,
+    val otherFeesCollected: Double = 0.0,
+    val unallocatedCollected: Double = 0.0,
+    val pendingReviewExpected: Double = 0.0
 )
 
 object HeroDashboardStatsCalculator {
 
     private val VALID_DIRECT_COLLECTION_STATUSES = setOf(
-        CollectionAllocationStatus.ALLOCATED.name,
-        CollectionAllocationStatus.UNALLOCATED_REVIEW.name
+        CollectionAllocationStatus.ALLOCATED.name
     )
 
     fun isRentCategory(category: PaymentCategory): Boolean = when (category) {
         PaymentCategory.RENT,
-        PaymentCategory.ADVANCE,
         PaymentCategory.DEBT -> true
+        PaymentCategory.ADVANCE,
         PaymentCategory.SECURITY_DEPOSIT,
         PaymentCategory.BROKERAGE_FEE,
         PaymentCategory.CANCELLATION_FEE,
@@ -202,15 +232,14 @@ object HeroDashboardStatsCalculator {
         return seen.values.toList()
     }
 
-    fun deduplicateUnlinkedCollections(
+    fun deduplicateCollections(
         collections: List<PaymentCollectionTransactionEntity>
     ): List<PaymentCollectionTransactionEntity> {
         if (collections.isEmpty()) return emptyList()
         val seen = LinkedHashMap<String, PaymentCollectionTransactionEntity>(collections.size)
         collections.forEach { tx ->
-            if (tx.legacyPaymentId != null) return@forEach
             if (tx.amountHalalas <= 0L) return@forEach
-            if (tx.allocationStatus !in VALID_DIRECT_COLLECTION_STATUSES) return@forEach
+            if (tx.allocationStatus == "REVERSED") return@forEach
             val key = if (tx.id > 0L) {
                 "id:${tx.id}"
             } else {
@@ -219,6 +248,18 @@ object HeroDashboardStatsCalculator {
             seen.putIfAbsent(key, tx)
         }
         return seen.values.toList()
+    }
+
+    fun deduplicateUnlinkedCollections(
+        collections: List<PaymentCollectionTransactionEntity>,
+        paidPaymentIds: Set<Long> = emptySet()
+    ): List<PaymentCollectionTransactionEntity> {
+        return deduplicateCollections(collections).filter { tx ->
+            val byLegacyId = tx.legacyPaymentId?.takeIf { it in paidPaymentIds }
+            val byKeyId = ReportsAnalyticsEngine.extractLinkedPaymentIdFromKey(tx.transactionKey)
+                ?.takeIf { it in paidPaymentIds }
+            byLegacyId == null && byKeyId == null
+        }
     }
 
     /** Saturday-first 7-day local week bounds `[satStart, nextSatStart)` matching app calendar convention. */
@@ -285,10 +326,39 @@ object HeroDashboardStatsCalculator {
         payments: List<PaymentEntity>,
         collections: List<PaymentCollectionTransactionEntity> = emptyList(),
         nowMillis: Long = System.currentTimeMillis(),
-        timeZone: TimeZone = TimeZone.getDefault()
+        timeZone: TimeZone = TimeZone.getDefault(),
+        installments: List<ScheduledInstallmentEntity> = emptyList()
     ): HeroPeriodStats {
         val dedupPayments = deduplicatePayments(payments)
-        val unlinkedCollections = deduplicateUnlinkedCollections(collections)
+        val dedupCollections = deduplicateCollections(collections)
+        val distinctInstallments = installments.distinctBy {
+            it.installmentKey.ifBlank { "id:${it.id}" }
+        }
+        val instById = distinctInstallments.associateBy { it.id }
+        val instByKey = distinctInstallments.associateBy { it.installmentKey }
+
+        val collectionIndex = ReportsAnalyticsEngine.buildCollectionReconciliationIndex(
+            dedupPaymentsAll = dedupPayments,
+            dedupCollectionsAll = dedupCollections,
+            instById = instById,
+            instByKey = instByKey
+        )
+        val dedupAllUnlinked = collectionIndex.effectiveUnlinkedCollections
+        val reallocatedHalalasByPaymentId = collectionIndex.reallocatedLegacyHalalasByPaymentId
+
+        val remainingDirectByInstId = dedupAllUnlinked
+            .asSequence()
+            .filter { tx ->
+                val linkedInst = tx.installmentId?.let { instById[it] } ?: tx.installmentKey?.let { instByKey[it] }
+                tx.allocationStatus in VALID_DIRECT_COLLECTION_STATUSES &&
+                    tx.installmentId != null &&
+                    (linkedInst == null ||
+                        (linkedInst.status != InstallmentStatus.CANCELLED.name &&
+                            linkedInst.approvalState != InstallmentApprovalState.PENDING_REVIEW.name))
+            }
+            .groupBy { it.installmentId!! }
+            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
+            .toMutableMap()
 
         val (periodStart, periodEnd) = when (period) {
             HeroPeriodKind.WEEKLY -> weekBounds(nowMillis, timeZone)
@@ -297,18 +367,9 @@ object HeroDashboardStatsCalculator {
         }
 
         val rawBuckets = buildEmptyBuckets(period, periodStart, periodEnd, timeZone)
-        val bucketCollected = DoubleArray(rawBuckets.size)
-        val bucketRentCollected = DoubleArray(rawBuckets.size)
-        val bucketNonRentCollected = DoubleArray(rawBuckets.size)
         val bucketPending = DoubleArray(rawBuckets.size)
-        val bucketPaidCount = IntArray(rawBuckets.size)
         val bucketDueCount = IntArray(rawBuckets.size)
-
-        var totalCollected = 0.0
-        var rentCollected = 0.0
-        var nonRentCollected = 0.0
         var totalPending = 0.0
-        var paidCount = 0
         var dueCount = 0
 
         fun findBucketIndex(ts: Long): Int {
@@ -321,45 +382,39 @@ object HeroDashboardStatsCalculator {
             return -1
         }
 
-        dedupPayments.forEach { payment ->
-            val amt = payment.amount.coerceAtLeast(0.0)
-            if (payment.statusEnum == PaymentStatus.PAID) {
-                val effectiveTs = payment.paidDateMillis ?: payment.dueDateMillis
-                val bIdx = findBucketIndex(effectiveTs)
-                if (bIdx >= 0) {
-                    totalCollected += amt
-                    paidCount++
-                    bucketCollected[bIdx] += amt
-                    bucketPaidCount[bIdx]++
-                    if (isRentCategory(payment.categoryEnum)) {
-                        rentCollected += amt
-                        bucketRentCollected[bIdx] += amt
-                    } else {
-                        nonRentCollected += amt
-                        bucketNonRentCollected[bIdx] += amt
-                    }
-                }
-            } else {
-                val bIdx = findBucketIndex(payment.dueDateMillis)
-                if (bIdx >= 0) {
-                    totalPending += amt
-                    dueCount++
-                    bucketPending[bIdx] += amt
-                    bucketDueCount[bIdx]++
-                }
-            }
-        }
+        val cashFlow = ReportsAnalyticsEngine.computeCashFlowSummary(
+            paidPayments = dedupPayments.filter { it.statusEnum == PaymentStatus.PAID },
+            unlinkedCollections = dedupAllUnlinked,
+            reallocatedHalalasByPaymentId = reallocatedHalalasByPaymentId,
+            instById = instById,
+            instByKey = instByKey,
+            bucketIndexResolver = ::findBucketIndex
+        )
 
-        unlinkedCollections.forEach { tx ->
-            val amt = MoneyHalala.toDisplayDouble(tx.amountHalalas).coerceAtLeast(0.0)
-            val bIdx = findBucketIndex(tx.collectedAtMillis)
-            if (bIdx >= 0 && amt > 0.0) {
-                totalCollected += amt
-                rentCollected += amt
-                paidCount++
-                bucketCollected[bIdx] += amt
-                bucketRentCollected[bIdx] += amt
-                bucketPaidCount[bIdx]++
+        dedupPayments.forEach { payment ->
+            if (!payment.isUnpaidOpen) return@forEach
+            val rawAmt = payment.amount.coerceAtLeast(0.0)
+            val linkedInst = payment.installmentId?.let { instById[it] }
+                ?: distinctInstallments.firstOrNull { it.legacyPaymentId == payment.id }
+            if (linkedInst != null && linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name) {
+                return@forEach
+            }
+            val directHalalas = linkedInst?.let { remainingDirectByInstId[it.id] ?: 0L } ?: 0L
+            val effectiveUnpaid = if (linkedInst != null && directHalalas > 0L) {
+                val directAmt = MoneyHalala.toDisplayDouble(directHalalas)
+                val deducted = minOf(rawAmt, directAmt)
+                remainingDirectByInstId[linkedInst.id] =
+                    (directHalalas - MoneyHalala.toHalalas(deducted)).coerceAtLeast(0L)
+                (rawAmt - deducted).coerceAtLeast(0.0)
+            } else {
+                rawAmt
+            }
+            val bIdx = findBucketIndex(payment.dueDateMillis)
+            if (bIdx >= 0 && effectiveUnpaid > 0.004) {
+                totalPending += effectiveUnpaid
+                dueCount++
+                bucketPending[bIdx] += effectiveUnpaid
+                bucketDueCount[bIdx]++
             }
         }
 
@@ -370,11 +425,11 @@ object HeroDashboardStatsCalculator {
                 labelEn = spec.labelEn,
                 startMillis = spec.firstStart,
                 endMillis = spec.firstEnd,
-                collectedTotal = bucketCollected[idx],
-                rentCollected = bucketRentCollected[idx],
-                nonRentCollected = bucketNonRentCollected[idx],
+                collectedTotal = cashFlow.bucketCashByIndex[idx] ?: 0.0,
+                rentCollected = cashFlow.bucketRentByIndex[idx] ?: 0.0,
+                nonRentCollected = cashFlow.bucketNonRentByIndex[idx] ?: 0.0,
                 pendingAmount = bucketPending[idx],
-                paidCount = bucketPaidCount[idx],
+                paidCount = cashFlow.bucketPaidCountByIndex[idx] ?: 0,
                 dueCount = bucketDueCount[idx]
             )
         }
@@ -383,13 +438,18 @@ object HeroDashboardStatsCalculator {
             period = period,
             startMillis = periodStart,
             endMillis = periodEnd,
-            collectedTotal = totalCollected,
-            rentCollected = rentCollected,
-            nonRentCollected = nonRentCollected,
+            collectedTotal = cashFlow.grossCashInflowTotal,
+            rentCollected = cashFlow.rentCollected,
+            nonRentCollected = cashFlow.nonRentCollected,
             pendingAmount = totalPending,
-            paidCount = paidCount,
+            paidCount = cashFlow.totalCashEventsCount,
             dueCount = dueCount,
-            buckets = finalBuckets
+            buckets = finalBuckets,
+            operatingRevenueCollected = cashFlow.operatingRevenueCollected,
+            securityDepositsCollected = cashFlow.securityDepositsCollected,
+            advanceCollected = cashFlow.advanceCollected,
+            otherFeesCollected = cashFlow.otherFeesCollected,
+            unallocatedCollected = cashFlow.unallocatedCollected
         )
     }
 
@@ -397,41 +457,113 @@ object HeroDashboardStatsCalculator {
         payments: List<PaymentEntity>,
         collections: List<PaymentCollectionTransactionEntity> = emptyList(),
         nowMillis: Long = System.currentTimeMillis(),
-        timeZone: TimeZone = TimeZone.getDefault()
+        timeZone: TimeZone = TimeZone.getDefault(),
+        installments: List<ScheduledInstallmentEntity> = emptyList()
     ): HeroPortfolioSummary {
         val dedupPayments = deduplicatePayments(payments)
-        val unlinkedCollections = deduplicateUnlinkedCollections(collections)
+        val dedupCollections = deduplicateCollections(collections)
+        val distinctInstallments = installments.distinctBy {
+            it.installmentKey.ifBlank { "id:${it.id}" }
+        }
+        val instById = distinctInstallments.associateBy { it.id }
+        val instByKey = distinctInstallments.associateBy { it.installmentKey }
 
-        val weekStats = computePeriodStats(HeroPeriodKind.WEEKLY, dedupPayments, unlinkedCollections, nowMillis, timeZone)
-        val monthStats = computePeriodStats(HeroPeriodKind.MONTHLY, dedupPayments, unlinkedCollections, nowMillis, timeZone)
-        val yearStats = computePeriodStats(HeroPeriodKind.YEARLY, dedupPayments, unlinkedCollections, nowMillis, timeZone)
+        val collectionIndex = ReportsAnalyticsEngine.buildCollectionReconciliationIndex(
+            dedupPaymentsAll = dedupPayments,
+            dedupCollectionsAll = dedupCollections,
+            instById = instById,
+            instByKey = instByKey
+        )
+        val dedupAllUnlinked = collectionIndex.effectiveUnlinkedCollections
+        val reallocatedHalalasByPaymentId = collectionIndex.reallocatedLegacyHalalasByPaymentId
+
+        val weekStats = computePeriodStats(HeroPeriodKind.WEEKLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments)
+        val monthStats = computePeriodStats(HeroPeriodKind.MONTHLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments)
+        val yearStats = computePeriodStats(HeroPeriodKind.YEARLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments)
 
         val todayRiyadh = RiyadhDate.fromEpochMillis(nowMillis)
         fun isEffectivelyOverdue(payment: PaymentEntity): Boolean =
             payment.statusEnum == PaymentStatus.OVERDUE ||
-                (payment.statusEnum != PaymentStatus.PAID &&
+                (payment.isUnpaidOpen &&
                     RiyadhDate.fromEpochMillis(payment.dueDateMillis) < todayRiyadh)
 
-        val paidPayments = dedupPayments.filter { it.statusEnum == PaymentStatus.PAID }
-        val overduePayments = dedupPayments.filter { isEffectivelyOverdue(it) }
-        val pendingPayments = dedupPayments.filter { it.statusEnum != PaymentStatus.PAID && !isEffectivelyOverdue(it) }
+        val remainingDirectByInstId = dedupAllUnlinked
+            .asSequence()
+            .filter { tx ->
+                val linkedInst = tx.installmentId?.let { instById[it] } ?: tx.installmentKey?.let { instByKey[it] }
+                tx.allocationStatus in VALID_DIRECT_COLLECTION_STATUSES &&
+                    tx.installmentId != null &&
+                    (linkedInst == null ||
+                        (linkedInst.status != InstallmentStatus.CANCELLED.name &&
+                            linkedInst.approvalState != InstallmentApprovalState.PENDING_REVIEW.name))
+            }
+            .groupBy { it.installmentId!! }
+            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
+            .toMutableMap()
 
-        val totalCollected = paidPayments.sumOf { it.amount } +
-            unlinkedCollections.sumOf { MoneyHalala.toDisplayDouble(it.amountHalalas) }
-        val totalPending = pendingPayments.sumOf { it.amount }
-        val totalOverdue = overduePayments.sumOf { it.amount }
+        val paidPayments = dedupPayments.filter { it.statusEnum == PaymentStatus.PAID }
+        val cashFlow = ReportsAnalyticsEngine.computeCashFlowSummary(
+            paidPayments = paidPayments,
+            unlinkedCollections = dedupAllUnlinked,
+            reallocatedHalalasByPaymentId = reallocatedHalalasByPaymentId,
+            instById = instById,
+            instByKey = instByKey
+        )
+
+        var totalPending = 0.0
+        var totalOverdue = 0.0
+        var overdueCount = 0
+
+        dedupPayments.filter { it.isUnpaidOpen }.forEach { p ->
+            val linkedInst = p.installmentId?.let { instById[it] }
+                ?: distinctInstallments.firstOrNull { it.legacyPaymentId == p.id }
+            if (linkedInst != null && linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name) {
+                return@forEach
+            }
+            val directHalalas = linkedInst?.let { remainingDirectByInstId[it.id] ?: 0L } ?: 0L
+            val effectiveAmt = if (linkedInst != null && directHalalas > 0L) {
+                val directAmt = MoneyHalala.toDisplayDouble(directHalalas)
+                val deducted = minOf(p.amount.coerceAtLeast(0.0), directAmt)
+                remainingDirectByInstId[linkedInst.id] =
+                    (directHalalas - MoneyHalala.toHalalas(deducted)).coerceAtLeast(0L)
+                (p.amount - deducted).coerceAtLeast(0.0)
+            } else {
+                p.amount.coerceAtLeast(0.0)
+            }
+            if (effectiveAmt <= 0.004) return@forEach
+            if (isEffectivelyOverdue(p)) {
+                totalOverdue += effectiveAmt
+                overdueCount++
+            } else {
+                totalPending += effectiveAmt
+            }
+        }
+
+        val pendingReviewExpected = distinctInstallments
+            .filter {
+                it.status != InstallmentStatus.CANCELLED.name &&
+                    it.approvalState == InstallmentApprovalState.PENDING_REVIEW.name
+            }
+            .sumOf { it.expectedHalalas } / 100.0
 
         return HeroPortfolioSummary(
             deduplicatedPayments = dedupPayments,
             weekStats = weekStats,
             monthStats = monthStats,
             yearStats = yearStats,
-            totalCollected = totalCollected,
+            totalCollected = cashFlow.grossCashInflowTotal,
             totalPending = totalPending,
             totalOverdue = totalOverdue,
-            overdueCount = overduePayments.size,
-            totalBrokerageFees = paidPayments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount },
-            totalCancellationFees = paidPayments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount }
+            overdueCount = overdueCount,
+            totalBrokerageFees = cashFlow.brokerageFeesCollected,
+            totalCancellationFees = cashFlow.cancellationFeesCollected,
+            rentCollectedTotal = cashFlow.rentCollected,
+            operatingRevenueCollected = cashFlow.operatingRevenueCollected,
+            securityDepositsCollected = cashFlow.securityDepositsCollected,
+            advanceCollected = cashFlow.advanceCollected,
+            otherFeesCollected = cashFlow.otherFeesCollected,
+            unallocatedCollected = cashFlow.unallocatedCollected,
+            pendingReviewExpected = pendingReviewExpected
         )
     }
 
@@ -530,7 +662,14 @@ data class DashboardMetrics(
     val expiringSoonContractsCount: Int = 0,
     val expiredContractsCount: Int = 0,
     val overduePaymentsCount: Int = 0,
-    val notificationsBadgeCount: Int = 0
+    val notificationsBadgeCount: Int = 0,
+    val rentCollectedTotal: Double = 0.0,
+    val operatingRevenueCollected: Double = 0.0,
+    val securityDepositsCollected: Double = 0.0,
+    val advanceCollected: Double = 0.0,
+    val otherFeesCollected: Double = 0.0,
+    val unallocatedCollected: Double = 0.0,
+    val pendingReviewExpected: Double = 0.0
 )
 
 data class ExportedFileInfo(
@@ -587,11 +726,25 @@ data class BackupProgressState(
     val stageEn: String = ""
 )
 
+enum class PinLockStatus {
+    NONE,
+    COOLDOWN_ACTIVE,
+    PIN_CREDENTIAL_MISSING_OR_CORRUPT,
+    DATASTORE_READ_ERROR
+}
+
 @Immutable
 data class MainUiState(
     val isReady: Boolean = false,
     val isUnlocked: Boolean = false,
     val pinError: String? = null,
+    val securityLoadError: Boolean = false,
+    val securityLoadErrorMessage: String? = null,
+    val pinCredentialState: PinCredentialState = PinCredentialState.NONE,
+    val pinFailedAttempts: Int = 0,
+    val pinLockoutRemainingMillis: Long = 0L,
+    val pinLockStatus: PinLockStatus = PinLockStatus.NONE,
+    val pinOperationError: String? = null,
     val properties: List<PropertyEntity> = emptyList(),
     val units: List<UnitEntity> = emptyList(),
     val tenants: List<TenantEntity> = emptyList(),
@@ -645,10 +798,23 @@ data class MainUiState(
     )
 )
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel private constructor(
+    application: Application,
+    private val settingsStore: SettingsDataStore
+) : AndroidViewModel(application) {
 
-    private val database = AppDatabase.getInstance(application)
-    private val settingsStore = SettingsDataStore(application)
+    @Suppress("unused")
+    constructor(application: Application) : this(application, SettingsDataStore(application))
+
+    companion object {
+        @VisibleForTesting
+        internal fun createForTest(
+            application: Application,
+            customSettingsStore: SettingsDataStore
+        ): MainViewModel = MainViewModel(application, customSettingsStore)
+    }
+
+    private val database = AppDatabase.initializeAndVerify(application)
     private val repository = PropertyRepository(application, database, settingsStore)
 
     val msToDoCoordinator = MsToDoImportCoordinator(
@@ -663,9 +829,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isUnlocked = MutableStateFlow(false)
     private val _pinError = MutableStateFlow<String?>(null)
+    private val _pinLockoutRemainingMillis = MutableStateFlow(0L)
+    private val _pinOperationError = MutableStateFlow<String?>(null)
     private val _isExporting = MutableStateFlow(false)
     private val _exportedFileSheet = MutableStateFlow<ExportedFileInfo?>(null)
     val exportedFileSheet: StateFlow<ExportedFileInfo?> = _exportedFileSheet
+
+    @Volatile
+    private var securityClock: () -> Long = System::currentTimeMillis
+
+    @Volatile
+    private var latestLockProtectionRequired: Boolean = false
+
+    private var lockoutCountdownJob: Job? = null
+
+    @VisibleForTesting
+    internal fun setSecurityClockForTest(clock: () -> Long) {
+        securityClock = clock
+    }
+
+    @VisibleForTesting
+    internal fun dispatchLifecycleStoppedForTest(activity: Activity) {
+        appLifecycleCallbacks.onActivityStopped(activity)
+    }
+
+    @VisibleForTesting
+    internal fun dispatchLifecycleResumedForTest(activity: Activity) {
+        appLifecycleCallbacks.onActivityResumed(activity)
+    }
 
     private val _installmentOperationState = MutableStateFlow<InstallmentOperationState>(InstallmentOperationState.Idle)
     val installmentOperationState: StateFlow<InstallmentOperationState> = _installmentOperationState.asStateFlow()
@@ -673,12 +864,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val activeReversalPaymentIds = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
 
     private var _pendingLegacyBackupFile: File? = null
+    private var _pendingLegacyBackupPassphrase: String? = null
     private val _pendingLegacyBackupRestore = MutableStateFlow<BackupRestoreInspection?>(null)
     val pendingLegacyBackupRestore: StateFlow<BackupRestoreInspection?> = _pendingLegacyBackupRestore
 
     private var _pendingEncryptedBackupFile: File? = null
     private val _pendingEncryptedRestorePrompt = MutableStateFlow(false)
     val pendingEncryptedRestorePrompt: StateFlow<Boolean> = _pendingEncryptedRestorePrompt.asStateFlow()
+
+    @VisibleForTesting
+    internal var inAppRestorePhaseHookForTest: ((AppDatabase.RestoreTxPhase) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var inAppRestoreStopAfterPhaseForCrashTest: AppDatabase.RestoreTxPhase? = null
+
+    @VisibleForTesting
+    internal var inAppRestoreSettingsOverrideForTest: (suspend (SettingsDataStore, CompanySettings, Long) -> Unit)? = null
+
+    private class SimulatedInAppCrashForTest : RuntimeException("Simulated process crash during in-app restore")
 
     private val _storageOptimizationStats = MutableStateFlow(StorageOptimizationStats())
     val storageOptimizationStats: StateFlow<StorageOptimizationStats> = _storageOptimizationStats.asStateFlow()
@@ -690,6 +893,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val lastBackupExportResult: StateFlow<BackupArchiveExportResult?> = _lastBackupExportResult.asStateFlow()
 
     private val backupOperationLock = AtomicBoolean(false)
+    @Volatile
+    private var lastBackupProgressEmitAtMs: Long = 0L
     private val _backupProgress = MutableStateFlow(BackupProgressState())
     val backupProgress: StateFlow<BackupProgressState> = _backupProgress.asStateFlow()
 
@@ -745,11 +950,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun lockForSessionBoundary(clearError: Boolean = true) {
+        _isUnlocked.value = false
+        if (clearError && _pinLockoutRemainingMillis.value <= 0L) {
+            _pinError.value = null
+        }
+        _pinOperationError.value = null
+        _exportedFileSheet.value = null
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(appCtx) }
+        }
+    }
+
+    private fun startOrUpdateLockoutCountdown(
+        lockoutUntilMillis: Long,
+        lockoutDurationMillis: Long
+    ) {
+        lockoutCountdownJob?.cancel()
+        val initialRemaining = PinSecurityEngine.computeRemainingCooldownMillis(
+            lockoutUntilWallMillis = lockoutUntilMillis,
+            lockoutDurationMillis = lockoutDurationMillis,
+            nowWallMillis = securityClock()
+        )
+        _pinLockoutRemainingMillis.value = initialRemaining
+        if (initialRemaining <= 0L) {
+            return
+        }
+        val initSecs = ((initialRemaining + 999L) / 1000L).toInt().coerceAtLeast(1)
+        _pinError.value = m(
+            "تم تجاوز عدد المحاولات المسموح به. انتظر $initSecs ثانية قبل المحاولة مرة أخرى.",
+            "Too many failed attempts. Wait ${initSecs}s before trying again."
+        )
+        lockoutCountdownJob = viewModelScope.launch {
+            while (isActive) {
+                delay(500L)
+                val currentRemaining = PinSecurityEngine.computeRemainingCooldownMillis(
+                    lockoutUntilWallMillis = lockoutUntilMillis,
+                    lockoutDurationMillis = lockoutDurationMillis,
+                    nowWallMillis = securityClock()
+                )
+                _pinLockoutRemainingMillis.value = currentRemaining
+                if (currentRemaining <= 0L) {
+                    _pinError.value = null
+                    break
+                }
+                val secs = ((currentRemaining + 999L) / 1000L).toInt().coerceAtLeast(1)
+                _pinError.value = m(
+                    "تم تجاوز عدد المحاولات المسموح به. انتظر $secs ثانية قبل المحاولة مرة أخرى.",
+                    "Too many failed attempts. Wait ${secs}s before trying again."
+                )
+            }
+        }
+    }
+
+    private fun syncLockoutCountdownFromStore() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val sec = repository.readSecurityStateOnce()
+            if (sec is SecuritySettingsLoadResult.Loaded) {
+                val rem = PinSecurityEngine.computeRemainingCooldownMillis(
+                    sec.lockoutUntilMillis,
+                    sec.lockoutDurationMillis,
+                    securityClock()
+                )
+                if (rem > 0L) {
+                    startOrUpdateLockoutCountdown(sec.lockoutUntilMillis, sec.lockoutDurationMillis)
+                } else if (_pinLockoutRemainingMillis.value > 0L) {
+                    lockoutCountdownJob?.cancel()
+                    _pinLockoutRemainingMillis.value = 0L
+                    _pinError.value = null
+                }
+            }
+        }
+    }
+
     private val appLifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
         override fun onActivityStarted(activity: Activity) = Unit
         override fun onActivityResumed(activity: Activity) {
             if (activity.javaClass.name == "com.example.MainActivity") {
+                AppSessionGuard.onActivityResumed()
+                syncLockoutCountdownFromStore()
                 refreshFinancialStatusesAndReschedule(
                     triggerSource = "app_resume",
                     forceRefresh = false,
@@ -759,7 +1040,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         override fun onActivityPaused(activity: Activity) = Unit
-        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) {
+            if (activity.javaClass.name == "com.example.MainActivity") {
+                if (!AppSessionGuard.shouldSuppressLockOnStop(activity.isChangingConfigurations)) {
+                    if (latestLockProtectionRequired || uiState.value.settings.pinEnabled || uiState.value.securityLoadError) {
+                        lockForSessionBoundary()
+                    }
+                }
+            }
+        }
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
         override fun onActivityDestroyed(activity: Activity) = Unit
     }
@@ -787,33 +1076,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val initialSettings = repository.companySettings.first()
-                if (initialSettings.hasCompletedOnboarding && !initialSettings.pinEnabled) {
-                    _isUnlocked.value = true
-                }
-                LocalNotificationScheduler.ensurePeriodicWork(app)
-                repository.reclassifyLegacyFeeBondsSafely()
-                LocalNotificationScheduler.refreshFinancialStatusesOnly(
-                    context = app,
-                    triggerSource = "app_init",
-                    database = database,
-                    scheduleMidnightAlarm = true,
-                    ensurePeriodicWork = true,
-                    forceRefresh = true
-                )
-                repository.seedDefaultTemplatesIfEmpty(initialSettings.languageCode)
-                repository.seedDefaultContactExportTemplateIfEmpty(initialSettings.languageCode)
-                if (initialSettings.hasCompletedOnboarding) {
-                    LocalNotificationScheduler.syncAndDispatch(
+                val initialSecurity = repository.readSecurityStateOnce()
+                if (initialSecurity is SecuritySettingsLoadResult.Loaded) {
+                    latestLockProtectionRequired = initialSecurity.pinEnabled ||
+                        initialSecurity.pinCredentialState != PinCredentialState.NONE
+                    val remaining = PinSecurityEngine.computeRemainingCooldownMillis(
+                        initialSecurity.lockoutUntilMillis,
+                        initialSecurity.lockoutDurationMillis,
+                        securityClock()
+                    )
+                    if (remaining > 0L) {
+                        startOrUpdateLockoutCountdown(
+                            initialSecurity.lockoutUntilMillis,
+                            initialSecurity.lockoutDurationMillis
+                        )
+                    }
+                    if (initialSecurity.hasCompletedOnboarding &&
+                        !initialSecurity.pinEnabled &&
+                        initialSecurity.pinCredentialState == PinCredentialState.NONE
+                    ) {
+                        _isUnlocked.value = true
+                    }
+                    LocalNotificationScheduler.ensurePeriodicWork(app)
+                    repository.reclassifyLegacyFeeBondsSafely()
+                    LocalNotificationScheduler.refreshFinancialStatusesOnly(
                         context = app,
                         triggerSource = "app_init",
-                        skipTimeStatusRefresh = true
+                        database = database,
+                        scheduleMidnightAlarm = true,
+                        ensurePeriodicWork = true,
+                        forceRefresh = true
                     )
+                    repository.seedDefaultTemplatesIfEmpty(initialSecurity.settings.languageCode)
+                    repository.seedDefaultContactExportTemplateIfEmpty(initialSecurity.settings.languageCode)
+                    if (initialSecurity.hasCompletedOnboarding) {
+                        LocalNotificationScheduler.syncAndDispatch(
+                            context = app,
+                            triggerSource = "app_init",
+                            skipTimeStatusRefresh = true
+                        )
+                    }
+                } else {
+                    // Fail-closed: never unlock or assume onboarding/PIN state when DataStore read fails.
+                    latestLockProtectionRequired = true
+                    _isUnlocked.value = false
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                // Keep initialization resilient so uiState can still emit safely.
+                latestLockProtectionRequired = true
+                _isUnlocked.value = false
             }
         }
         restartMidnightWatcher()
@@ -881,7 +1193,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         midnightRefreshJob?.cancel()
+        lockoutCountdownJob?.cancel()
+        AppSessionGuard.reset()
+        inAppRestorePhaseHookForTest = null
+        inAppRestoreStopAfterPhaseForCrashTest = null
+        inAppRestoreSettingsOverrideForTest = null
+        runCatching { _pendingEncryptedBackupFile?.delete() }
+        _pendingEncryptedBackupFile = null
+        runCatching { _pendingLegacyBackupFile?.delete() }
+        _pendingLegacyBackupFile = null
+        _pendingLegacyBackupPassphrase = null
         val app = getApplication<Application>()
+        runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(app) }
+        runCatching { File(app.cacheDir, "restore_staging").deleteRecursively() }
+        runCatching { File(app.cacheDir, "inapp_restore_staging").deleteRecursively() }
+        runCatching { File(app.cacheDir, "backup_export_staging").deleteRecursively() }
         if (timeChangeReceiverRegistered) {
             runCatching { app.unregisterReceiver(systemTimeChangeReceiver) }
             timeChangeReceiverRegistered = false
@@ -1005,15 +1331,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private data class ExtendedUiControl(
+        val exporting: Boolean,
+        val installmentOpState: InstallmentOperationState,
+        val refreshTag: String,
+        val lockoutRemainingMillis: Long,
+        val pinOpError: String?
+    )
+
     private val uiControlFlow = combine(
         _isExporting,
         _installmentOperationState,
-        TimeStatusRefreshHelper.refreshStateFlow
-    ) { exporting, operationState, refreshSnapshot ->
-        Triple(
-            exporting,
-            operationState,
-            "${refreshSnapshot.sequence}:${refreshSnapshot.localDateIso}:${refreshSnapshot.timeZoneId}"
+        TimeStatusRefreshHelper.refreshStateFlow,
+        _pinLockoutRemainingMillis,
+        _pinOperationError
+    ) { exporting, operationState, refreshSnapshot, lockoutRemainingMs, pinOpError ->
+        ExtendedUiControl(
+            exporting = exporting,
+            installmentOpState = operationState,
+            refreshTag = "${refreshSnapshot.sequence}:${refreshSnapshot.localDateIso}:${refreshSnapshot.timeZoneId}",
+            lockoutRemainingMillis = lockoutRemainingMs,
+            pinOpError = pinOpError
         )
     }
 
@@ -1062,12 +1400,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val uiState: StateFlow<MainUiState> = combine(
         coreDataFlow,
-        repository.companySettings.catch { emit(CompanySettings()) },
+        repository.securityState,
         _isUnlocked,
         _pinError,
         uiControlFlow
-    ) { bundle, settings, unlocked, pinError, controls ->
-        val (exporting, installmentOpState, _) = controls
+    ) { bundle, securityLoad, unlocked, pinError, controls ->
+        val exporting = controls.exporting
+        val installmentOpState = controls.installmentOpState
+        val lockoutRemainingMs = controls.lockoutRemainingMillis
+        val pinOpError = controls.pinOpError
+        val settings = when (securityLoad) {
+            is SecuritySettingsLoadResult.Loaded -> securityLoad.settings
+            is SecuritySettingsLoadResult.Error -> CompanySettings()
+        }
+        val securityErrorFlag = securityLoad is SecuritySettingsLoadResult.Error
+        val securityErrorMessage = (securityLoad as? SecuritySettingsLoadResult.Error)?.message
+        val credState = when (securityLoad) {
+            is SecuritySettingsLoadResult.Loaded -> securityLoad.pinCredentialState
+            is SecuritySettingsLoadResult.Error -> PinCredentialState.CORRUPT_OR_MISSING
+        }
+        val failedAttemptsCount = when (securityLoad) {
+            is SecuritySettingsLoadResult.Loaded -> securityLoad.failedAttempts
+            is SecuritySettingsLoadResult.Error -> 0
+        }
+        val isPinBroken = securityLoad is SecuritySettingsLoadResult.Loaded &&
+            securityLoad.pinEnabled &&
+            securityLoad.pinCredentialState == PinCredentialState.CORRUPT_OR_MISSING
+        latestLockProtectionRequired = when (securityLoad) {
+            is SecuritySettingsLoadResult.Loaded ->
+                securityLoad.pinEnabled || securityLoad.pinCredentialState != PinCredentialState.NONE
+            is SecuritySettingsLoadResult.Error -> true
+        }
+        val effectiveUnlocked = unlocked && !securityErrorFlag && !isPinBroken
+        val lockStatus = when {
+            securityErrorFlag -> PinLockStatus.DATASTORE_READ_ERROR
+            isPinBroken -> PinLockStatus.PIN_CREDENTIAL_MISSING_OR_CORRUPT
+            lockoutRemainingMs > 0L -> PinLockStatus.COOLDOWN_ACTIVE
+            else -> PinLockStatus.NONE
+        }
         Formatters.configure(
             dateFormatKey = settings.dateFormatPattern,
             numberFormatKey = settings.numberFormatMode,
@@ -1099,7 +1469,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val portfolioSummary = HeroDashboardStatsCalculator.computePortfolioSummary(
             payments = payments,
             collections = bundle.paymentCollectionTransactions,
-            nowMillis = now
+            nowMillis = now,
+            installments = bundle.scheduledInstallments
         )
         val dedupPayments = portfolioSummary.deduplicatedPayments
 
@@ -1171,7 +1542,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             totalExpenses = totalExpenses,
             monthlyExpenses = monthlyExpenses,
             pendingExpenses = pendingExpenses,
-            netProfit = totalCollected - paidExpenses,
+            netProfit = portfolioSummary.operatingRevenueCollected - paidExpenses,
             expectedTotalCollections = totalPending + totalOverdue,
             totalBrokerageFees = portfolioSummary.totalBrokerageFees,
             totalCancellationFees = portfolioSummary.totalCancellationFees,
@@ -1179,7 +1550,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             expiringSoonContractsCount = expiringSoonCount,
             expiredContractsCount = expiredCount,
             overduePaymentsCount = portfolioSummary.overdueCount,
-            notificationsBadgeCount = notificationsBadgeCount
+            notificationsBadgeCount = notificationsBadgeCount,
+            rentCollectedTotal = portfolioSummary.rentCollectedTotal,
+            operatingRevenueCollected = portfolioSummary.operatingRevenueCollected,
+            securityDepositsCollected = portfolioSummary.securityDepositsCollected,
+            advanceCollected = portfolioSummary.advanceCollected,
+            otherFeesCollected = portfolioSummary.otherFeesCollected,
+            unallocatedCollected = portfolioSummary.unallocatedCollected,
+            pendingReviewExpected = portfolioSummary.pendingReviewExpected
         )
 
         val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(
@@ -1197,8 +1575,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         MainUiState(
             isReady = true,
-            isUnlocked = unlocked,
+            isUnlocked = effectiveUnlocked,
             pinError = pinError,
+            securityLoadError = securityErrorFlag,
+            securityLoadErrorMessage = securityErrorMessage,
+            pinCredentialState = credState,
+            pinFailedAttempts = failedAttemptsCount,
+            pinLockoutRemainingMillis = lockoutRemainingMs,
+            pinLockStatus = lockStatus,
+            pinOperationError = pinOpError,
             properties = properties,
             units = units,
             tenants = tenants,
@@ -1240,6 +1625,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
     // --- Authentication / Local Security ---
+    fun retrySecurityLoad() {
+        repository.triggerSecurityReload()
+        viewModelScope.launch(Dispatchers.IO) {
+            val sec = repository.readSecurityStateOnce()
+            if (sec is SecuritySettingsLoadResult.Loaded) {
+                latestLockProtectionRequired = sec.pinEnabled || sec.pinCredentialState != PinCredentialState.NONE
+                val rem = PinSecurityEngine.computeRemainingCooldownMillis(
+                    sec.lockoutUntilMillis,
+                    sec.lockoutDurationMillis,
+                    securityClock()
+                )
+                if (rem > 0L) {
+                    startOrUpdateLockoutCountdown(sec.lockoutUntilMillis, sec.lockoutDurationMillis)
+                }
+                if (sec.hasCompletedOnboarding &&
+                    !sec.pinEnabled &&
+                    sec.pinCredentialState == PinCredentialState.NONE
+                ) {
+                    _isUnlocked.value = true
+                }
+            }
+        }
+    }
+
     fun completeOnboarding(
         ownerName: String,
         officeName: String,
@@ -1248,7 +1657,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadDemoData: Boolean
     ) {
         viewModelScope.launch {
-            repository.completeOnboarding(ownerName, officeName, pinEnabled, pinCode)
+            if (pinEnabled && !PinSecurityEngine.isValidPin(pinCode)) {
+                _isUnlocked.value = false
+                val msg = m(
+                    "يجب إدخال رمز دخول صحيح مكوّن من 4 أرقام لتفعيل الحماية",
+                    "Please enter a valid 4-digit PIN to enable protection"
+                )
+                _pinError.value = msg
+                _toastMessage.emit(msg)
+                return@launch
+            }
+            val savedOk = repository.completeOnboarding(ownerName, officeName, pinEnabled, pinCode)
+            if (!savedOk) {
+                _isUnlocked.value = false
+                val msg = m(
+                    "تعذر حفظ إعدادات الحماية. لم يتم فتح التطبيق.",
+                    "Could not save security settings; the app remains locked."
+                )
+                _pinError.value = msg
+                _toastMessage.emit(msg)
+                return@launch
+            }
+            latestLockProtectionRequired = pinEnabled
             if (loadDemoData) {
                 repository.seedDemoPortfolio()
             }
@@ -1259,36 +1689,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun verifyPin(enteredPin: String) {
-        val expected = uiState.value.settings.pinCode
-        if (enteredPin == expected || expected.isBlank()) {
-            _isUnlocked.value = true
-            _pinError.value = null
-        } else {
-            _pinError.value = m("رمز الدخول غير صحيح، حاول مرة أخرى", "Incorrect PIN, please try again")
+        viewModelScope.launch {
+            val now = securityClock()
+            when (val outcome = repository.verifyAndMigratePin(enteredPin, now)) {
+                is PinVerifyOutcome.Unlocked -> {
+                    lockoutCountdownJob?.cancel()
+                    _pinLockoutRemainingMillis.value = 0L
+                    _pinError.value = null
+                    _isUnlocked.value = true
+                }
+                is PinVerifyOutcome.IncorrectPin -> {
+                    _isUnlocked.value = false
+                    if (outcome.triggeredCooldownMillis > 0L) {
+                        startOrUpdateLockoutCountdown(
+                            lockoutUntilMillis = now + outcome.triggeredCooldownMillis,
+                            lockoutDurationMillis = outcome.triggeredCooldownMillis
+                        )
+                    } else {
+                        _pinError.value = m(
+                            "رمز الدخول غير صحيح، حاول مرة أخرى (المتبقي ${outcome.remainingFreeAttempts} محاولات)",
+                            "Incorrect PIN, please try again (${outcome.remainingFreeAttempts} attempt(s) left)"
+                        )
+                    }
+                }
+                is PinVerifyOutcome.CooldownActive -> {
+                    _isUnlocked.value = false
+                    startOrUpdateLockoutCountdown(
+                        lockoutUntilMillis = now + outcome.remainingMillis,
+                        lockoutDurationMillis = outcome.remainingMillis
+                    )
+                }
+                is PinVerifyOutcome.CredentialMissingOrCorrupt -> {
+                    _isUnlocked.value = false
+                    _pinError.value = m(
+                        "رمز الحماية مفقود أو تالف. لا يمكن تجاوز القفل دون المساس ببياناتك.",
+                        "Stored PIN credential is missing or corrupted. Access cannot be bypassed."
+                    )
+                }
+                is PinVerifyOutcome.DataStoreReadError -> {
+                    _isUnlocked.value = false
+                    _pinError.value = m(
+                        "تعذر قراءة إعدادات الحماية من التخزين المحلي. أعد المحاولة.",
+                        "Unable to read security settings from local storage. Please retry."
+                    )
+                }
+                is PinVerifyOutcome.PinNotEnabled -> {
+                    val sec = repository.readSecurityStateOnce()
+                    if (sec is SecuritySettingsLoadResult.Loaded &&
+                        sec.hasCompletedOnboarding &&
+                        !sec.pinEnabled &&
+                        sec.pinCredentialState == PinCredentialState.NONE
+                    ) {
+                        _isUnlocked.value = true
+                        _pinError.value = null
+                    } else {
+                        _isUnlocked.value = false
+                    }
+                }
+            }
         }
     }
 
     fun clearPinError() {
-        _pinError.value = null
+        if (_pinLockoutRemainingMillis.value <= 0L) {
+            _pinError.value = null
+        }
+    }
+
+    fun clearPinOperationError() {
+        _pinOperationError.value = null
     }
 
     fun lockApp() {
-        if (uiState.value.settings.pinEnabled) {
-            _isUnlocked.value = false
-            _pinError.value = null
+        if (uiState.value.settings.pinEnabled || latestLockProtectionRequired) {
+            lockForSessionBoundary()
         } else {
             _toastMessage.tryEmit(m("فعّل رمز الحماية أولاً من الإعدادات لقفل التطبيق", "Enable PIN protection in Settings first to lock the app"))
         }
     }
 
     fun logout() {
-        _isUnlocked.value = false
-        _pinError.value = null
+        lockForSessionBoundary()
     }
 
     fun unlockWithoutPin() {
-        _isUnlocked.value = true
-        _pinError.value = null
+        viewModelScope.launch {
+            val sec = repository.readSecurityStateOnce()
+            if (sec is SecuritySettingsLoadResult.Loaded &&
+                sec.hasCompletedOnboarding &&
+                !sec.pinEnabled &&
+                sec.pinCredentialState == PinCredentialState.NONE
+            ) {
+                _isUnlocked.value = true
+                _pinError.value = null
+            } else {
+                _isUnlocked.value = false
+                _toastMessage.emit(
+                    m(
+                        "يتطلب الدخول التحقق من رمز الحماية أولاً",
+                        "PIN verification is required before unlocking"
+                    )
+                )
+            }
+        }
     }
 
     // --- Properties & Units ---
@@ -1513,7 +2016,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun renewTenantContract(tenant: TenantEntity, newEndMillis: Long, newRentAmount: Double) {
         viewModelScope.launch {
-            repository.renewTenantContract(tenant, newEndMillis, newRentAmount)
+            repository.renewTenantContract(tenant, newEndMillis, newRentAmount, languageCode = lang())
             triggerNotificationResync(
                 cancelPrefixes = listOf("contract_${tenant.id}_", "contract_expired_${tenant.id}_"),
                 triggerSource = "renew_contract"
@@ -1525,10 +2028,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteTenant(tenant: TenantEntity) {
+        deleteTenantWithResult(tenant) {}
+    }
+
+    fun deleteTenantWithResult(tenant: TenantEntity, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val cancelPrefixes = repository.deleteTenantCollectingNotificationPrefixes(tenant)
-            triggerNotificationResync(cancelPrefixes = cancelPrefixes, triggerSource = "delete_tenant")
-            _toastMessage.emit(m("تم حذف سجل المستأجر وتحرير الوحدة", "Tenant record deleted and unit freed"))
+            when (val res = repository.deleteTenantResult(tenant)) {
+                is PropertyRepository.TenantDeleteResult.Deleted -> {
+                    triggerNotificationResync(
+                        cancelPrefixes = res.cancelledNotificationPrefixes,
+                        triggerSource = "delete_tenant"
+                    )
+                    _toastMessage.emit(m("تم حذف سجل المستأجر وتحرير الوحدة", "Tenant record deleted and unit freed"))
+                    onResult(true)
+                }
+                is PropertyRepository.TenantDeleteResult.Blocked -> {
+                    _toastMessage.emit(m(res.reasonAr, res.reasonEn))
+                    onResult(false)
+                }
+            }
         }
     }
 
@@ -1536,11 +2054,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         vacateTenantUnit(tenant, "", applyFee)
     }
 
+    fun terminateContractWithPenalty(tenant: TenantEntity, applyFee: Boolean, reason: String) {
+        vacateTenantUnit(tenant, reason, applyFee)
+    }
+
     fun vacateTenantUnit(tenant: TenantEntity, reason: String, applyFee: Boolean) {
         viewModelScope.launch {
-            repository.vacateTenantUnit(tenant, reason, applyFee, lang())
+            val cancelPrefixes = repository.vacateTenantUnitCollectingNotificationPrefixes(tenant, reason, applyFee, lang())
             triggerNotificationResync(
-                cancelPrefixes = listOf("contract_${tenant.id}_", "contract_expired_${tenant.id}_"),
+                cancelPrefixes = cancelPrefixes,
                 triggerSource = "vacate_unit"
             )
             _toastMessage.emit(
@@ -1569,18 +2091,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markPaymentPaid(payment: PaymentEntity) {
         viewModelScope.launch {
-            repository.markPaymentPaid(payment)
-            triggerNotificationResync(
-                cancelPrefixes = listOf(
-                    "pay_upcoming_${payment.id}_",
-                    "pay_due_${payment.id}_",
-                    "pay_overdue_${payment.id}_"
-                ),
-                triggerSource = "mark_payment_paid"
-            )
-            _toastMessage.emit(
-                m("تم تأكيد سداد السند ${payment.receiptNumber}", "Receipt ${payment.receiptNumber} marked as paid")
-            )
+            try {
+                repository.markPaymentPaid(payment)
+                triggerNotificationResync(
+                    cancelPrefixes = listOf(
+                        "pay_upcoming_${payment.id}_",
+                        "pay_due_${payment.id}_",
+                        "pay_overdue_${payment.id}_"
+                    ),
+                    triggerSource = "mark_payment_paid"
+                )
+                _toastMessage.emit(
+                    m("تم تأكيد سداد السند ${payment.receiptNumber}", "Receipt ${payment.receiptNumber} marked as paid")
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: m("تعذر تأكيد سداد السند.", "Could not confirm payment for receipt.")
+                _toastMessage.emit(msg)
+            }
         }
     }
 
@@ -1627,6 +2157,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "تم إصدار الإيصال ${result.paidReceipt.receiptNumber} وإضافة المتبقي (${Formatters.formatAmount(result.createdDebt.amount, uiState.value.settings.currencySymbol)}) لقائمة المديونية",
                         "Receipt ${result.paidReceipt.receiptNumber} issued and remaining balance (${Formatters.formatAmount(result.createdDebt.amount, uiState.value.settings.currencySymbol)}) added to Debts"
                     )
+                } else if (isPartial) {
+                    m(
+                        "تم إصدار إيصال السداد الجزئي ${result.paidReceipt.receiptNumber} مع إبقاء المتبقي على القسط الأصلي",
+                        "Partial payment receipt ${result.paidReceipt.receiptNumber} issued; remaining balance kept on original installment"
+                    )
                 } else {
                     m(
                         "تم تأكيد السداد وإصدار الإيصال رقم ${result.paidReceipt.receiptNumber}",
@@ -1638,12 +2173,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                val errorMsg = m(
+                val fallbackMsg = m(
                     "تعذر تأكيد السداد، يرجى المحاولة مرة أخرى.",
                     "Could not confirm payment. Please try again."
                 )
-                _toastMessage.emit(errorMsg)
-                onError?.invoke(t.localizedMessage?.takeIf { it.isNotBlank() } ?: errorMsg)
+                val detailedMsg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackMsg
+                _toastMessage.emit(detailedMsg)
+                onError?.invoke(detailedMsg)
             }
         }
     }
@@ -1697,6 +2233,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     PaymentReversalFeedbackBus.emitFailure(payment.id, alreadyMsg)
                     return@launch
                 }
+                if (result.rejectedUnpaidReversal) {
+                    val unpaidRejectedMsg = m(
+                        "التراجع المحاسبي متاح فقط للإيصالات المدفوعة. لإزالة مطالبة مفتوحة استخدم إلغاء المطالبة.",
+                        "Accounting reversal is only allowed for paid receipts. Use Cancel Claim for unpaid open demands."
+                    )
+                    _toastMessage.emit(unpaidRejectedMsg)
+                    PaymentReversalFeedbackBus.emitFailure(payment.id, unpaidRejectedMsg)
+                    return@launch
+                }
                 triggerNotificationResync(
                     cancelPrefixes = buildList {
                         add("pay_upcoming_${payment.id}_")
@@ -1710,17 +2255,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     triggerSource = "revert_payment"
                 )
-                val toast = if (result.wasPaid) {
-                    m(
-                        "تم التراجع عن السند ${payment.receiptNumber} وإرجاعه من المالية والحسابات",
-                        "Receipt ${payment.receiptNumber} reversed from financials and accounting"
-                    )
-                } else {
-                    m(
-                        "تم إلغاء السند ${payment.receiptNumber}",
-                        "Receipt ${payment.receiptNumber} cancelled"
-                    )
-                }
+                val toast = m(
+                    "تم التراجع عن السند ${payment.receiptNumber} وإرجاعه من المالية والحسابات",
+                    "Receipt ${payment.receiptNumber} reversed from financials and accounting"
+                )
                 _toastMessage.emit(toast)
                 onCompleted?.invoke()
             } catch (ce: CancellationException) {
@@ -1732,6 +2270,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _toastMessage.emit(errMsg)
                 PaymentReversalFeedbackBus.emitFailure(payment.id, errMsg)
+            } finally {
+                activeReversalPaymentIds.remove(payment.id)
+            }
+        }
+    }
+
+    fun cancelUnpaidClaim(
+        payment: PaymentEntity,
+        reason: String,
+        onCompleted: (() -> Unit)? = null
+    ) {
+        val trimmedReason = reason.trim()
+        if (trimmedReason.isBlank()) {
+            val missingReasonMsg = m(
+                "يرجى إدخال سبب إلغاء المطالبة قبل التأكيد.",
+                "Please enter a cancellation reason before confirming."
+            )
+            viewModelScope.launch { _toastMessage.emit(missingReasonMsg) }
+            return
+        }
+        if (!activeReversalPaymentIds.add(payment.id)) {
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = repository.cancelUnpaidClaim(
+                    payment = payment,
+                    reason = trimmedReason,
+                    languageCode = lang()
+                )
+                if (result.rejected || !result.cancelled) {
+                    val rejectMsg = result.rejectionReason.ifBlank {
+                        m("تعذر إلغاء المطالبة المفتوحة.", "Could not cancel unpaid claim.")
+                    }
+                    _toastMessage.emit(rejectMsg)
+                    return@launch
+                }
+                triggerNotificationResync(
+                    cancelPrefixes = listOf(
+                        "pay_upcoming_${payment.id}_",
+                        "pay_due_${payment.id}_",
+                        "pay_overdue_${payment.id}_"
+                    ),
+                    triggerSource = "cancel_unpaid_claim"
+                )
+                _toastMessage.emit(
+                    m(
+                        "تم إلغاء المطالبة ${payment.receiptNumber} بنجاح",
+                        "Unpaid claim ${payment.receiptNumber} cancelled"
+                    )
+                )
+                onCompleted?.invoke()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _toastMessage.emit(
+                    m(
+                        "تعذر إلغاء المطالبة: ${e.message ?: "خطأ غير متوقع"}",
+                        "Failed to cancel claim: ${e.message ?: "unexpected error"}"
+                    )
+                )
             } finally {
                 activeReversalPaymentIds.remove(payment.id)
             }
@@ -1877,6 +2476,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     val msg = m(
                         "تعذر تسجيل التحصيل: ${t.localizedMessage ?: "خطأ غير متوقع"}",
                         "Failed to record collection: ${t.localizedMessage ?: "Unexpected error"}"
@@ -1947,6 +2547,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     val msg = m(
                         "تعذر تخصيص التحصيل: ${t.localizedMessage ?: "خطأ غير متوقع"}",
                         "Failed to allocate collection: ${t.localizedMessage ?: "Unexpected error"}"
@@ -2019,6 +2620,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     val msg = m(
                         "تعذر اعتماد القسط: ${t.localizedMessage ?: "خطأ غير متوقع"}",
                         "Failed to confirm pending-review installment: ${t.localizedMessage ?: "Unexpected error"}"
@@ -2137,13 +2739,123 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updatePinSecurity(enabled: Boolean, pinCode: String) {
+    fun enablePinSecurity(newPin: String, onResult: ((PinChangeOutcome) -> Unit)? = null) {
         viewModelScope.launch {
-            repository.updatePinSecurity(enabled, pinCode)
-            _toastMessage.emit(
-                if (enabled) m("تم تفعيل رمز الحماية المحلي", "Local PIN lock enabled")
-                else m("تم إيقاف رمز الحماية", "Local PIN lock disabled")
+            _pinOperationError.value = null
+            val outcome = repository.enablePin(newPin)
+            when (outcome) {
+                is PinChangeOutcome.Success -> {
+                    latestLockProtectionRequired = true
+                    _toastMessage.emit(m("تم تفعيل رمز الحماية المحلي بنجاح", "Local PIN lock enabled"))
+                }
+                is PinChangeOutcome.InvalidPinFormat -> {
+                    val msg = m("يجب أن يتكون رمز الحماية من 4 أرقام", "PIN must be 4 digits")
+                    _pinOperationError.value = msg
+                    _toastMessage.emit(msg)
+                }
+                is PinChangeOutcome.AlreadyEnabled -> {
+                    val msg = m("رمز الحماية مفعّل بالفعل؛ أدخل الرمز الحالي للتغيير", "PIN lock is already active; verify current PIN to update")
+                    _pinOperationError.value = msg
+                    _toastMessage.emit(msg)
+                }
+                else -> {
+                    val msg = m("تعذر حفظ رمز الحماية", "Failed to save PIN lock")
+                    _pinOperationError.value = msg
+                    _toastMessage.emit(msg)
+                }
+            }
+            onResult?.invoke(outcome)
+        }
+    }
+
+    fun changePinSecurity(
+        currentPin: String,
+        newPin: String,
+        onResult: ((PinChangeOutcome) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            _pinOperationError.value = null
+            val now = securityClock()
+            val outcome = repository.changePin(currentPin, newPin, now)
+            handlePinChangeOutcome(
+                outcome = outcome,
+                nowMillis = now,
+                successMsg = m("تم تحديث رمز الحماية بنجاح", "Security PIN updated successfully")
             )
+            onResult?.invoke(outcome)
+        }
+    }
+
+    fun disablePinSecurity(
+        currentPin: String,
+        onResult: ((PinChangeOutcome) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            _pinOperationError.value = null
+            val now = securityClock()
+            val outcome = repository.disablePin(currentPin, now)
+            if (outcome is PinChangeOutcome.Success) {
+                latestLockProtectionRequired = false
+                lockoutCountdownJob?.cancel()
+                _pinLockoutRemainingMillis.value = 0L
+                _pinError.value = null
+            }
+            handlePinChangeOutcome(
+                outcome = outcome,
+                nowMillis = now,
+                successMsg = m("تم التحقق من الرمز وإيقاف القفل المحلي", "Current PIN verified and lock disabled")
+            )
+            onResult?.invoke(outcome)
+        }
+    }
+
+    private suspend fun handlePinChangeOutcome(
+        outcome: PinChangeOutcome,
+        nowMillis: Long,
+        successMsg: String
+    ) {
+        when (outcome) {
+            is PinChangeOutcome.Success -> {
+                lockoutCountdownJob?.cancel()
+                _pinLockoutRemainingMillis.value = 0L
+                _pinError.value = null
+                _pinOperationError.value = null
+                _toastMessage.emit(successMsg)
+            }
+            is PinChangeOutcome.InvalidCurrentPin -> {
+                val msg = m("رمز الحماية الحالي غير صحيح", "Current PIN is incorrect")
+                _pinOperationError.value = msg
+                _toastMessage.emit(msg)
+            }
+            is PinChangeOutcome.InvalidPinFormat -> {
+                val msg = m("يجب أن يتكون الرمز الجديد من 4 أرقام", "New PIN must be 4 digits")
+                _pinOperationError.value = msg
+                _toastMessage.emit(msg)
+            }
+            is PinChangeOutcome.CooldownActive -> {
+                startOrUpdateLockoutCountdown(
+                    lockoutUntilMillis = nowMillis + outcome.remainingMillis,
+                    lockoutDurationMillis = outcome.remainingMillis
+                )
+                val secs = ((outcome.remainingMillis + 999L) / 1000L).toInt().coerceAtLeast(1)
+                val msg = m(
+                    "محاولات خاطئة متكررة. انتظر $secs ثانية قبل إعادة المحاولة.",
+                    "Too many failed attempts. Wait ${secs}s before retrying."
+                )
+                _pinOperationError.value = msg
+                _toastMessage.emit(msg)
+            }
+            is PinChangeOutcome.CredentialMissingOrCorrupt -> {
+                val msg = m("بيانات رمز الحماية غير صالحة أو تالفة", "Stored PIN credential is invalid or missing")
+                _pinOperationError.value = msg
+                _toastMessage.emit(msg)
+            }
+            is PinChangeOutcome.AlreadyEnabled,
+            is PinChangeOutcome.PersistenceFailed -> {
+                val msg = m("تعذر تحديث إعدادات الحماية", "Unable to update PIN settings")
+                _pinOperationError.value = msg
+                _toastMessage.emit(msg)
+            }
         }
     }
 
@@ -2751,6 +3463,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.clearAllData()
             withContext(Dispatchers.IO) {
+                LocalFileCryptoEngine.clearDecryptedViewCache(getApplication())
                 LocalNotificationScheduler.cancelScheduledAlarm(getApplication())
                 LocalNotificationScheduler.cancelAllSystemNotifications(getApplication())
             }
@@ -2765,8 +3478,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 LocalNotificationScheduler.cancelScheduledAlarm(getApplication())
                 LocalNotificationScheduler.cancelAllSystemNotifications(getApplication())
             }
-            _isUnlocked.value = false
-            _pinError.value = null
+            latestLockProtectionRequired = false
+            lockoutCountdownJob?.cancel()
+            _pinLockoutRemainingMillis.value = 0L
+            AppSessionGuard.reset()
+            lockForSessionBoundary()
             _toastMessage.emit(m("تم حذف جميع البيانات والحسابات وإعادة ضبط التطبيق", "All data and accounts wiped; app reset"))
         }
     }
@@ -2818,6 +3534,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 _storageOptimizationStats.value = _storageOptimizationStats.value.copy(
                     isOptimizing = false,
                     lastErrorMessage = t.localizedMessage ?: m("فشل تحسين الملفات", "Optimization failed")
@@ -2864,48 +3581,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Backup & Restore (Device / Google Drive / Encrypted / Size Estimation) ---
-    private suspend fun buildCurrentBackupSnapshot(now: Long): BackupSnapshot {
-        val state = uiState.value
-        val extra = withContext(Dispatchers.IO) {
-            BackupExtraTables(
-                itemLogs = database.importBatchDao().getAllItemLogsOnce(),
-                formDrafts = database.formDraftDao().getAllDraftsOnce(),
-                paymentSchedules = repository.getPaymentSchedulesOnce(),
-                scheduledInstallments = repository.getScheduledInstallmentsOnce(),
-                paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
-                contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce(),
-                legalActions = repository.getLegalActionsOnce(),
-                legalActionEvents = repository.getLegalActionEventsOnce()
-            )
-        }
-        return BackupSnapshot(
+    private suspend fun buildCurrentBackupSnapshot(now: Long): BackupSnapshot = withContext(Dispatchers.IO) {
+        val settings = settingsStore.readReliableSettingsSnapshot()
+        BackupSnapshot(
             exportedAtMillis = now,
-            settings = state.settings,
-            properties = state.properties,
-            units = state.units,
-            tenants = state.tenants,
-            customSchedules = state.customSchedules,
-            payments = state.payments,
-            expenses = state.expenses,
-            marketingOffers = state.marketingOffers,
-            marketingLeads = state.marketingLeads,
-            tasks = state.tasks,
-            communicationTemplates = state.communicationTemplates,
-            userAccounts = state.userAccounts,
-            leaseGroups = state.leaseGroups,
-            leaseGroupUnits = state.leaseGroupUnits,
-            personUnitRoles = state.personUnitRoles,
-            importedAttachments = state.importedAttachments,
-            importBatches = state.importBatches,
-            importItemLogs = extra.itemLogs,
-            formDrafts = extra.formDrafts,
-            paymentSchedules = extra.paymentSchedules,
-            scheduledInstallments = extra.scheduledInstallments,
-            paymentCollectionTransactions = extra.paymentCollectionTransactions,
-            contractScheduleAuditLogs = extra.contractScheduleAuditLogs,
-            legalActions = extra.legalActions,
-            legalActionEvents = extra.legalActionEvents,
-            contactExportTemplates = state.contactExportTemplates,
+            settings = settings,
+            properties = database.propertyDao().getAllPropertiesOnce(),
+            units = database.unitDao().getAllUnitsOnce(),
+            tenants = database.tenantDao().getAllTenantsOnce(),
+            customSchedules = database.customScheduleDao().getAllSchedulesOnce(),
+            payments = database.paymentDao().getAllPaymentsOnce(),
+            expenses = database.expenseDao().getAllExpensesOnce(),
+            marketingOffers = database.marketingOfferDao().getAllOffersOnce(),
+            marketingLeads = database.marketingLeadDao().getAllLeadsOnce(),
+            tasks = database.taskEventDao().getAllTasksOnce(),
+            communicationTemplates = database.communicationTemplateDao().getAllTemplates().first(),
+            userAccounts = database.userAccountDao().getAllUsers().first(),
+            leaseGroups = database.leaseGroupDao().getAllLeaseGroupsOnce(),
+            leaseGroupUnits = database.leaseGroupDao().getAllCrossRefsOnce(),
+            personUnitRoles = database.personUnitRoleDao().getAllRolesOnce(),
+            importedAttachments = database.importedAttachmentDao().getAllAttachmentsOnce(),
+            importBatches = database.importBatchDao().getAllBatchesOnce(),
+            importItemLogs = database.importBatchDao().getAllItemLogsOnce(),
+            formDrafts = database.formDraftDao().getAllDraftsOnce(),
+            paymentSchedules = repository.getPaymentSchedulesOnce(),
+            scheduledInstallments = repository.getScheduledInstallmentsOnce(),
+            paymentCollectionTransactions = repository.getPaymentCollectionTransactionsOnce(),
+            contractScheduleAuditLogs = repository.getContractScheduleAuditLogsOnce(),
+            legalActions = repository.getLegalActionsOnce(),
+            legalActionEvents = repository.getLegalActionEventsOnce(),
+            contactExportTemplates = database.contactExportTemplateDao().getAllTemplatesOnce(),
             sourceSchemaVersion = BackupManager.CURRENT_SCHEMA_VERSION,
             hasV8SchedulePayload = true
         )
@@ -2935,7 +3640,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             candidate.progressFraction.coerceIn(0f, 1.0f)
         }
-        _backupProgress.value = candidate.copy(progressFraction = clampedFraction)
+        val nowMs = System.currentTimeMillis()
+        val stageChanged = candidate.stageAr != current.stageAr || candidate.stageEn != current.stageEn
+        val significantDelta = (clampedFraction - current.progressFraction) >= 0.02f
+        val timeElapsed = (nowMs - lastBackupProgressEmitAtMs) >= 50L
+        val isTerminalOrStart = !current.isActive ||
+            current.isRestore != candidate.isRestore ||
+            clampedFraction >= 0.99f ||
+            clampedFraction <= 0.05f
+        if (isTerminalOrStart || stageChanged || significantDelta || timeElapsed) {
+            lastBackupProgressEmitAtMs = nowMs
+            _backupProgress.value = candidate.copy(progressFraction = clampedFraction)
+        }
+    }
+
+    private fun snapshotRestoredBatchDirs(filesDir: File): Set<String> {
+        val root = File(filesDir, "restored_backup_files")
+        if (!root.exists() || !root.isDirectory) return emptySet()
+        return root.listFiles()?.filter { it.isDirectory }?.map { it.name }?.toHashSet() ?: emptySet()
+    }
+
+    private fun cleanupNewlyCreatedRestoredBatchDirs(filesDir: File, beforeNames: Set<String>) {
+        val root = File(filesDir, "restored_backup_files")
+        if (!root.exists() || !root.isDirectory) return
+        root.listFiles()?.forEach { child ->
+            if (child.isDirectory && child.name !in beforeNames) {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun computeFileSha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(16 * 1024)
+        BufferedInputStream(FileInputStream(file), 16 * 1024).use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun verifySafBackupWrite(
+        context: Context,
+        uri: Uri,
+        expectedBytes: Long,
+        expectedSha256: String,
+        expectEncrypted: Boolean
+    ) {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val buf = ByteArray(16 * 1024)
+            val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            val head = ByteArray(12)
+            var headLen = 0
+            while (true) {
+                val read = stream.read(buf)
+                if (read <= 0) break
+                if (headLen < head.size) {
+                    val copyLen = minOf(read, head.size - headLen)
+                    System.arraycopy(buf, 0, head, headLen, copyLen)
+                    headLen += copyLen
+                }
+                digest.update(buf, 0, read)
+                total += read
+            }
+            val headerOk = if (expectEncrypted) {
+                headLen >= 8 && head.copyOfRange(0, 8).contentEquals("AQARENC1".toByteArray(Charsets.US_ASCII))
+            } else {
+                headLen >= 2 && head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()
+            }
+            if (!headerOk) {
+                throw IllegalStateException("Saved backup file header verification failed")
+            }
+            if (total != expectedBytes) {
+                throw IllegalStateException("Saved backup file size mismatch ($total vs $expectedBytes)")
+            }
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualSha.equals(expectedSha256, ignoreCase = true)) {
+                throw IllegalStateException("Saved backup file readback checksum mismatch")
+            }
+        } ?: throw IllegalStateException("Unable to read back saved backup file for verification")
     }
 
     private fun buildBackupFailureReason(t: Throwable, isRestore: Boolean): String {
@@ -2955,15 +3742,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "كلمة مرور فك التشفير غير صحيحة أو أن ملف التشفير تالف.",
                 "Incorrect decryption passphrase or corrupted encrypted archive."
             ) + preservedSuffix
+            lower.contains("missing or unreadable attachment") -> m(
+                "تعذر إنشاء النسخة الاحتياطية لأن بعض المرفقات مفقودة أو غير قابلة للقراءة.",
+                "Backup failed because one or more attachments are missing or unreadable."
+            )
+            lower.contains("newer backup schemaversion") || lower.contains("unsupported") -> m(
+                "إصدار النسخة الاحتياطية غير مدعوم في هذا الإصدار من التطبيق.",
+                "This backup schema version is not supported by this version of the app."
+            ) + preservedSuffix
             lower.contains("checksum mismatch") -> m(
                 "فشل التحقق من تطابق البصمة الرقمية (SHA-256) لبعض مرفقات النسخة الاحتياطية.",
                 "SHA-256 checksum verification failed for one or more backup attachments."
             ) + preservedSuffix
-            lower.contains("missing backup.json") || lower.contains("missing file entry") || lower.contains("unrecognized") || lower.contains("unsupported") -> m(
+            lower.contains("missing backup.json") || lower.contains("missing file entry") || lower.contains("unrecognized") -> m(
                 "ملف النسخة الاحتياطية غير مكتمل أو بصيغة غير صالحة.",
                 "Backup archive is incomplete or in an unsupported format."
             ) + preservedSuffix
-            lower.contains("enospc") || lower.contains("no space") -> m(
+            lower.contains("enospc") || lower.contains("no space") || lower.contains("insufficient storage") -> m(
                 "لا توجد مساحة تخزين كافية لإتمام العملية.",
                 "Insufficient storage space to complete the operation."
             ) + preservedSuffix
@@ -3017,6 +3812,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         _backupErrorMessage.value = null
         _isExporting.value = true
+        lastBackupProgressEmitAtMs = 0L
         _backupProgress.value = BackupProgressState(
             isActive = true,
             isRestore = false,
@@ -3026,34 +3822,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             var operationSucceeded = false
+            var stageFile: File? = null
             try {
                 val now = System.currentTimeMillis()
                 val exportResult = withContext(Dispatchers.IO) {
                     val snapshot = buildCurrentBackupSnapshot(now)
-                    val writeResult = context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        val progressMapper: (com.example.utils.BackupProgressUpdate) -> Unit = { upd ->
-                            updateBackupProgressMonotonic(
-                                BackupProgressState(
-                                    isActive = true,
-                                    isRestore = false,
-                                    progressFraction = (0.04f + upd.fraction * 0.86f).coerceIn(0.04f, 0.90f),
-                                    processedCount = upd.processedCount,
-                                    totalCount = upd.totalCount,
-                                    processedBytes = upd.processedBytes,
-                                    totalBytes = upd.totalBytes,
-                                    stageAr = upd.stageAr,
-                                    stageEn = upd.stageEn
-                                )
+                    val stageDir = File(context.cacheDir, "backup_export_staging").apply { if (!exists()) mkdirs() }
+                    val ext = if (!passphrase.isNullOrBlank()) "aqarenc" else "zip"
+                    val localStage = File(stageDir, "export_${now}_${System.nanoTime()}.$ext")
+                    stageFile = localStage
+
+                    val progressMapper: (com.example.utils.BackupProgressUpdate) -> Unit = { upd ->
+                        updateBackupProgressMonotonic(
+                            BackupProgressState(
+                                isActive = true,
+                                isRestore = false,
+                                progressFraction = (0.04f + upd.fraction * 0.72f).coerceIn(0.04f, 0.76f),
+                                processedCount = upd.processedCount,
+                                totalCount = upd.totalCount,
+                                processedBytes = upd.processedBytes,
+                                totalBytes = upd.totalBytes,
+                                stageAr = upd.stageAr,
+                                stageEn = upd.stageEn
                             )
-                        }
+                        )
+                    }
+
+                    val writeResult = BufferedOutputStream(localStage.outputStream(), 16 * 1024).use { outputStream ->
                         if (!passphrase.isNullOrBlank()) {
                             BackupManager.writeEncryptedBackupArchive(outputStream, snapshot, passphrase, onProgress = progressMapper)
                         } else {
                             BackupManager.writeBackupArchive(outputStream, snapshot, onProgress = progressMapper)
                         }
-                    } ?: error("Cannot open output stream for destination file")
+                    }
 
-                    if (writeResult.compressedArchiveBytes <= 0L) {
+                    if (writeResult.missingFilesCount > 0 || writeResult.unreadableFileNames.isNotEmpty()) {
+                        val sample = (writeResult.missingFileNames + writeResult.unreadableFileNames).distinct().take(3).joinToString(", ")
+                        throw IllegalStateException("Missing or unreadable attachment(s) detected (${writeResult.missingFilesCount + writeResult.unreadableFileNames.size}): $sample")
+                    }
+                    if (!localStage.exists() || localStage.length() <= 0L || writeResult.compressedArchiveBytes <= 0L) {
                         error("Written backup archive is empty")
                     }
 
@@ -3061,28 +3868,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         BackupProgressState(
                             isActive = true,
                             isRestore = false,
-                            progressFraction = 0.94f,
+                            progressFraction = 0.80f,
                             processedCount = writeResult.includedFilesCount.coerceAtLeast(1),
                             totalCount = writeResult.includedFilesCount.coerceAtLeast(1),
-                            processedBytes = writeResult.compressedArchiveBytes,
-                            totalBytes = writeResult.compressedArchiveBytes,
-                            stageAr = "جاري التحقق النهائي من سلامة الملف المحفوظ...",
-                            stageEn = "Verifying saved backup archive integrity..."
+                            processedBytes = localStage.length(),
+                            totalBytes = localStage.length(),
+                            stageAr = "جاري التحقق من سلامة الأرشيف...",
+                            stageEn = "Verifying archive integrity..."
                         )
                     )
 
-                    val streamCheck = runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { readBack ->
-                            BackupManager.verifyBackupStreamHeader(
-                                inputStream = readBack,
-                                expectEncrypted = !passphrase.isNullOrBlank()
+                    BackupManager.verifyWrittenBackupArchive(
+                        archiveFile = localStage,
+                        passphrase = passphrase,
+                        expectManifestFileCount = writeResult.includedFilesCount
+                    )
+                    val stageSha = computeFileSha256Hex(localStage)
+                    val stageBytes = localStage.length()
+
+                    updateBackupProgressMonotonic(
+                        BackupProgressState(
+                            isActive = true,
+                            isRestore = false,
+                            progressFraction = 0.88f,
+                            processedCount = writeResult.includedFilesCount.coerceAtLeast(1),
+                            totalCount = writeResult.includedFilesCount.coerceAtLeast(1),
+                            processedBytes = 0L,
+                            totalBytes = stageBytes,
+                            stageAr = "جاري نسخ النسخة إلى الموقع المختار...",
+                            stageEn = "Writing verified backup to destination..."
+                        )
+                    )
+
+                    try {
+                        context.contentResolver.openOutputStream(uri)?.use { destOut ->
+                            val buf = ByteArray(16 * 1024)
+                            BufferedInputStream(FileInputStream(localStage), 16 * 1024).use { srcIn ->
+                                while (true) {
+                                    val read = srcIn.read(buf)
+                                    if (read <= 0) break
+                                    destOut.write(buf, 0, read)
+                                }
+                                destOut.flush()
+                            }
+                        } ?: error("Cannot open output stream for destination file")
+
+                        updateBackupProgressMonotonic(
+                            BackupProgressState(
+                                isActive = true,
+                                isRestore = false,
+                                progressFraction = 0.95f,
+                                processedCount = writeResult.includedFilesCount.coerceAtLeast(1),
+                                totalCount = writeResult.includedFilesCount.coerceAtLeast(1),
+                                processedBytes = stageBytes,
+                                totalBytes = stageBytes,
+                                stageAr = "جاري التحقق النهائي من الملف المحفوظ...",
+                                stageEn = "Verifying written destination file..."
                             )
-                        }
-                    }.getOrNull()
-                    if (streamCheck == false) {
-                        error("Saved backup file header verification failed")
+                        )
+                        verifySafBackupWrite(
+                            context = context,
+                            uri = uri,
+                            expectedBytes = stageBytes,
+                            expectedSha256 = stageSha,
+                            expectEncrypted = !passphrase.isNullOrBlank()
+                        )
+                    } catch (t: Throwable) {
+                        runCatching { context.contentResolver.delete(uri, null, null) }
+                        throw t
                     }
-                    writeResult
+                    writeResult.copy(compressedArchiveBytes = stageBytes)
                 }
 
                 _lastBackupExportResult.value = exportResult
@@ -3117,11 +3972,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     m("تم حفظ النسخة الاحتياطية بنجاح", "Backup saved successfully")
                 }
                 _toastMessage.emit(msg)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 val reason = buildBackupFailureReason(t, isRestore = false)
                 _backupErrorMessage.value = reason
                 _toastMessage.emit(reason)
             } finally {
+                runCatching { stageFile?.delete() }
                 _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
                 backupOperationLock.set(false)
@@ -3138,6 +3996,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         _backupErrorMessage.value = null
         _isExporting.value = true
+        lastBackupProgressEmitAtMs = 0L
         _backupProgress.value = BackupProgressState(
             isActive = true,
             isRestore = false,
@@ -3146,19 +4005,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             stageEn = "Preparing backup archive for upload..."
         )
         viewModelScope.launch {
+            var stageFile: File? = null
+            var publishedOutFile: File? = null
+            var shareSucceeded = false
             try {
                 val now = System.currentTimeMillis()
                 val ext = if (!passphrase.isNullOrBlank()) "aqarenc" else "zip"
                 val (file, exportResult) = withContext(Dispatchers.IO) {
                     val snapshot = buildCurrentBackupSnapshot(now)
                     val dir = File(context.cacheDir, "backups").apply { if (!exists()) mkdirs() }
+                    val localStage = File(dir, ".stage_AqarPlus_Backup_${now}_${System.nanoTime()}.$ext")
+                    stageFile = localStage
                     val outFile = File(dir, "AqarPlus_Backup_${Formatters.formatFileTimestamp(now)}.$ext")
                     val progressMapper: (com.example.utils.BackupProgressUpdate) -> Unit = { upd ->
                         updateBackupProgressMonotonic(
                             BackupProgressState(
                                 isActive = true,
                                 isRestore = false,
-                                progressFraction = (0.04f + upd.fraction * 0.84f).coerceIn(0.04f, 0.88f),
+                                progressFraction = (0.04f + upd.fraction * 0.80f).coerceIn(0.04f, 0.84f),
                                 processedCount = upd.processedCount,
                                 totalCount = upd.totalCount,
                                 processedBytes = upd.processedBytes,
@@ -3168,68 +4032,418 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                     }
-                    val res = outFile.outputStream().use { out ->
+                    val res = BufferedOutputStream(localStage.outputStream(), 16 * 1024).use { out ->
                         if (!passphrase.isNullOrBlank()) {
                             BackupManager.writeEncryptedBackupArchive(out, snapshot, passphrase, onProgress = progressMapper)
                         } else {
                             BackupManager.writeBackupArchive(out, snapshot, onProgress = progressMapper)
                         }
                     }
-                    if (!outFile.exists() || outFile.length() <= 0L || res.compressedArchiveBytes <= 0L) {
+                    if (res.missingFilesCount > 0 || res.unreadableFileNames.isNotEmpty()) {
+                        val sample = (res.missingFileNames + res.unreadableFileNames).distinct().take(3).joinToString(", ")
+                        throw IllegalStateException("Missing or unreadable attachment(s) detected (${res.missingFilesCount + res.unreadableFileNames.size}): $sample")
+                    }
+                    if (!localStage.exists() || localStage.length() <= 0L || res.compressedArchiveBytes <= 0L) {
                         error("Generated backup file is empty")
                     }
                     updateBackupProgressMonotonic(
                         BackupProgressState(
                             isActive = true,
                             isRestore = false,
-                            progressFraction = 0.93f,
+                            progressFraction = 0.90f,
                             processedCount = res.includedFilesCount.coerceAtLeast(1),
                             totalCount = res.includedFilesCount.coerceAtLeast(1),
-                            processedBytes = outFile.length(),
-                            totalBytes = outFile.length(),
+                            processedBytes = localStage.length(),
+                            totalBytes = localStage.length(),
                             stageAr = "جاري التحقق من سلامة النسخة قبل الرفع...",
                             stageEn = "Verifying archive integrity before upload..."
                         )
                     )
-                    BackupManager.inspectBackupFile(outFile, passphrase = passphrase)
-                    outFile to res
-                }
-
-                _lastBackupExportResult.value = exportResult
-                repository.updateLastBackupMillis(now)
-                updateBackupProgressMonotonic(
-                    BackupProgressState(
-                        isActive = true,
-                        isRestore = false,
-                        progressFraction = 1.0f,
-                        processedCount = exportResult.includedFilesCount.coerceAtLeast(1),
-                        totalCount = exportResult.includedFilesCount.coerceAtLeast(1),
-                        processedBytes = file.length(),
-                        totalBytes = file.length(),
-                        stageAr = "اكتمل تجهيز النسخة والتحقق منها",
-                        stageEn = "Backup verified and ready to share"
+                    BackupManager.verifyWrittenBackupArchive(
+                        archiveFile = localStage,
+                        passphrase = passphrase,
+                        expectManifestFileCount = res.includedFilesCount
                     )
-                )
+                    if (outFile.exists()) outFile.delete()
+                    if (!localStage.renameTo(outFile)) {
+                        error("Failed to finalize backup share file")
+                    }
+                    stageFile = null
+                    publishedOutFile = outFile
+                    outFile to res.copy(compressedArchiveBytes = outFile.length())
+                }
 
                 val shared = ReportExporter.shareToGoogleDriveOrChooser(
                     context = context,
                     file = file,
                     title = m("نسخة احتياطية - ${state.settings.officeName}", "Backup - ${state.settings.officeName}")
                 )
-                if (!shared) {
+                shareSucceeded = shared
+                if (shared) {
+                    _lastBackupExportResult.value = exportResult
+                    updateBackupProgressMonotonic(
+                        BackupProgressState(
+                            isActive = true,
+                            isRestore = false,
+                            progressFraction = 1.0f,
+                            processedCount = exportResult.includedFilesCount.coerceAtLeast(1),
+                            totalCount = exportResult.includedFilesCount.coerceAtLeast(1),
+                            processedBytes = file.length(),
+                            totalBytes = file.length(),
+                            stageAr = "تم تجهيز النسخة وفتح نافذة المشاركة",
+                            stageEn = "Backup prepared and opened in Share Sheet"
+                        )
+                    )
+                    _toastMessage.emit(
+                        m(
+                            "تم تجهيز ملف النسخة وفتح نافذة المشاركة؛ أكمل الرفع من التطبيق المختار.",
+                            "Backup prepared and share sheet opened; finish uploading in the chosen app."
+                        )
+                    )
+                } else {
                     val shareErr = m("تعذر فتح تطبيق المشاركة لرفع النسخة الاحتياطية", "Unable to open share sheet for backup upload")
                     _backupErrorMessage.value = shareErr
                     _toastMessage.emit(shareErr)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 val reason = buildBackupFailureReason(t, isRestore = false)
                 _backupErrorMessage.value = reason
                 _toastMessage.emit(reason)
             } finally {
+                runCatching { stageFile?.delete() }
+                if (!shareSucceeded) {
+                    runCatching { publishedOutFile?.delete() }
+                }
                 _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
                 backupOperationLock.set(false)
             }
+        }
+    }
+
+    private fun writePersistedSettingsSnapshotForRestore(archiveDir: File, settings: CompanySettings): File {
+        val target = File(archiveDir, "previous_settings_snapshot.json")
+        val tmp = File(archiveDir, "previous_settings_snapshot.json.tmp")
+        val payload = SettingsDataStore.encodeSettingsSnapshotJson(settings).toByteArray(Charsets.UTF_8)
+        FileOutputStream(tmp).use { out ->
+            out.write(payload)
+            out.fd.sync()
+        }
+        if (target.exists()) target.delete()
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        return target
+    }
+
+    private fun promoteIsolatedAttachmentsForRestore(isolatedBatchDir: File, finalLiveBatchDir: File) {
+        finalLiveBatchDir.mkdirs()
+        val isolatedCanonical = runCatching { isolatedBatchDir.canonicalPath }.getOrDefault(isolatedBatchDir.absolutePath)
+        isolatedBatchDir.walkTopDown()
+            .filter { it.isFile }
+            .forEach { src ->
+                val srcCanonical = runCatching { src.canonicalPath }.getOrDefault(src.absolutePath)
+                val rel = srcCanonical.removePrefix(isolatedCanonical).trimStart(File.separatorChar)
+                val dest = File(finalLiveBatchDir, rel)
+                dest.parentFile?.mkdirs()
+                src.copyTo(dest, overwrite = true)
+                if (!dest.exists() || !dest.isFile || !dest.canRead() || dest.length() != src.length()) {
+                    throw IllegalStateException("Failed verifying promoted attachment file: ${dest.name}")
+                }
+            }
+    }
+
+    private suspend fun executeJournaledInAppRestore(
+        context: Context,
+        stagingFile: File,
+        passphrase: String?,
+        extractStartFraction: Float,
+        extractSpanFraction: Float,
+        triggerSource: String,
+        successStageAr: String,
+        successStageEn: String,
+        successToast: String
+    ) {
+        val tempRestoreDbName = "${AppDatabase.DATABASE_NAME}_inapp_restore_temp.db"
+        val isolatedWorkspace = File(
+            context.cacheDir,
+            "inapp_restore_staging/extracted_${System.currentTimeMillis()}_${System.nanoTime()}"
+        )
+        try {
+            withContext(Dispatchers.IO) {
+                val previousSettingsSnapshot = settingsStore.readReliableSettingsSnapshot()
+                isolatedWorkspace.mkdirs()
+
+                val stagedSnapshot = BackupManager.readBackupArchiveFromFile(
+                    file = stagingFile,
+                    targetFilesDir = isolatedWorkspace,
+                    passphrase = passphrase,
+                    onProgress = { upd ->
+                        updateBackupProgressMonotonic(
+                            BackupProgressState(
+                                isActive = true,
+                                isRestore = true,
+                                progressFraction = (extractStartFraction + upd.fraction * extractSpanFraction)
+                                    .coerceIn(extractStartFraction, extractStartFraction + extractSpanFraction),
+                                processedCount = upd.processedCount,
+                                totalCount = upd.totalCount,
+                                processedBytes = upd.processedBytes,
+                                totalBytes = upd.totalBytes,
+                                stageAr = upd.stageAr,
+                                stageEn = upd.stageEn
+                            )
+                        )
+                    }
+                )
+                ensureActive()
+
+                val isolatedBatchDir = File(isolatedWorkspace, "restored_backup_files")
+                    .listFiles()
+                    ?.firstOrNull { it.isDirectory }
+                BackupManager.verifyRestoredSnapshotAttachments(
+                    snapshot = stagedSnapshot,
+                    expectedBatchDir = isolatedBatchDir
+                )
+
+                val hasExtractedFiles = isolatedBatchDir?.walkTopDown()?.any { it.isFile } == true
+                val finalLiveBatchDir = if (hasExtractedFiles && isolatedBatchDir != null) {
+                    File(context.filesDir, "restored_backup_files/${isolatedBatchDir.name}")
+                } else {
+                    null
+                }
+                val preparedLiveSnapshot = if (hasExtractedFiles && isolatedBatchDir != null && finalLiveBatchDir != null) {
+                    BackupManager.rebaseSnapshotBatchDirectory(
+                        snapshot = stagedSnapshot,
+                        fromBatchDir = isolatedBatchDir,
+                        toBatchDir = finalLiveBatchDir
+                    )
+                } else {
+                    stagedSnapshot
+                }
+
+                // Stage 2: Verify full restore + legacy reconciliation + foreign keys in a disposable temp Room DB
+                context.deleteDatabase(tempRestoreDbName)
+                val tempDb = Room.databaseBuilder(
+                    context,
+                    AppDatabase::class.java,
+                    tempRestoreDbName
+                )
+                    .addCallback(AppDatabase.V14_INTEGRITY_CALLBACK)
+                    .build()
+                try {
+                    PropertyRepository(context, tempDb, settingsStore).restoreBackupSnapshot(
+                        snapshot = preparedLiveSnapshot,
+                        applySettingsToDataStore = false
+                    )
+                } finally {
+                    runCatching { tempDb.close() }
+                }
+
+                val tempDbFile = context.getDatabasePath(tempRestoreDbName)
+                SQLiteDatabase.openDatabase(
+                    tempDbFile.path,
+                    null,
+                    SQLiteDatabase.OPEN_READWRITE
+                ).use { raw ->
+                    raw.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                    raw.rawQuery("PRAGMA foreign_key_check", null).use { c ->
+                        if (c.moveToFirst()) {
+                            throw IllegalStateException("Restored backup failed foreign_key_check on ${c.getString(0)}.")
+                        }
+                    }
+                    raw.rawQuery("PRAGMA integrity_check", null).use { c ->
+                        if (!c.moveToFirst() || !c.getString(0).equals("ok", ignoreCase = true) || c.moveToNext()) {
+                            throw IllegalStateException("Restored backup failed PRAGMA integrity_check.")
+                        }
+                    }
+                }
+                context.deleteDatabase(tempRestoreDbName)
+                ensureActive()
+
+                // Stage 3: Capture pre-restore DB snapshot + archive + settings snapshot + Transaction Journal
+                val preRestoreSnapshot = buildCurrentBackupSnapshot(System.currentTimeMillis())
+                val archiveDir = AppDatabase.prepareArchiveDirectoryKeepingOpenInstance(context, database)
+                val settingsSnapshotFile = writePersistedSettingsSnapshotForRestore(archiveDir, previousSettingsSnapshot)
+                val txId = "inapp_restore_${System.currentTimeMillis()}_${System.nanoTime()}"
+                var journal = AppDatabase.RestoreTransactionJournal(
+                    txId = txId,
+                    phase = AppDatabase.RestoreTxPhase.PROMOTING_DB,
+                    archiveDirPath = archiveDir.absolutePath,
+                    liveBatchDirPath = finalLiveBatchDir?.absolutePath.orEmpty(),
+                    previousSettingsSnapshotPath = settingsSnapshotFile.absolutePath
+                )
+                AppDatabase.writeRestoreTransactionJournal(context, journal)
+
+                var settingsMutationAttempted = false
+                try {
+                    val commitBase = extractStartFraction + extractSpanFraction
+                    val commitSpan = (0.96f - commitBase).coerceAtLeast(0.15f)
+                    repository.restoreBackupSnapshot(
+                        snapshot = preparedLiveSnapshot,
+                        applySettingsToDataStore = false
+                    ) { frac, processed, total, stageAr, stageEn ->
+                        updateBackupProgressMonotonic(
+                            BackupProgressState(
+                                isActive = true,
+                                isRestore = true,
+                                progressFraction = (commitBase + frac * commitSpan).coerceIn(commitBase, 0.96f),
+                                processedCount = processed,
+                                totalCount = total,
+                                processedBytes = stagingFile.length(),
+                                totalBytes = stagingFile.length(),
+                                stageAr = stageAr,
+                                stageEn = stageEn
+                            )
+                        )
+                    }
+                    AppDatabase.verifyOpenDatabaseIntegrityForRestore(database)
+
+                    journal = journal.copy(phase = AppDatabase.RestoreTxPhase.DB_PROMOTED)
+                    AppDatabase.writeRestoreTransactionJournal(context, journal)
+                    if (inAppRestoreStopAfterPhaseForCrashTest == AppDatabase.RestoreTxPhase.DB_PROMOTED) {
+                        runCatching { database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+                        AppDatabase.closeAndClearCacheForRecovery()
+                        throw SimulatedInAppCrashForTest()
+                    }
+                    inAppRestorePhaseHookForTest?.invoke(AppDatabase.RestoreTxPhase.DB_PROMOTED)
+                    ensureActive()
+
+                    if (hasExtractedFiles && isolatedBatchDir != null && finalLiveBatchDir != null) {
+                        promoteIsolatedAttachmentsForRestore(isolatedBatchDir, finalLiveBatchDir)
+                        journal = journal.copy(phase = AppDatabase.RestoreTxPhase.ATTACHMENTS_PROMOTED)
+                        AppDatabase.writeRestoreTransactionJournal(context, journal)
+                        if (inAppRestoreStopAfterPhaseForCrashTest == AppDatabase.RestoreTxPhase.ATTACHMENTS_PROMOTED) {
+                            runCatching { database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+                            AppDatabase.closeAndClearCacheForRecovery()
+                            throw SimulatedInAppCrashForTest()
+                        }
+                        inAppRestorePhaseHookForTest?.invoke(AppDatabase.RestoreTxPhase.ATTACHMENTS_PROMOTED)
+                        ensureActive()
+                    }
+
+                    journal = journal.copy(phase = AppDatabase.RestoreTxPhase.DB_VERIFIED)
+                    AppDatabase.writeRestoreTransactionJournal(context, journal)
+                    if (inAppRestoreStopAfterPhaseForCrashTest == AppDatabase.RestoreTxPhase.DB_VERIFIED) {
+                        runCatching { database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+                        AppDatabase.closeAndClearCacheForRecovery()
+                        throw SimulatedInAppCrashForTest()
+                    }
+                    inAppRestorePhaseHookForTest?.invoke(AppDatabase.RestoreTxPhase.DB_VERIFIED)
+                    ensureActive()
+
+                    val commitMillis = System.currentTimeMillis()
+                    settingsMutationAttempted = true
+                    val overrideAction = inAppRestoreSettingsOverrideForTest
+                    if (overrideAction != null) {
+                        overrideAction.invoke(settingsStore, preparedLiveSnapshot.settings, commitMillis)
+                    } else {
+                        settingsStore.restoreFromBackupAtomically(preparedLiveSnapshot.settings, commitMillis)
+                    }
+                    journal = journal.copy(phase = AppDatabase.RestoreTxPhase.SETTINGS_COMMITTED)
+                    AppDatabase.writeRestoreTransactionJournal(context, journal)
+                    if (inAppRestoreStopAfterPhaseForCrashTest == AppDatabase.RestoreTxPhase.SETTINGS_COMMITTED) {
+                        runCatching { database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+                        AppDatabase.closeAndClearCacheForRecovery()
+                        throw SimulatedInAppCrashForTest()
+                    }
+                    inAppRestorePhaseHookForTest?.invoke(AppDatabase.RestoreTxPhase.SETTINGS_COMMITTED)
+                    ensureActive()
+
+                    runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(context) }
+                    AppDatabase.clearRestoreTransactionJournal(context)
+                } catch (postErr: Throwable) {
+                    if (postErr is SimulatedInAppCrashForTest) {
+                        throw postErr
+                    }
+                    val rollbackFailure = withContext(NonCancellable) {
+                        runCatching {
+                            AppDatabase.writeRestoreTransactionJournal(
+                                context,
+                                journal.copy(phase = AppDatabase.RestoreTxPhase.ROLLING_BACK)
+                            )
+                        }
+                        var settingsRollbackErr: Throwable? = null
+                        if (settingsMutationAttempted) {
+                            val res = runCatching {
+                                settingsStore.restoreFromBackupAtomically(
+                                    previousSettingsSnapshot,
+                                    previousSettingsSnapshot.lastBackupMillis
+                                )
+                            }
+                            if (res.isFailure) settingsRollbackErr = res.exceptionOrNull()
+                        }
+                        val attachmentsRollback = runCatching {
+                            if (finalLiveBatchDir != null && finalLiveBatchDir.exists()) {
+                                finalLiveBatchDir.deleteRecursively()
+                            }
+                            if (finalLiveBatchDir != null && finalLiveBatchDir.exists()) {
+                                throw IllegalStateException("Failed removing promoted attachment directory: ${finalLiveBatchDir.name}")
+                            }
+                        }
+                        val dbRollback = runCatching {
+                            repository.restoreBackupSnapshot(
+                                snapshot = preRestoreSnapshot,
+                                applySettingsToDataStore = false
+                            )
+                            AppDatabase.verifyOpenDatabaseIntegrityForRestore(database)
+                        }.recoverCatching {
+                            AppDatabase.rollbackPromotedRecoveryDatabase(context, archiveDir)
+                        }
+                        runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(context) }
+                        if (settingsRollbackErr == null && attachmentsRollback.isSuccess && dbRollback.isSuccess) {
+                            runCatching { AppDatabase.clearRestoreTransactionJournal(context) }
+                            null
+                        } else {
+                            settingsRollbackErr
+                                ?: attachmentsRollback.exceptionOrNull()
+                                ?: dbRollback.exceptionOrNull()
+                        }
+                    }
+                    if (postErr is CancellationException) {
+                        throw postErr
+                    }
+                    if (rollbackFailure != null) {
+                        postErr.addSuppressed(rollbackFailure)
+                    }
+                    throw postErr
+                }
+            }
+
+            updateBackupProgressMonotonic(
+                BackupProgressState(
+                    isActive = true,
+                    isRestore = true,
+                    progressFraction = 0.98f,
+                    processedCount = 1,
+                    totalCount = 1,
+                    processedBytes = stagingFile.length(),
+                    totalBytes = stagingFile.length(),
+                    stageAr = "جاري مزامنة الإشعارات والتحقق النهائي...",
+                    stageEn = "Syncing schedules & finalizing verification..."
+                )
+            )
+            triggerNotificationResync(triggerSource = triggerSource)
+            refreshStorageOptimizationStats(includeOrphanScan = true)
+            updateBackupProgressMonotonic(
+                BackupProgressState(
+                    isActive = true,
+                    isRestore = true,
+                    progressFraction = 1.0f,
+                    processedCount = 1,
+                    totalCount = 1,
+                    processedBytes = stagingFile.length(),
+                    totalBytes = stagingFile.length(),
+                    stageAr = successStageAr,
+                    stageEn = successStageEn
+                )
+            )
+            _toastMessage.emit(successToast)
+        } finally {
+            runCatching { isolatedWorkspace.deleteRecursively() }
+            runCatching { context.deleteDatabase(tempRestoreDbName) }
         }
     }
 
@@ -3238,6 +4452,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         _backupErrorMessage.value = null
         _isExporting.value = true
+        lastBackupProgressEmitAtMs = 0L
         _backupProgress.value = BackupProgressState(
             isActive = true,
             isRestore = true,
@@ -3311,91 +4526,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (archiveInspection.inspection.isLegacySchema) {
                     _pendingLegacyBackupFile?.delete()
                     _pendingLegacyBackupFile = stagingFile
+                    _pendingLegacyBackupPassphrase = passphrase
                     _pendingLegacyBackupRestore.value = archiveInspection.inspection
                     keepStagingForConfirmation = true
                     return@launch
                 }
 
-                val snapshot = withContext(Dispatchers.IO) {
-                    BackupManager.readBackupArchiveFromFile(
-                        file = stagingFile!!,
-                        targetFilesDir = context.filesDir,
-                        passphrase = passphrase,
-                        onProgress = { upd ->
-                            updateBackupProgressMonotonic(
-                                BackupProgressState(
-                                    isActive = true,
-                                    isRestore = true,
-                                    progressFraction = (0.18f + upd.fraction * 0.48f).coerceIn(0.18f, 0.66f),
-                                    processedCount = upd.processedCount,
-                                    totalCount = upd.totalCount,
-                                    processedBytes = upd.processedBytes,
-                                    totalBytes = upd.totalBytes,
-                                    stageAr = upd.stageAr,
-                                    stageEn = upd.stageEn
-                                )
-                            )
-                        }
-                    )
-                }
-
-                repository.restoreBackupSnapshot(snapshot) { frac, processed, total, stageAr, stageEn ->
-                    updateBackupProgressMonotonic(
-                        BackupProgressState(
-                            isActive = true,
-                            isRestore = true,
-                            progressFraction = (0.66f + frac * 0.30f).coerceIn(0.66f, 0.96f),
-                            processedCount = processed,
-                            totalCount = total,
-                            processedBytes = stagingFile?.length() ?: 0L,
-                            totalBytes = stagingFile?.length() ?: 0L,
-                            stageAr = stageAr,
-                            stageEn = stageEn
-                        )
-                    )
-                }
-
-                updateBackupProgressMonotonic(
-                    BackupProgressState(
-                        isActive = true,
-                        isRestore = true,
-                        progressFraction = 0.98f,
-                        processedCount = 1,
-                        totalCount = 1,
-                        processedBytes = stagingFile.length(),
-                        totalBytes = stagingFile.length(),
-                        stageAr = "جاري مزامنة الإشعارات والتحقق النهائي...",
-                        stageEn = "Syncing schedules & finalizing verification..."
-                    )
+                executeJournaledInAppRestore(
+                    context = context,
+                    stagingFile = stagingFile!!,
+                    passphrase = passphrase,
+                    extractStartFraction = 0.18f,
+                    extractSpanFraction = 0.48f,
+                    triggerSource = "restore_backup",
+                    successStageAr = "تمت استعادة النسخة الاحتياطية والتحقق منها",
+                    successStageEn = "Backup restored and verified",
+                    successToast = m("تمت استعادة النسخة الاحتياطية بنجاح", "Backup restored successfully")
                 )
-                triggerNotificationResync(triggerSource = "restore_backup")
-                refreshStorageOptimizationStats(includeOrphanScan = true)
-                updateBackupProgressMonotonic(
-                    BackupProgressState(
-                        isActive = true,
-                        isRestore = true,
-                        progressFraction = 1.0f,
-                        processedCount = 1,
-                        totalCount = 1,
-                        processedBytes = stagingFile.length(),
-                        totalBytes = stagingFile.length(),
-                        stageAr = "تمت استعادة النسخة الاحتياطية والتحقق منها",
-                        stageEn = "Backup restored and verified"
-                    )
-                )
-                _toastMessage.emit(m("تمت استعادة النسخة الاحتياطية بنجاح", "Backup restored successfully"))
+            } catch (_: SimulatedInAppCrashForTest) {
+                // Leave on-disk journal/DB/attachments/archive in simulated crash state for startup recovery tests.
             } catch (_: BackupPassphraseRequiredException) {
                 _pendingEncryptedBackupFile?.delete()
                 _pendingEncryptedBackupFile = stagingFile
                 _pendingEncryptedRestorePrompt.value = true
                 keepStagingForConfirmation = true
+            } catch (ce: CancellationException) {
+                runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(context) }
+                throw ce
             } catch (t: Throwable) {
+                runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(context) }
                 val reason = buildBackupFailureReason(t, isRestore = true)
                 _backupErrorMessage.value = reason
                 _toastMessage.emit(reason)
             } finally {
                 if (!keepStagingForConfirmation) {
-                    stagingFile?.delete()
+                    runCatching { stagingFile?.delete() }
                 }
                 _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
@@ -3414,6 +4579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         _backupErrorMessage.value = null
         _isExporting.value = true
+        lastBackupProgressEmitAtMs = 0L
         _backupProgress.value = BackupProgressState(
             isActive = true,
             isRestore = true,
@@ -3434,70 +4600,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (archiveInspection.inspection.isLegacySchema) {
                     _pendingLegacyBackupFile?.delete()
                     _pendingLegacyBackupFile = stagingFile
+                    _pendingLegacyBackupPassphrase = passphrase
                     _pendingLegacyBackupRestore.value = archiveInspection.inspection
                     keepStagingForLegacy = true
                     return@launch
                 }
-                val snapshot = withContext(Dispatchers.IO) {
-                    BackupManager.readBackupArchiveFromFile(
-                        file = stagingFile,
-                        targetFilesDir = context.filesDir,
-                        passphrase = passphrase,
-                        onProgress = { upd ->
-                            updateBackupProgressMonotonic(
-                                BackupProgressState(
-                                    isActive = true,
-                                    isRestore = true,
-                                    progressFraction = (0.12f + upd.fraction * 0.54f).coerceIn(0.12f, 0.66f),
-                                    processedCount = upd.processedCount,
-                                    totalCount = upd.totalCount,
-                                    processedBytes = upd.processedBytes,
-                                    totalBytes = upd.totalBytes,
-                                    stageAr = upd.stageAr,
-                                    stageEn = upd.stageEn
-                                )
-                            )
-                        }
-                    )
-                }
-                repository.restoreBackupSnapshot(snapshot) { frac, processed, total, stageAr, stageEn ->
-                    updateBackupProgressMonotonic(
-                        BackupProgressState(
-                            isActive = true,
-                            isRestore = true,
-                            progressFraction = (0.66f + frac * 0.30f).coerceIn(0.66f, 0.96f),
-                            processedCount = processed,
-                            totalCount = total,
-                            processedBytes = stagingFile.length(),
-                            totalBytes = stagingFile.length(),
-                            stageAr = stageAr,
-                            stageEn = stageEn
-                        )
-                    )
-                }
-                triggerNotificationResync(triggerSource = "restore_encrypted_backup")
-                refreshStorageOptimizationStats(includeOrphanScan = true)
-                updateBackupProgressMonotonic(
-                    BackupProgressState(
-                        isActive = true,
-                        isRestore = true,
-                        progressFraction = 1.0f,
-                        processedCount = 1,
-                        totalCount = 1,
-                        processedBytes = stagingFile.length(),
-                        totalBytes = stagingFile.length(),
-                        stageAr = "تم فك التشفير واستعادة النسخة بنجاح",
-                        stageEn = "Encrypted backup decrypted and verified"
-                    )
+                executeJournaledInAppRestore(
+                    context = context,
+                    stagingFile = stagingFile,
+                    passphrase = passphrase,
+                    extractStartFraction = 0.12f,
+                    extractSpanFraction = 0.54f,
+                    triggerSource = "restore_encrypted_backup",
+                    successStageAr = "تم فك التشفير واستعادة النسخة بنجاح",
+                    successStageEn = "Encrypted backup decrypted and verified",
+                    successToast = m("تم فك التشفير واستعادة النسخة الاحتياطية بنجاح", "Encrypted backup decrypted and restored")
                 )
-                _toastMessage.emit(m("تم فك التشفير واستعادة النسخة الاحتياطية بنجاح", "Encrypted backup decrypted and restored"))
+            } catch (_: SimulatedInAppCrashForTest) {
+                // Leave on-disk journal/DB/attachments/archive in simulated crash state for startup recovery tests.
+            } catch (ce: CancellationException) {
+                runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(context) }
+                throw ce
             } catch (t: Throwable) {
+                runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(context) }
                 val reason = buildBackupFailureReason(t, isRestore = true)
                 _backupErrorMessage.value = reason
                 _toastMessage.emit(reason)
             } finally {
                 if (!keepStagingForLegacy && _pendingEncryptedBackupFile == null) {
-                    stagingFile.delete()
+                    runCatching { stagingFile.delete() }
                 }
                 _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
@@ -3516,16 +4647,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmPendingLegacyRestore() {
         if (!tryAcquireBackupOperationLock()) return
         val stagingFile = _pendingLegacyBackupFile ?: run {
+            _pendingLegacyBackupPassphrase = null
             _pendingLegacyBackupRestore.value = null
             backupOperationLock.set(false)
             return
         }
         val legacyVersion = _pendingLegacyBackupRestore.value?.schemaVersion ?: 7
+        val legacyPassphrase = _pendingLegacyBackupPassphrase
         _pendingLegacyBackupFile = null
+        _pendingLegacyBackupPassphrase = null
         _pendingLegacyBackupRestore.value = null
         val context = getApplication<Application>()
         _backupErrorMessage.value = null
         _isExporting.value = true
+        lastBackupProgressEmitAtMs = 0L
         _backupProgress.value = BackupProgressState(
             isActive = true,
             isRestore = true,
@@ -3537,69 +4672,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch {
             try {
-                val snapshot = withContext(Dispatchers.IO) {
-                    BackupManager.readBackupArchiveFromFile(
-                        file = stagingFile,
-                        targetFilesDir = context.filesDir,
-                        onProgress = { upd ->
-                            updateBackupProgressMonotonic(
-                                BackupProgressState(
-                                    isActive = true,
-                                    isRestore = true,
-                                    progressFraction = (0.05f + upd.fraction * 0.50f).coerceIn(0.05f, 0.55f),
-                                    processedCount = upd.processedCount,
-                                    totalCount = upd.totalCount,
-                                    processedBytes = upd.processedBytes,
-                                    totalBytes = upd.totalBytes,
-                                    stageAr = upd.stageAr,
-                                    stageEn = upd.stageEn
-                                )
-                            )
-                        }
-                    )
-                }
-                repository.restoreBackupSnapshot(snapshot) { frac, processed, total, stageAr, stageEn ->
-                    updateBackupProgressMonotonic(
-                        BackupProgressState(
-                            isActive = true,
-                            isRestore = true,
-                            progressFraction = (0.55f + frac * 0.41f).coerceIn(0.55f, 0.96f),
-                            processedCount = processed,
-                            totalCount = total,
-                            processedBytes = stagingFile.length(),
-                            totalBytes = stagingFile.length(),
-                            stageAr = stageAr,
-                            stageEn = stageEn
-                        )
-                    )
-                }
-                triggerNotificationResync(triggerSource = "restore_legacy_backup_v$legacyVersion")
-                refreshStorageOptimizationStats(includeOrphanScan = true)
-                updateBackupProgressMonotonic(
-                    BackupProgressState(
-                        isActive = true,
-                        isRestore = true,
-                        progressFraction = 1.0f,
-                        processedCount = 1,
-                        totalCount = 1,
-                        processedBytes = stagingFile.length(),
-                        totalBytes = stagingFile.length(),
-                        stageAr = "تمت استعادة النسخة القديمة ومصالحة الجداول",
-                        stageEn = "Legacy backup restored and verified"
-                    )
-                )
-                _toastMessage.emit(
-                    m(
+                executeJournaledInAppRestore(
+                    context = context,
+                    stagingFile = stagingFile,
+                    passphrase = legacyPassphrase,
+                    extractStartFraction = 0.05f,
+                    extractSpanFraction = 0.50f,
+                    triggerSource = "restore_legacy_backup_v$legacyVersion",
+                    successStageAr = "تمت استعادة النسخة القديمة ومصالحة الجداول",
+                    successStageEn = "Legacy backup restored and verified",
+                    successToast = m(
                         "تمت استعادة النسخة القديمة (v$legacyVersion) ومصالحة جدول الأقساط بنجاح",
                         "Legacy backup (v$legacyVersion) restored and schedules reconciled successfully"
                     )
                 )
+            } catch (_: SimulatedInAppCrashForTest) {
+                // Leave on-disk journal/DB/attachments/archive in simulated crash state for startup recovery tests.
+            } catch (ce: CancellationException) {
+                runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(context) }
+                throw ce
             } catch (t: Throwable) {
+                runCatching { LocalFileCryptoEngine.clearDecryptedViewCache(context) }
                 val reason = buildBackupFailureReason(t, isRestore = true)
                 _backupErrorMessage.value = reason
                 _toastMessage.emit(reason)
             } finally {
-                stagingFile.delete()
+                runCatching { stagingFile.delete() }
                 _backupProgress.value = BackupProgressState()
                 _isExporting.value = false
                 backupOperationLock.set(false)
@@ -3611,6 +4709,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (backupOperationLock.get()) return
         _pendingLegacyBackupFile?.delete()
         _pendingLegacyBackupFile = null
+        _pendingLegacyBackupPassphrase = null
         _pendingLegacyBackupRestore.value = null
     }
 
@@ -3746,6 +4845,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 _toastMessage.emit(m("تعذر إنشاء ملف الإجراءات القانونية PDF", "Error generating legal procedures PDF"))
             } finally {
@@ -3840,6 +4941,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isExporting.value = true
             try {
+                val snapshot = withContext(Dispatchers.Default) {
+                    ReportsAnalyticsEngine.build(
+                        properties = state.properties,
+                        units = state.units,
+                        tenants = state.tenants,
+                        payments = state.payments,
+                        expenses = state.expenses,
+                        paymentSchedules = state.paymentSchedules,
+                        scheduledInstallments = state.scheduledInstallments,
+                        paymentCollections = state.paymentCollectionTransactions,
+                        legalActions = state.legalActions,
+                        sequenceResolution = state.paymentSequenceResolution
+                    )
+                }
                 val file = ReportExporter.generateFinancialReportPdf(
                     context = context,
                     settings = state.settings,
@@ -3848,7 +4963,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tenants = state.tenants,
                     payments = state.payments,
                     expenses = state.expenses,
-                    legalActions = state.legalActions
+                    legalActions = state.legalActions,
+                    paymentSchedules = state.paymentSchedules,
+                    scheduledInstallments = state.scheduledInstallments,
+                    paymentCollections = state.paymentCollectionTransactions,
+                    sequenceResolution = state.paymentSequenceResolution,
+                    analyticsSnapshot = snapshot
                 )
                 val title = m(
                     "التقرير المالي الشامل - ${state.settings.officeName}",
@@ -3970,6 +5090,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isExporting.value = true
             try {
+                val snapshot = withContext(Dispatchers.Default) {
+                    ReportsAnalyticsEngine.build(
+                        properties = state.properties,
+                        units = state.units,
+                        tenants = state.tenants,
+                        payments = state.payments,
+                        expenses = state.expenses,
+                        paymentSchedules = state.paymentSchedules,
+                        scheduledInstallments = state.scheduledInstallments,
+                        paymentCollections = state.paymentCollectionTransactions,
+                        legalActions = state.legalActions,
+                        sequenceResolution = state.paymentSequenceResolution
+                    )
+                }
                 val file = ReportExporter.generateExcelWorkbook(
                     context = context,
                     settings = state.settings,
@@ -3979,7 +5113,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     payments = state.payments,
                     expenses = state.expenses,
                     legalActions = state.legalActions,
-                    legalActionEvents = state.legalActionEvents
+                    legalActionEvents = state.legalActionEvents,
+                    paymentSchedules = state.paymentSchedules,
+                    scheduledInstallments = state.scheduledInstallments,
+                    paymentCollections = state.paymentCollectionTransactions,
+                    sequenceResolution = state.paymentSequenceResolution,
+                    analyticsSnapshot = snapshot
                 )
                 val title = m(
                     "كشف الحسابات Excel - ${state.settings.officeName}",

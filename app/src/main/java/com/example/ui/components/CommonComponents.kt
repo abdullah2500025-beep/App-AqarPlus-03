@@ -47,6 +47,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -157,6 +158,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import android.net.Uri
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
@@ -187,7 +191,9 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.example.R
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.NotificationCategory
@@ -862,68 +868,74 @@ fun EmeraldBottomBar(
     val bottomMargin = androidx.compose.ui.unit.lerp(5.dp, 4.dp, clampedProgress)
     // Match EmeraldShapes.large (16.dp) corner radius across all four corners
     val cornerRadiusDp = 16.dp
+    // Keep outer Scaffold bottomBar measure height fixed to the expanded footprint (24 + 64 + 5 = 93.dp)
+    // so collapsing/expanding on scroll never forces NavHost or LazyColumn relayout per frame.
+    val stableExpandedHeight = 93.dp
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = horizontalMargin, end = horizontalMargin, bottom = bottomMargin)
+            .heightIn(min = stableExpandedHeight)
+            .padding(start = horizontalMargin, end = horizontalMargin, bottom = bottomMargin),
+        contentAlignment = Alignment.BottomCenter
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("floating_bottom_bar_surface")
-        ) {
-            // Floating sculpted notched bar with uniform 16.dp rounded corners on all 4 corners
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val topY = topShoulderOffset.toPx()
-                val cornerRadius = cornerRadiusDp.toPx()
-                val cradleCenterY = cradleCenterOffset.toPx()
-                val cradleRadius = cradleRadiusDp.toPx()
-                val shoulderSpan = shoulderSpanDp.toPx()
-                val barPath = buildFloatingNotchedBottomBarPath(
-                    width = size.width,
-                    height = size.height,
-                    topY = topY,
-                    cornerRadius = cornerRadius,
-                    cradleCenterY = cradleCenterY,
-                    cradleRadius = cradleRadius,
-                    shoulderSpan = shoulderSpan
-                )
-
-                // Soft multi-pass floating shadow wrapping all four corners and the notched cradle
-                val shadowBase = colors.shadowColor
-                translate(top = 2.dp.toPx()) {
-                    BottomBarShadowLayers.forEach { (strokeDpValue, alpha) ->
-                        drawPath(
-                            path = barPath,
-                            color = shadowBase.copy(alpha = alpha),
-                            style = Stroke(
-                                width = strokeDpValue.dp.toPx(),
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round
-                            )
-                        )
-                    }
-                }
-
-                // Floating bar surface fill
-                drawPath(
-                    path = barPath,
-                    color = colors.surface
-                )
-
-                // Crisp 360-degree hairline border tracing all 4 rounded corners and cradle contour
-                drawPath(
-                    path = barPath,
-                    color = colors.border.copy(alpha = if (colors.isDark) 0.9f else 0.8f),
-                    style = Stroke(
+                .drawWithCache {
+                    val topY = topShoulderOffset.toPx()
+                    val cornerRadius = cornerRadiusDp.toPx()
+                    val cradleCenterY = cradleCenterOffset.toPx()
+                    val cradleRadius = cradleRadiusDp.toPx()
+                    val shoulderSpan = shoulderSpanDp.toPx()
+                    val barPath = buildFloatingNotchedBottomBarPath(
+                        width = size.width,
+                        height = size.height,
+                        topY = topY,
+                        cornerRadius = cornerRadius,
+                        cradleCenterY = cradleCenterY,
+                        cradleRadius = cradleRadius,
+                        shoulderSpan = shoulderSpan
+                    )
+                    val shadowBase = colors.shadowColor
+                    val shadowOffsetPx = 2.dp.toPx()
+                    val borderColor = colors.border.copy(alpha = if (colors.isDark) 0.9f else 0.8f)
+                    val borderStroke = Stroke(
                         width = 1.dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
-                )
-            }
+                    val shadowStrokes = BottomBarShadowLayers.map { (strokeDpValue, alpha) ->
+                        (shadowBase.copy(alpha = alpha)) to Stroke(
+                            width = strokeDpValue.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    }
+                    onDrawBehind {
+                        translate(top = shadowOffsetPx) {
+                            shadowStrokes.forEach { (color, stroke) ->
+                                drawPath(
+                                    path = barPath,
+                                    color = color,
+                                    style = stroke
+                                )
+                            }
+                        }
+                        drawPath(
+                            path = barPath,
+                            color = colors.surface
+                        )
+                        drawPath(
+                            path = barPath,
+                            color = borderColor,
+                            style = borderStroke
+                        )
+                    }
+                }
+        ) {
 
             // Bottom navigation items inside floating bar
             Row(
@@ -1114,6 +1126,7 @@ fun PaymentStatusPill(statusName: String, label: String) {
     when (statusName) {
         "PAID" -> StatusPill(label, colors.successBg, colors.successText, colors.successBorder)
         "OVERDUE" -> StatusPill(label, colors.errorContainer, colors.error, colors.error.copy(alpha = 0.25f))
+        "REVERSED" -> StatusPill(label, colors.surfaceSubtle, colors.textMuted, colors.border)
         else -> StatusPill(label, colors.amberBackground, colors.amberText, colors.amberBorder)
     }
 }
@@ -1851,6 +1864,7 @@ fun DashboardAlertsDrawerSheet(
             .graphicsLayer { alpha = if (isVisuallyActive) 1f else 0f }
             .testTag("dashboard_drawer_sheet")
     ) {
+        val drawerListState = rememberLazyListState()
         if (!isVisuallyActive) {
             Box(modifier = Modifier.fillMaxSize())
             return@ModalDrawerSheet
@@ -1867,6 +1881,7 @@ fun DashboardAlertsDrawerSheet(
         }
 
         LazyColumn(
+            state = drawerListState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
@@ -2208,7 +2223,7 @@ fun NotificationsSheet(
     val contractLeadDays = uiState.settings.contractReminderDaysBefore.coerceIn(1, 90)
 
     val overduePayments = uiState.payments.filter {
-        it.statusEnum != PaymentStatus.PAID &&
+        it.isUnpaidOpen &&
             (it.statusEnum == PaymentStatus.OVERDUE || NotificationPlanner.startOfDay(it.dueDateMillis) < todayStart)
     }
     val dueSoonPayments = uiState.payments.filter {
@@ -3416,6 +3431,57 @@ fun PropertyType.icon(): ImageVector = when (this) {
 }
 
 @Composable
+fun rememberDisplayImageModel(
+    path: String,
+    preferThumbnail: Boolean = true
+): Any? {
+    val context = LocalContext.current
+    val initialHint = remember(path) {
+        when {
+            path.isBlank() -> null
+            path.startsWith("content://", ignoreCase = true) ||
+                path.startsWith("http://", ignoreCase = true) ||
+                path.startsWith("https://", ignoreCase = true) -> Uri.parse(path)
+            else -> {
+                val normalized = if (path.startsWith("file://", ignoreCase = true)) {
+                    Uri.parse(path).path.orEmpty()
+                } else {
+                    path
+                }
+                if (normalized.isBlank() || normalized.endsWith(".aqarfile", ignoreCase = true)) {
+                    null
+                } else {
+                    File(normalized)
+                }
+            }
+        }
+    }
+    val resolved by produceState<Any?>(
+        initialValue = initialHint,
+        key1 = path,
+        key2 = preferThumbnail,
+        key3 = context
+    ) {
+        if (path.isBlank() ||
+            path.startsWith("content://", ignoreCase = true) ||
+            path.startsWith("http://", ignoreCase = true) ||
+            path.startsWith("https://", ignoreCase = true)
+        ) {
+            value = initialHint
+        } else {
+            value = withContext(Dispatchers.IO) {
+                com.example.storage.FileOptimizationEngine.resolveDisplayImageModel(
+                    context = context,
+                    path = path,
+                    preferThumbnail = preferThumbnail
+                )
+            }
+        }
+    }
+    return resolved
+}
+
+@Composable
 fun PropertyAvatar(
     imagePath: String,
     accentColor: Color,
@@ -3426,22 +3492,20 @@ fun PropertyAvatar(
     propertyType: PropertyType = PropertyType.APARTMENT_BUILDING,
     modifier: Modifier = Modifier
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val targetSizePx = with(density) { size.roundToPx().coerceAtLeast(1) }
-    val imageRequest = remember(imagePath, targetSizePx, context) {
-        imagePath.takeIf { it.isNotBlank() }?.let { path ->
-            val modelFile = com.example.storage.FileOptimizationEngine
-                .resolveDisplayImageModel(context, path, preferThumbnail = true)
-                ?: File(path)
+    val resolvedModel = rememberDisplayImageModel(imagePath, preferThumbnail = true)
+    val imageRequest = remember(resolvedModel, targetSizePx, context) {
+        resolvedModel?.let { model ->
             ImageRequest.Builder(context)
-                .data(modelFile)
+                .data(model)
                 .size(targetSizePx, targetSizePx)
                 .crossfade(false)
                 .build()
         }
     }
-    var showFallbackIcon by remember(imagePath) { mutableStateOf(true) }
+    var showFallbackIcon by remember(imagePath, resolvedModel) { mutableStateOf(true) }
 
     Box(
         modifier = modifier

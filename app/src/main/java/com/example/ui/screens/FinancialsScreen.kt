@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cancel
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,12 +96,18 @@ import com.example.data.local.CompanySettings
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
 import com.example.data.local.PaymentCategory
+import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentMethod
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
+import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
+import com.example.domain.payments.CollectionAllocationStatus
+import com.example.domain.payments.InstallmentApprovalState
+import com.example.domain.payments.InstallmentStatus
+import com.example.domain.payments.MoneyHalala
 import com.example.ui.MainUiState
 import com.example.ui.components.CompactExpandableNavChip
 import com.example.ui.components.EmeraldDatePickerDialog
@@ -142,7 +152,7 @@ fun FinancialsScreen(
     onAddPaymentClick: () -> Unit,
     onAddExpenseClick: () -> Unit,
     onMarkPaid: (PaymentEntity) -> Unit,
-    onDeletePayment: (PaymentEntity) -> Unit,
+    onDeletePayment: (PaymentEntity) -> Unit = {},
     onMarkExpensePaid: (ExpenseEntity) -> Unit,
     onDeleteExpense: (ExpenseEntity) -> Unit,
     onExportPdf: (viaWhatsApp: Boolean) -> Unit = {},
@@ -154,17 +164,21 @@ fun FinancialsScreen(
     onExportSingleReceiptImage: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
     onExportSingleReceiptPdfWithOptions: ((PaymentEntity, Boolean, ReceiptTemplateType?, DocumentLanguage?) -> Unit)? = null,
     onRevertPayment: ((PaymentEntity, String, () -> Unit) -> Unit)? = null,
-    referenceTimeMillis: Long? = null
+    referenceTimeMillis: Long? = null,
+    onAllocateUnallocatedCollection: ((transactionId: Long, targetInstallmentId: Long) -> Unit)? = null,
+    onCancelUnpaidClaim: ((PaymentEntity, String, () -> Unit) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
-    var selectedSection by rememberSaveable { mutableStateOf(0) } // 0 = Receipts, 1 = Maintenance & Expenses, 2 = Debts, 3 = Expected Collections
+    var selectedSection by rememberSaveable { mutableStateOf(0) } // 0 = Receipts, 1 = Maintenance & Expenses, 2 = Debts, 3 = Expected Collections, 4 = Unallocated Collections
     var statusFilter by rememberSaveable { mutableStateOf<PaymentStatus?>(null) }
     var categoryFilter by rememberSaveable { mutableStateOf<PaymentCategory?>(null) }
     var receiptPreview by remember { mutableStateOf<PaymentEntity?>(null) }
     var pendingReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
+    var pendingCancelClaimPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     var selectedPaymentIds by rememberSaveable { mutableStateOf(emptyList<Long>()) }
     var showTodaysDueDetails by rememberSaveable { mutableStateOf(false) }
+    var allocateTargetCollection by remember { mutableStateOf<PaymentCollectionTransactionEntity?>(null) }
 
     val effectiveNowMillis = rememberCurrentLocalDayMillis(referenceTimeMillis)
     val todaysDueSummary = rememberTodaysDueSummary(uiState, effectiveNowMillis)
@@ -173,11 +187,13 @@ fun FinancialsScreen(
     val filterRowScrollState = rememberScrollState()
     val sectionRowScrollState = rememberScrollState()
     var handledResetTick by rememberSaveable { mutableIntStateOf(resetTick) }
+    var lastScrolledSection by rememberSaveable { mutableIntStateOf(selectedSection) }
 
     LaunchedEffect(resetTick) {
         if (resetTick != handledResetTick) {
             handledResetTick = resetTick
             selectedSection = 0
+            lastScrolledSection = 0
             statusFilter = null
             categoryFilter = null
             receiptPreview = null
@@ -189,10 +205,17 @@ fun FinancialsScreen(
         }
     }
 
+    LaunchedEffect(selectedSection) {
+        if (selectedSection != lastScrolledSection) {
+            lastScrolledSection = selectedSection
+            listState.scrollToItem(0)
+        }
+    }
+
     LaunchedEffect(uiState.payments) {
         val validUnpaidIds = uiState.payments
             .asSequence()
-            .filter { it.statusEnum != PaymentStatus.PAID }
+            .filter { it.isUnpaidOpen }
             .map { it.id }
             .toHashSet()
         if (selectedPaymentIds.any { it !in validUnpaidIds }) {
@@ -225,15 +248,25 @@ fun FinancialsScreen(
         uiState.payments.filter { it.categoryEnum == PaymentCategory.DEBT }
     }
     val unpaidDebts = remember(debtPaymentsAll) {
-        debtPaymentsAll.filter { it.statusEnum != PaymentStatus.PAID }
+        debtPaymentsAll.filter { it.isUnpaidOpen }
     }
     val paidDebts = remember(debtPaymentsAll) {
         debtPaymentsAll.filter { it.statusEnum == PaymentStatus.PAID }
     }
     val expectedPendingPayments = remember(uiState.payments) {
         uiState.payments
-            .filter { it.statusEnum != PaymentStatus.PAID }
+            .filter { it.isUnpaidOpen }
             .sortedBy { it.dueDateMillis }
+    }
+    val unallocatedCollections = remember(uiState.paymentCollectionTransactions) {
+        uiState.paymentCollectionTransactions
+            .filter { tx ->
+                tx.amountHalalas > 0L && (
+                    tx.allocationStatus == CollectionAllocationStatus.UNALLOCATED_REVIEW.name ||
+                        tx.allocationStatus == CollectionAllocationStatus.UNALLOCATED_HISTORICAL.name
+                    )
+            }
+            .sortedByDescending { it.collectedAtMillis }
     }
     val activeMonthlyProjection = remember(uiState.tenants) {
         uiState.tenants.filter { it.isActive }.sumOf { tenant ->
@@ -265,16 +298,18 @@ fun FinancialsScreen(
 
     val selectedIdSet = remember(selectedPaymentIds) { selectedPaymentIds.toHashSet() }
     val selectedPayments = remember(uiState.payments, selectedIdSet) {
-        uiState.payments.filter { it.id in selectedIdSet && it.statusEnum != PaymentStatus.PAID }
+        uiState.payments.filter { it.id in selectedIdSet && it.isUnpaidOpen }
     }
     val isSelectionMode = selectedPayments.isNotEmpty()
 
     fun togglePaymentSelection(payment: PaymentEntity) {
-        if (payment.statusEnum == PaymentStatus.PAID) return
+        if (!payment.isUnpaidOpen) return
         selectedPaymentIds = if (payment.id in selectedIdSet) {
             selectedPaymentIds.filter { it != payment.id }
-        } else {
+        } else if (selectedSection in setOf(0, 2, 3)) {
             selectedPaymentIds + payment.id
+        } else {
+            selectedPaymentIds
         }
     }
 
@@ -300,10 +335,11 @@ fun FinancialsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 FinanceStatTile(
-                    label = tr("المحصل", "Collected"),
+                    label = tr("إجمالي النقد المحصل", "Gross Cash Collected"),
                     amount = Formatters.formatAmount(metrics.totalCollected, currency),
                     bgColor = colors.successBg,
                     textColor = colors.successText,
+                    valueTestTag = "financials_gross_cash_value",
                     modifier = Modifier.weight(1f)
                 )
                 FinanceStatTile(
@@ -330,21 +366,64 @@ fun FinancialsScreen(
                 border = BorderStroke(1.dp, colors.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column {
-                        Text(tr("صافي الدخل (بعد المصاريف)", "Net Income (After Expenses)"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
-                        Text(Formatters.formatAmount(metrics.netProfit, currency), style = MaterialTheme.typography.titleMedium, color = colors.primaryAccent)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("الإيراد التشغيلي المحصل", "Operating Revenue Collected"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted
+                            )
+                            Text(
+                                text = Formatters.formatAmount(metrics.operatingRevenueCollected, currency),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.successText,
+                                modifier = Modifier.testTag("financials_operating_revenue_value")
+                            )
+                        }
+                        Box(modifier = Modifier.width(1.dp).height(30.dp).background(colors.border))
+                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = tr("غير مخصص / أمانات", "Unallocated / Deposits"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted
+                            )
+                            Text(
+                                text = Formatters.formatAmount(
+                                    (metrics.totalCollected - metrics.operatingRevenueCollected).coerceAtLeast(0.0),
+                                    currency
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.testTag("financials_non_operating_cash_value")
+                            )
+                        }
                     }
-                    Box(modifier = Modifier.width(1.dp).height(30.dp).background(colors.border))
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(tr("الصيانات والمصاريف", "Maintenance & Expenses"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
-                        Text(Formatters.formatAmount(metrics.totalExpenses, currency), style = MaterialTheme.typography.titleMedium, color = colors.tertiary)
+                    HorizontalDivider(color = colors.border)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(tr("صافي الدخل (بعد المصاريف)", "Net Income (After Expenses)"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                            Text(Formatters.formatAmount(metrics.netProfit, currency), style = MaterialTheme.typography.titleMedium, color = colors.primaryAccent)
+                        }
+                        Box(modifier = Modifier.width(1.dp).height(30.dp).background(colors.border))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(tr("الصيانات والمصاريف", "Maintenance & Expenses"), style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                            Text(Formatters.formatAmount(metrics.totalExpenses, currency), style = MaterialTheme.typography.titleMedium, color = colors.tertiary)
+                        }
                     }
                 }
             }
@@ -400,6 +479,16 @@ fun FinancialsScreen(
                     },
                     modifier = Modifier.testTag("tab_expected_collections")
                 )
+                CompactExpandableNavChip(
+                    selected = selectedSection == 4,
+                    label = if (lang == "en") "Unallocated (${unallocatedCollections.size})" else "تحصيلات غير مخصصة (${unallocatedCollections.size})",
+                    icon = Icons.Rounded.AccountBalanceWallet,
+                    onClick = {
+                        selectedSection = 4
+                        selectedPaymentIds = emptyList()
+                    },
+                    modifier = Modifier.testTag("tab_unallocated_collections")
+                )
             }
         }
 
@@ -448,6 +537,7 @@ fun FinancialsScreen(
                                 PaymentStatus.PAID -> Icons.Rounded.CheckCircle
                                 PaymentStatus.PENDING -> Icons.Rounded.Schedule
                                 PaymentStatus.OVERDUE -> Icons.Rounded.WarningAmber
+                                PaymentStatus.REVERSED -> Icons.AutoMirrored.Rounded.Undo
                             }
                             CompactExpandableNavChip(
                                 selected = statusFilter == st,
@@ -493,7 +583,7 @@ fun FinancialsScreen(
                     )
                 }
             } else {
-                if (filteredPayments.any { it.statusEnum != PaymentStatus.PAID } && !isSelectionMode) {
+                if (filteredPayments.any { it.isUnpaidOpen } && !isSelectionMode) {
                     item {
                         Text(
                             text = tr("تلميح: اضغط مطولاً على السندات غير المدفوعة لتحديد مجموعة ودفعها معاً", "Tip: Long-press unpaid receipts to select a batch and pay together"),
@@ -525,7 +615,8 @@ fun FinancialsScreen(
                         onToggleSelect = { togglePaymentSelection(payment) },
                         onMarkPaid = { onMarkPaid(payment) },
                         onPreviewReceipt = { receiptPreview = payment },
-                        onDelete = { pendingReversalPayment = payment }
+                        onDelete = { pendingReversalPayment = payment },
+                        onCancelClaim = if (onCancelUnpaidClaim != null) ({ pendingCancelClaimPayment = payment }) else null
                     )
                 }
             }
@@ -625,7 +716,7 @@ fun FinancialsScreen(
                     EmptyStateCard(
                         icon = Icons.Rounded.RequestQuote,
                         title = tr("لا توجد مديونيات مسجلة", "No Debts Recorded"),
-                        subtitle = tr("عند اختيار الدفع الجزئي لأي سند، سيُدرج الفرق المتبقي هنا تلقائياً لمتابعة تحصيله.", "When selecting Partial payment on any receipt, the remaining balance will appear here automatically."),
+                        subtitle = tr("المتبقي من الدفعات الجزئية يظل على القسط الأصلي، بينما تظهر هنا أي مديونيات مسجلة يدوياً أو مرحلة.", "Remaining balances from partial payments stay on the original installment, while manually recorded or carried debts appear here."),
                         actionLabel = tr("عرض السندات", "View Receipts"),
                         onActionClick = { selectedSection = 0 }
                     )
@@ -663,6 +754,7 @@ fun FinancialsScreen(
                             onMarkPaid = { onMarkPaid(debt) },
                             onPreviewReceipt = { receiptPreview = debt },
                             onDelete = { pendingReversalPayment = debt },
+                            onCancelClaim = if (onCancelUnpaidClaim != null) ({ pendingCancelClaimPayment = debt }) else null,
                             cardTestTag = "debt_card_${debt.id}"
                         )
                     }
@@ -693,17 +785,18 @@ fun FinancialsScreen(
                             installmentCode = instCode,
                             legalLinkState = legalLookup.stateForPayment(debt.id),
                             isSelectionMode = isSelectionMode,
-                            isSelected = false,
-                            onToggleSelect = {},
+                            isSelected = debt.id in selectedIdSet,
+                            onToggleSelect = { togglePaymentSelection(debt) },
                             onMarkPaid = { onMarkPaid(debt) },
                             onPreviewReceipt = { receiptPreview = debt },
                             onDelete = { pendingReversalPayment = debt },
+                            onCancelClaim = if (onCancelUnpaidClaim != null) ({ pendingCancelClaimPayment = debt }) else null,
                             cardTestTag = "debt_card_${debt.id}"
                         )
                     }
                 }
             }
-        } else {
+        } else if (selectedSection == 3) {
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -822,6 +915,196 @@ fun FinancialsScreen(
                     )
                 }
             }
+        } else if (selectedSection == 4) {
+            // Section 4: Unallocated Collections (UNALLOCATED_REVIEW & UNALLOCATED_HISTORICAL)
+            item {
+                val historicalTotal = remember(unallocatedCollections) {
+                    MoneyHalala.toDisplayDouble(
+                        unallocatedCollections
+                            .filter { it.allocationStatus == CollectionAllocationStatus.UNALLOCATED_HISTORICAL.name }
+                            .sumOf { it.amountHalalas }
+                    )
+                }
+                val reviewTotal = remember(unallocatedCollections) {
+                    MoneyHalala.toDisplayDouble(
+                        unallocatedCollections
+                            .filter { it.allocationStatus == CollectionAllocationStatus.UNALLOCATED_REVIEW.name }
+                            .sumOf { it.amountHalalas }
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.amberBackground,
+                    border = BorderStroke(1.dp, colors.amberBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unallocated_collections_summary_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = tr("تحصيلات غير مخصصة", "Unallocated Collections"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.amberText
+                        )
+                        Text(
+                            text = tr(
+                                "التحصيلات التاريخية تدخل ضمن إجمالي النقد المحصل دون تخصيص تلقائي للأقساط. يمكنك التخصيص يدوياً لقسط مؤكد عند الحاجة.",
+                                "Historical collections remain in Gross Cash Collected without auto-allocation. You may manually allocate any item to a confirmed installment."
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.amberText.copy(alpha = 0.9f)
+                        )
+                        HorizontalDivider(color = colors.amberBorder)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    tr("تاريخية (ضمن إجمالي النقد)", "Historical (In Gross Cash)"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    Formatters.formatAmount(historicalTotal, currency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    tr("للمراجعة المالية", "Pending Allocation Review"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    Formatters.formatAmount(reviewTotal, currency),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.amberText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (unallocatedCollections.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.AccountBalanceWallet,
+                        title = tr("لا توجد تحصيلات غير مخصصة", "No Unallocated Collections"),
+                        subtitle = tr("جميع التحصيلات الحالية مخصصة على أقساطها المعتمدة.", "All current collection transactions are allocated to confirmed installments."),
+                        actionLabel = tr("عرض السندات", "View Receipts"),
+                        onActionClick = { selectedSection = 0 }
+                    )
+                }
+            } else {
+                items(unallocatedCollections, key = { "unalloc_${it.id}_${it.transactionKey}" }) { tx ->
+                    val isHistorical = tx.allocationStatus == CollectionAllocationStatus.UNALLOCATED_HISTORICAL.name
+                    val statusBadgeText = if (isHistorical) {
+                        tr("تحصيل تاريخي غير مخصص", "Unallocated Historical")
+                    } else {
+                        tr("للمراجعة والتخصيص", "Unallocated Review")
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unallocated_collection_card_${tx.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = tx.receiptNumber.ifBlank { tx.internalReferenceCode.ifBlank { "#${tx.id}" } },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.primaryAccent
+                                        )
+                                        StatusPill(
+                                            text = statusBadgeText,
+                                            containerColor = if (isHistorical) colors.surfaceSubtle else colors.amberBackground,
+                                            contentColor = if (isHistorical) colors.textPrimary else colors.amberText,
+                                            borderColor = if (isHistorical) colors.border else colors.amberBorder
+                                        )
+                                    }
+                                    Text(
+                                        text = tx.tenantNameSnapshot.ifBlank { tr("تحصيل غير مرتبط بمستأجر", "Unlinked Collection") },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    val propUnit = listOf(
+                                        tx.propertyNameSnapshot,
+                                        tx.unitNumberSnapshot.takeIf { it.isNotBlank() }?.let {
+                                            val formatted = formatUnitDisplayNumber(it, lang)
+                                            if (lang == "en") "Unit $formatted" else "وحدة $formatted"
+                                        }
+                                    ).filter { !it.isNullOrBlank() }.joinToString(" • ")
+                                    if (propUnit.isNotBlank()) {
+                                        Text(propUnit, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = Formatters.formatAmount(MoneyHalala.toDisplayDouble(tx.amountHalalas), currency),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = colors.primaryAccent
+                                    )
+                                    Text(
+                                        text = Formatters.formatDate(tx.collectedAtMillis),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                            }
+                            if (tx.notes.isNotBlank()) {
+                                Text(
+                                    text = localizeDefaultSystemText(tx.notes, lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (onAllocateUnallocatedCollection != null) {
+                                HorizontalDivider(color = colors.border)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { allocateTargetCollection = tx },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, colors.primaryAccent),
+                                        modifier = Modifier.testTag("allocate_unallocated_button_${tx.id}")
+                                    ) {
+                                        Icon(Icons.Rounded.Payments, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(tr("تخصيص لقسط", "Allocate to Installment"), color = colors.primaryAccent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         item { Spacer(modifier = Modifier.height(72.dp)) }
@@ -875,7 +1158,7 @@ fun FinancialsScreen(
                 val visibleUnpaid = when (selectedSection) {
                     2 -> unpaidDebts
                     3 -> expectedPendingPayments
-                    else -> filteredPayments.filter { it.statusEnum != PaymentStatus.PAID }
+                    else -> filteredPayments.filter { it.isUnpaidOpen }
                 }
                 if (visibleUnpaid.size > selectedPayments.size) {
                     IconButton(
@@ -963,8 +1246,117 @@ fun FinancialsScreen(
                 if (onRevertPayment != null) {
                     onRevertPayment(pay, reason, onComplete)
                 } else {
-                    onDeletePayment(pay)
-                    onComplete()
+                    PaymentReversalFeedbackBus.emitFailure(
+                        pay.id,
+                        if (lang == "en") {
+                            "Reversal handler is unavailable; physical deletion is disabled."
+                        } else {
+                            "مسار التراجع غير متاح؛ تم إيقاف الحذف الفيزيائي للسندات."
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    pendingCancelClaimPayment?.let { targetClaim ->
+        var cancelReason by remember(targetClaim.id) { mutableStateOf("") }
+        var cancelError by remember(targetClaim.id) { mutableStateOf<String?>(null) }
+        var isSubmittingCancel by remember(targetClaim.id) { mutableStateOf(false) }
+        val blankErr = tr("يرجى إدخال سبب إلغاء المطالبة.", "Please enter a cancellation reason.")
+        val unavailableErr = tr("إجراء الإلغاء غير متاح حالياً.", "Cancellation handler unavailable.")
+        AlertDialog(
+            onDismissRequest = { if (!isSubmittingCancel) pendingCancelClaimPayment = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .widthIn(min = 280.dp, max = 560.dp),
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    text = tr("إلغاء مطالبة غير مسددة", "Cancel Unpaid Claim"),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .testTag("cancel_unpaid_claim_dialog"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = tr(
+                            "سيتم إلغاء هذه المطالبة غير المسددة والقسط غير المحصل المرتبط بها مع توثيق السبب في سجل المراجعة.",
+                            "This will cancel this unpaid claim and its uncollected installment while logging the reason in the audit trail."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                    Text(
+                        text = "${targetClaim.tenantNameSnapshot} • ${Formatters.formatAmount(targetClaim.amount, currency)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    EmeraldTextField(
+                        value = cancelReason,
+                        onValueChange = {
+                            cancelReason = it
+                            cancelError = null
+                        },
+                        label = tr("سبب الإلغاء *", "Cancellation Reason *"),
+                        placeholder = tr("مثال: تعديل العقد أو مطالبة مكررة", "e.g. Contract update or duplicate claim"),
+                        required = true,
+                        readOnly = isSubmittingCancel,
+                        imeAction = ImeAction.Done,
+                        testTag = "cancel_unpaid_claim_reason_input"
+                    )
+                    if (cancelError != null) {
+                        Text(
+                            text = cancelError!!,
+                            color = colors.error,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.testTag("cancel_unpaid_claim_error")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isSubmittingCancel) return@Button
+                        val trimmed = cancelReason.trim()
+                        if (trimmed.isBlank()) {
+                            cancelError = blankErr
+                            return@Button
+                        }
+                        val handler = onCancelUnpaidClaim
+                        if (handler == null) {
+                            cancelError = unavailableErr
+                            return@Button
+                        }
+                        isSubmittingCancel = true
+                        handler(targetClaim, trimmed) {
+                            isSubmittingCancel = false
+                            pendingCancelClaimPayment = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.error),
+                    modifier = Modifier.testTag("cancel_unpaid_claim_confirm_button")
+                ) {
+                    Text(tr("تأكيد الإلغاء", "Confirm Cancel"), color = colors.onError)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { if (!isSubmittingCancel) pendingCancelClaimPayment = null },
+                    modifier = Modifier.testTag("cancel_unpaid_claim_dismiss_button")
+                ) {
+                    Text(tr("تراجع", "Back"), color = colors.textMuted)
                 }
             }
         )
@@ -981,6 +1373,112 @@ fun FinancialsScreen(
             }
         )
     }
+
+    allocateTargetCollection?.let { targetTx ->
+        val candidateInstallments = remember(uiState.scheduledInstallments, targetTx.tenantId) {
+            val confirmedOpen = uiState.scheduledInstallments.filter { inst ->
+                inst.status != InstallmentStatus.CANCELLED.name &&
+                    inst.approvalState == InstallmentApprovalState.CONFIRMED.name &&
+                    inst.expectedHalalas > inst.collectedHalalas
+            }
+            val matchingTenant = if (targetTx.tenantId != null) {
+                confirmedOpen.filter { it.tenantId == targetTx.tenantId }
+            } else {
+                emptyList()
+            }
+            (if (matchingTenant.isNotEmpty()) matchingTenant else confirmedOpen)
+                .sortedBy { it.dueDateMillis }
+        }
+        AlertDialog(
+            onDismissRequest = { allocateTargetCollection = null },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    tr("تخصيص التحصيل لقسط", "Allocate Collection to Installment"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = tr(
+                            "اختر القسط المؤكد لتخصيص ${Formatters.formatAmount(MoneyHalala.toDisplayDouble(targetTx.amountHalalas), currency)} يدوياً:",
+                            "Select a confirmed installment to manually allocate ${Formatters.formatAmount(MoneyHalala.toDisplayDouble(targetTx.amountHalalas), currency)}:"
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                    if (candidateInstallments.isEmpty()) {
+                        Text(
+                            text = tr(
+                                "لا توجد أقساط مؤكدة مفتوحة برصيد متبقٍ لتخصيصها.",
+                                "No open confirmed installments with remaining balance are available."
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.error
+                        )
+                    } else {
+                        candidateInstallments.take(12).forEach { inst ->
+                            val remainingAmt = MoneyHalala.toDisplayDouble((inst.expectedHalalas - inst.collectedHalalas).coerceAtLeast(0L))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.canvasBg,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onAllocateUnallocatedCollection?.invoke(targetTx.id, inst.id)
+                                        allocateTargetCollection = null
+                                    }
+                                    .testTag("allocate_target_installment_${inst.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = inst.title.ifBlank { inst.installmentKey },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = "${inst.tenantNameSnapshot} • ${Formatters.formatDate(inst.dueDateMillis)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                    Text(
+                                        text = Formatters.formatAmount(remainingAmt, currency),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.primaryAccent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { allocateTargetCollection = null }) {
+                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -989,7 +1487,8 @@ private fun FinanceStatTile(
     amount: String,
     bgColor: Color,
     textColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    valueTestTag: String? = null
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1005,7 +1504,8 @@ private fun FinanceStatTile(
                 fontWeight = FontWeight.ExtraBold,
                 color = textColor,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (valueTestTag != null) Modifier.testTag(valueTestTag) else Modifier
             )
         }
     }
@@ -1105,11 +1605,12 @@ private fun PaymentItemCard(
     onMarkPaid: () -> Unit,
     onPreviewReceipt: () -> Unit,
     onDelete: () -> Unit,
+    onCancelClaim: (() -> Unit)? = null,
     cardTestTag: String = "payment_card_${payment.id}"
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
-    val canSelect = payment.statusEnum != PaymentStatus.PAID
+    val canSelect = payment.isUnpaidOpen
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = if (isSelected) colors.primaryAccent.copy(alpha = 0.08f) else colors.surface,
@@ -1261,18 +1762,34 @@ private fun PaymentItemCard(
                             Text(tr("السند", "Receipt"), color = colors.primaryAccent)
                         }
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("payment_revert_button_${payment.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Undo,
-                            contentDescription = tr("تراجع / استرداد السند", "Reverse / Refund Receipt"),
-                            tint = colors.error,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    if (payment.statusEnum == PaymentStatus.PAID) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("payment_revert_button_${payment.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = tr("تراجع / استرداد السند", "Reverse / Refund Receipt"),
+                                tint = colors.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    } else if (payment.isUnpaidOpen && onCancelClaim != null) {
+                        IconButton(
+                            onClick = onCancelClaim,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("payment_cancel_claim_button_${payment.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cancel,
+                                contentDescription = tr("إلغاء المطالبة غير المسددة", "Cancel Unpaid Claim"),
+                                tint = colors.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1528,7 +2045,7 @@ fun PaymentFormSheet(
                 EmeraldDropdownSelector(
                     label = tr("حالة السداد", "Payment Status"),
                     selectedText = status.localizedLabel(lang),
-                    options = PaymentStatus.entries,
+                    options = PaymentStatus.entries.filter { it != PaymentStatus.REVERSED },
                     optionLabel = { it.localizedLabel(lang) },
                     onSelect = { status = it },
                     modifier = Modifier.weight(1f)

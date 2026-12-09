@@ -698,7 +698,10 @@ class NavigationAndListResetRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("عمارة رقم 10 - وحدة 1001").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNode(androidx.compose.ui.test.hasScrollToNodeAction())
+            .performScrollToNode(androidx.compose.ui.test.hasText("عمارة رقم 10 - وحدة 1001"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("عمارة رقم 10 - وحدة 1001").assertIsDisplayed()
         isOpen = false
         composeTestRule.waitForIdle()
         isOpen = true

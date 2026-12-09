@@ -1,7 +1,10 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
@@ -12,9 +15,22 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.security.PinChangeOutcome
+import com.example.security.PinCredentialState
+import com.example.security.PinSecurityEngine
+import com.example.security.PinVerifyOutcome
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.io.IOException
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "emerald_estate_settings")
@@ -186,6 +202,8 @@ data class CompanySettings(
     val logoPath: String = "",
     val pinEnabled: Boolean = false,
     val pinCode: String = "",
+    val hasPinConfigured: Boolean = false,
+    val pinNeedsLegacyMigration: Boolean = false,
     val hasCompletedOnboarding: Boolean = false,
     val themeKey: String = "EMERALD_ESTATE",
     val themeMode: String = "LIGHT",
@@ -248,7 +266,46 @@ data class CompanySettings(
     }
 }
 
-class SettingsDataStore(private val context: Context) {
+sealed interface SecuritySettingsLoadResult {
+    data class Loaded(
+        val settings: CompanySettings,
+        val hasCompletedOnboarding: Boolean,
+        val pinEnabled: Boolean,
+        val pinCredentialState: PinCredentialState,
+        val storedPinHash: String,
+        val legacyPlaintextPin: String,
+        val failedAttempts: Int,
+        val lockoutUntilMillis: Long,
+        val lockoutDurationMillis: Long,
+        val hasLegacyPinKey: Boolean = false
+    ) : SecuritySettingsLoadResult
+
+    data class Error(
+        val message: String,
+        val isCorruption: Boolean,
+        val causeName: String
+    ) : SecuritySettingsLoadResult
+}
+
+class SettingsDataStore(
+    private val context: Context,
+    private val customDataStore: DataStore<Preferences>? = null
+) {
+
+    private val store: DataStore<Preferences>
+        get() = customDataStore ?: context.settingsDataStore
+
+    private val pinAuthMutex = Mutex()
+    private val securityReloadTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+
+    @VisibleForTesting
+    internal var forceMigrationReadbackFailureForTest: Boolean = false
+
+    @VisibleForTesting
+    internal var forceDataStoreReadErrorForTest: Throwable? = null
+
+    @VisibleForTesting
+    internal var forceDataStoreWriteErrorForTest: Throwable? = null
 
     private object Keys {
         val OFFICE_NAME = stringPreferencesKey("office_name")
@@ -265,7 +322,12 @@ class SettingsDataStore(private val context: Context) {
         val RECEIPT_FOOTER_NOTE = stringPreferencesKey("receipt_footer_note")
         val LOGO_PATH = stringPreferencesKey("logo_path")
         val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
+        // Legacy plaintext key kept read/remove-only for one-time migration on successful auth; never written for new PINs.
         val PIN_CODE = stringPreferencesKey("pin_code")
+        val PIN_HASH = stringPreferencesKey("pin_hash_v1")
+        val PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
+        val PIN_LOCKOUT_UNTIL_MILLIS = longPreferencesKey("pin_lockout_until_millis")
+        val PIN_LOCKOUT_DURATION_MILLIS = longPreferencesKey("pin_lockout_duration_millis")
         val ONBOARDED = booleanPreferencesKey("has_completed_onboarding")
         val THEME_KEY = stringPreferencesKey("app_theme_key")
         val THEME_MODE = stringPreferencesKey("app_theme_mode")
@@ -322,18 +384,26 @@ class SettingsDataStore(private val context: Context) {
         val COMPRESS_BEFORE_ENCRYPT_LOCAL = booleanPreferencesKey("compress_before_encrypt_local")
     }
 
-    val settingsFlow: Flow<CompanySettings> = context.settingsDataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
+    private fun resolvePinCredentialState(prefs: Preferences): PinCredentialState {
+        val pinEnabled = prefs[Keys.PIN_ENABLED] ?: false
+        val storedHash = prefs[Keys.PIN_HASH].orEmpty()
+        val legacyPin = prefs[Keys.PIN_CODE].orEmpty()
+        val hasValidHash = PinSecurityEngine.isValidStoredHashFormat(storedHash)
+        val hasValidLegacy = PinSecurityEngine.isValidPin(legacyPin)
+        return when {
+            hasValidHash -> PinCredentialState.HASHED_VALID
+            hasValidLegacy -> PinCredentialState.LEGACY_PLAINTEXT
+            pinEnabled || storedHash.isNotBlank() || legacyPin.isNotBlank() -> PinCredentialState.CORRUPT_OR_MISSING
+            else -> PinCredentialState.NONE
         }
-        .map { prefs ->
+    }
+
+    private fun mapPrefsToCompanySettings(prefs: Preferences): CompanySettings {
         val rawThemeKey = prefs[Keys.THEME_KEY] ?: "EMERALD_ESTATE"
         val defaultMode = if (rawThemeKey == "EMERALD_NIGHT" || rawThemeKey == "OBSIDIAN_GOLD") "DARK" else "LIGHT"
-        CompanySettings(
+        val credState = resolvePinCredentialState(prefs)
+        val pinEnabled = prefs[Keys.PIN_ENABLED] ?: false
+        return CompanySettings(
             officeName = prefs[Keys.OFFICE_NAME] ?: "Aqar Plus | عقار بلس",
             ownerName = prefs[Keys.OWNER_NAME] ?: "",
             companyPhone = prefs[Keys.COMPANY_PHONE] ?: "",
@@ -348,8 +418,11 @@ class SettingsDataStore(private val context: Context) {
             receiptFooterNote = prefs[Keys.RECEIPT_FOOTER_NOTE]
                 ?: "شكراً لتعاملكم معنا • هذا السند صادر إلكترونياً",
             logoPath = prefs[Keys.LOGO_PATH] ?: "",
-            pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
-            pinCode = prefs[Keys.PIN_CODE] ?: "",
+            pinEnabled = pinEnabled,
+            // Never expose stored PIN or hash in CompanySettings / UI state.
+            pinCode = "",
+            hasPinConfigured = credState == PinCredentialState.HASHED_VALID || credState == PinCredentialState.LEGACY_PLAINTEXT,
+            pinNeedsLegacyMigration = credState == PinCredentialState.LEGACY_PLAINTEXT,
             hasCompletedOnboarding = prefs[Keys.ONBOARDED] ?: false,
             themeKey = rawThemeKey,
             themeMode = prefs[Keys.THEME_MODE] ?: defaultMode,
@@ -407,6 +480,79 @@ class SettingsDataStore(private val context: Context) {
         )
     }
 
+    private fun mapPrefsToSecurityLoaded(prefs: Preferences): SecuritySettingsLoadResult.Loaded {
+        val settings = mapPrefsToCompanySettings(prefs)
+        val credState = resolvePinCredentialState(prefs)
+        return SecuritySettingsLoadResult.Loaded(
+            settings = settings,
+            hasCompletedOnboarding = settings.hasCompletedOnboarding,
+            pinEnabled = settings.pinEnabled,
+            pinCredentialState = credState,
+            storedPinHash = prefs[Keys.PIN_HASH].orEmpty(),
+            legacyPlaintextPin = prefs[Keys.PIN_CODE].orEmpty(),
+            failedAttempts = (prefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
+            lockoutUntilMillis = (prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] ?: 0L).coerceAtLeast(0L),
+            lockoutDurationMillis = (prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] ?: 0L).coerceAtLeast(0L),
+            hasLegacyPinKey = prefs.contains(Keys.PIN_CODE)
+        )
+    }
+
+    fun triggerSecurityReload() {
+        securityReloadTrigger.tryEmit(Unit)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val securityStateFlow: Flow<SecuritySettingsLoadResult> = securityReloadTrigger
+        .onStart { emit(Unit) }
+        .flatMapLatest {
+            store.data
+                .map<Preferences, SecuritySettingsLoadResult> { prefs ->
+                    forceDataStoreReadErrorForTest?.let { throw it }
+                    mapPrefsToSecurityLoaded(prefs)
+                }
+                .catch { throwable ->
+                    if (throwable is CancellationException) throw throwable
+                    emit(
+                        SecuritySettingsLoadResult.Error(
+                            message = throwable.localizedMessage ?: throwable.javaClass.simpleName,
+                            isCorruption = throwable is CorruptionException,
+                            causeName = throwable.javaClass.simpleName
+                        )
+                    )
+                }
+        }
+
+    suspend fun readSecurityStateOnce(): SecuritySettingsLoadResult {
+        return try {
+            forceDataStoreReadErrorForTest?.let { throw it }
+            mapPrefsToSecurityLoaded(store.data.first())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            SecuritySettingsLoadResult.Error(
+                message = t.localizedMessage ?: t.javaClass.simpleName,
+                isCorruption = t is CorruptionException,
+                causeName = t.javaClass.simpleName
+            )
+        }
+    }
+
+    val settingsFlow: Flow<CompanySettings> = store.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs -> mapPrefsToCompanySettings(prefs) }
+
+    suspend fun readReliableSettingsSnapshot(): CompanySettings {
+        forceDataStoreReadErrorForTest?.let { throw it }
+        val prefs = store.data.first()
+        return mapPrefsToCompanySettings(prefs)
+    }
+
     suspend fun updateCompanyInfo(
         officeName: String,
         ownerName: String,
@@ -421,7 +567,7 @@ class SettingsDataStore(private val context: Context) {
         taxRatePercent: Double,
         receiptFooterNote: String
     ) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.OFFICE_NAME] = officeName.trim()
             prefs[Keys.OWNER_NAME] = ownerName.trim()
             prefs[Keys.COMPANY_PHONE] = companyPhone.trim()
@@ -445,7 +591,7 @@ class SettingsDataStore(private val context: Context) {
         currencyCode: String,
         currencySymbol: String
     ) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.LANGUAGE_CODE] = languageCode
             prefs[Keys.DATE_FORMAT] = dateFormatPattern
             prefs[Keys.NUMBER_FORMAT] = numberFormatMode
@@ -459,117 +605,605 @@ class SettingsDataStore(private val context: Context) {
         recipientPhone: String,
         groupLink: String
     ) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.LEAD_RECIPIENT_PHONE] = recipientPhone.trim()
             prefs[Keys.LEAD_GROUP_LINK] = groupLink.trim()
         }
     }
 
     suspend fun updateLogoPath(path: String) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.LOGO_PATH] = path
         }
     }
 
-    suspend fun updatePinSecurity(enabled: Boolean, pinCode: String) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.PIN_ENABLED] = enabled
-            prefs[Keys.PIN_CODE] = pinCode
+    suspend fun verifyAndMigratePin(
+        enteredPin: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): PinVerifyOutcome = pinAuthMutex.withLock {
+        val loaded = readSecurityStateOnce()
+        if (loaded !is SecuritySettingsLoadResult.Loaded) {
+            return@withLock PinVerifyOutcome.DataStoreReadError
         }
+        if (!loaded.pinEnabled) {
+            return@withLock if (loaded.pinCredentialState == PinCredentialState.NONE) {
+                PinVerifyOutcome.PinNotEnabled
+            } else {
+                PinVerifyOutcome.CredentialMissingOrCorrupt
+            }
+        }
+        if (loaded.pinCredentialState == PinCredentialState.CORRUPT_OR_MISSING) {
+            return@withLock PinVerifyOutcome.CredentialMissingOrCorrupt
+        }
+        val remainingCooldown = PinSecurityEngine.computeRemainingCooldownMillis(
+            lockoutUntilWallMillis = loaded.lockoutUntilMillis,
+            lockoutDurationMillis = loaded.lockoutDurationMillis,
+            nowWallMillis = nowMillis
+        )
+        if (remainingCooldown > 0L) {
+            return@withLock PinVerifyOutcome.CooldownActive(
+                failedAttempts = loaded.failedAttempts,
+                remainingMillis = remainingCooldown
+            )
+        }
+
+        val matched = when (loaded.pinCredentialState) {
+            PinCredentialState.HASHED_VALID ->
+                PinSecurityEngine.verifyPinHash(enteredPin, loaded.storedPinHash)
+            PinCredentialState.LEGACY_PLAINTEXT ->
+                PinSecurityEngine.verifyLegacyPlaintextPin(enteredPin, loaded.legacyPlaintextPin)
+            else -> false
+        }
+
+        if (!matched) {
+            val nextAttempts = loaded.failedAttempts + 1
+            val cooldown = PinSecurityEngine.cooldownMillisForFailureCount(nextAttempts)
+            val lockoutUntil = if (cooldown > 0L) nowMillis + cooldown else 0L
+            runCatching {
+                store.edit { prefs ->
+                    prefs[Keys.PIN_FAILED_ATTEMPTS] = nextAttempts
+                    prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = lockoutUntil
+                    prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = cooldown
+                }
+            }
+            return@withLock PinVerifyOutcome.IncorrectPin(
+                failedAttempts = nextAttempts,
+                remainingFreeAttempts = (PinSecurityEngine.MAX_ATTEMPTS_BEFORE_COOLDOWN - nextAttempts).coerceAtLeast(0),
+                triggeredCooldownMillis = cooldown
+            )
+        }
+
+        if (loaded.pinCredentialState == PinCredentialState.LEGACY_PLAINTEXT) {
+            // Safe migration: write new salted PBKDF2 hash and verify readback BEFORE removing legacy plaintext PIN.
+            val newHash = PinSecurityEngine.hashPin(enteredPin)
+            val migratedOk = runCatching {
+                store.edit { prefs ->
+                    prefs[Keys.PIN_HASH] = newHash
+                }
+                if (forceMigrationReadbackFailureForTest) {
+                    error("Simulated readback verification failure during legacy PIN migration")
+                }
+                val readBackPrefs = store.data.first()
+                val readBackHash = readBackPrefs[Keys.PIN_HASH].orEmpty()
+                PinSecurityEngine.verifyPinHash(enteredPin, readBackHash) &&
+                    PinSecurityEngine.verifyLegacyPlaintextPin(enteredPin, readBackPrefs[Keys.PIN_CODE].orEmpty())
+            }.getOrDefault(false)
+
+            if (migratedOk) {
+                val cleanupOk = runCatching {
+                    store.edit { prefs ->
+                        prefs.remove(Keys.PIN_CODE)
+                        prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+                        prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+                        prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+                    }
+                    val verifiedPrefs = store.data.first()
+                    !verifiedPrefs.contains(Keys.PIN_CODE) &&
+                        PinSecurityEngine.verifyPinHash(enteredPin, verifiedPrefs[Keys.PIN_HASH].orEmpty()) &&
+                        (verifiedPrefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0) == 0 &&
+                        (verifiedPrefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] ?: 0L) == 0L &&
+                        (verifiedPrefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] ?: 0L) == 0L
+                }.getOrDefault(false)
+                if (!cleanupOk) {
+                    return@withLock PinVerifyOutcome.DataStoreReadError
+                }
+            } else {
+                // Roll back unverified PIN_HASH and keep legacy PIN_CODE intact so the user is never locked out.
+                val rollbackOk = runCatching {
+                    store.edit { prefs ->
+                        prefs.remove(Keys.PIN_HASH)
+                        prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+                        prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+                        prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+                    }
+                    val verifiedPrefs = store.data.first()
+                    !verifiedPrefs.contains(Keys.PIN_HASH) &&
+                        PinSecurityEngine.verifyLegacyPlaintextPin(enteredPin, verifiedPrefs[Keys.PIN_CODE].orEmpty()) &&
+                        (verifiedPrefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0) == 0 &&
+                        (verifiedPrefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] ?: 0L) == 0L &&
+                        (verifiedPrefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] ?: 0L) == 0L
+                }.getOrDefault(false)
+                if (!rollbackOk) {
+                    return@withLock PinVerifyOutcome.DataStoreReadError
+                }
+            }
+        } else if (
+            loaded.hasLegacyPinKey ||
+            loaded.failedAttempts > 0 ||
+            loaded.lockoutUntilMillis > 0L ||
+            loaded.lockoutDurationMillis > 0L
+        ) {
+            val cleanupOk = runCatching {
+                store.edit { prefs ->
+                    prefs.remove(Keys.PIN_CODE)
+                    prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+                    prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+                    prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+                }
+                val verifiedPrefs = store.data.first()
+                !verifiedPrefs.contains(Keys.PIN_CODE) &&
+                    PinSecurityEngine.verifyPinHash(enteredPin, verifiedPrefs[Keys.PIN_HASH].orEmpty()) &&
+                    (verifiedPrefs[Keys.PIN_FAILED_ATTEMPTS] ?: 0) == 0 &&
+                    (verifiedPrefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] ?: 0L) == 0L &&
+                    (verifiedPrefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] ?: 0L) == 0L
+            }.getOrDefault(false)
+            if (!cleanupOk) {
+                return@withLock PinVerifyOutcome.DataStoreReadError
+            }
+        }
+
+        PinVerifyOutcome.Unlocked
+    }
+
+    suspend fun enablePin(newPin: String): PinChangeOutcome = pinAuthMutex.withLock {
+        if (!PinSecurityEngine.isValidPin(newPin)) {
+            return@withLock PinChangeOutcome.InvalidPinFormat
+        }
+        val loaded = readSecurityStateOnce()
+        if (loaded !is SecuritySettingsLoadResult.Loaded) {
+            return@withLock PinChangeOutcome.PersistenceFailed
+        }
+        if (loaded.pinEnabled) {
+            return@withLock PinChangeOutcome.AlreadyEnabled
+        }
+        val newHash = PinSecurityEngine.hashPin(newPin)
+        val verified = runCatching {
+            store.edit { prefs ->
+                prefs[Keys.PIN_ENABLED] = true
+                prefs[Keys.PIN_HASH] = newHash
+                prefs.remove(Keys.PIN_CODE)
+                prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+                prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+                prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+            }
+            val readBack = store.data.first()
+            readBack[Keys.PIN_ENABLED] == true &&
+                PinSecurityEngine.verifyPinHash(newPin, readBack[Keys.PIN_HASH].orEmpty())
+        }.getOrDefault(false)
+
+        if (!verified) {
+            runCatching {
+                store.edit { prefs ->
+                    prefs[Keys.PIN_ENABLED] = false
+                    prefs.remove(Keys.PIN_HASH)
+                }
+            }
+            return@withLock PinChangeOutcome.PersistenceFailed
+        }
+        PinChangeOutcome.Success
+    }
+
+    suspend fun changePin(
+        currentPin: String,
+        newPin: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): PinChangeOutcome = pinAuthMutex.withLock {
+        val loaded = readSecurityStateOnce()
+        if (loaded !is SecuritySettingsLoadResult.Loaded) {
+            return@withLock PinChangeOutcome.PersistenceFailed
+        }
+        if (!loaded.pinEnabled) {
+            return@withLock PinChangeOutcome.PersistenceFailed
+        }
+        if (loaded.pinCredentialState == PinCredentialState.CORRUPT_OR_MISSING) {
+            return@withLock PinChangeOutcome.CredentialMissingOrCorrupt
+        }
+        val remainingCooldown = PinSecurityEngine.computeRemainingCooldownMillis(
+            lockoutUntilWallMillis = loaded.lockoutUntilMillis,
+            lockoutDurationMillis = loaded.lockoutDurationMillis,
+            nowWallMillis = nowMillis
+        )
+        if (remainingCooldown > 0L) {
+            return@withLock PinChangeOutcome.CooldownActive(loaded.failedAttempts, remainingCooldown)
+        }
+
+        val currentMatched = when (loaded.pinCredentialState) {
+            PinCredentialState.HASHED_VALID ->
+                PinSecurityEngine.verifyPinHash(currentPin, loaded.storedPinHash)
+            PinCredentialState.LEGACY_PLAINTEXT ->
+                PinSecurityEngine.verifyLegacyPlaintextPin(currentPin, loaded.legacyPlaintextPin)
+            else -> false
+        }
+        if (!currentMatched) {
+            val nextAttempts = loaded.failedAttempts + 1
+            val cooldown = PinSecurityEngine.cooldownMillisForFailureCount(nextAttempts)
+            val lockoutUntil = if (cooldown > 0L) nowMillis + cooldown else 0L
+            runCatching {
+                store.edit { prefs ->
+                    prefs[Keys.PIN_FAILED_ATTEMPTS] = nextAttempts
+                    prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = lockoutUntil
+                    prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = cooldown
+                }
+            }
+            return@withLock if (cooldown > 0L) {
+                PinChangeOutcome.CooldownActive(nextAttempts, cooldown)
+            } else {
+                PinChangeOutcome.InvalidCurrentPin
+            }
+        }
+
+        if (!PinSecurityEngine.isValidPin(newPin)) {
+            return@withLock PinChangeOutcome.InvalidPinFormat
+        }
+
+        val newHash = PinSecurityEngine.hashPin(newPin)
+        val savedOk = runCatching {
+            store.edit { prefs ->
+                prefs[Keys.PIN_HASH] = newHash
+            }
+            val readBack = store.data.first()
+            PinSecurityEngine.verifyPinHash(newPin, readBack[Keys.PIN_HASH].orEmpty())
+        }.getOrDefault(false)
+
+        if (!savedOk) {
+            return@withLock PinChangeOutcome.PersistenceFailed
+        }
+
+        runCatching {
+            store.edit { prefs ->
+                prefs[Keys.PIN_ENABLED] = true
+                prefs.remove(Keys.PIN_CODE)
+                prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+                prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+                prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+            }
+        }
+        PinChangeOutcome.Success
+    }
+
+    suspend fun disablePin(
+        currentPin: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): PinChangeOutcome = pinAuthMutex.withLock {
+        val loaded = readSecurityStateOnce()
+        if (loaded !is SecuritySettingsLoadResult.Loaded) {
+            return@withLock PinChangeOutcome.PersistenceFailed
+        }
+        if (!loaded.pinEnabled) {
+            return@withLock if (loaded.pinCredentialState == PinCredentialState.NONE) {
+                PinChangeOutcome.Success
+            } else {
+                PinChangeOutcome.CredentialMissingOrCorrupt
+            }
+        }
+        if (loaded.pinCredentialState == PinCredentialState.CORRUPT_OR_MISSING) {
+            return@withLock PinChangeOutcome.CredentialMissingOrCorrupt
+        }
+        val remainingCooldown = PinSecurityEngine.computeRemainingCooldownMillis(
+            lockoutUntilWallMillis = loaded.lockoutUntilMillis,
+            lockoutDurationMillis = loaded.lockoutDurationMillis,
+            nowWallMillis = nowMillis
+        )
+        if (remainingCooldown > 0L) {
+            return@withLock PinChangeOutcome.CooldownActive(loaded.failedAttempts, remainingCooldown)
+        }
+
+        val currentMatched = when (loaded.pinCredentialState) {
+            PinCredentialState.HASHED_VALID ->
+                PinSecurityEngine.verifyPinHash(currentPin, loaded.storedPinHash)
+            PinCredentialState.LEGACY_PLAINTEXT ->
+                PinSecurityEngine.verifyLegacyPlaintextPin(currentPin, loaded.legacyPlaintextPin)
+            else -> false
+        }
+        if (!currentMatched) {
+            val nextAttempts = loaded.failedAttempts + 1
+            val cooldown = PinSecurityEngine.cooldownMillisForFailureCount(nextAttempts)
+            val lockoutUntil = if (cooldown > 0L) nowMillis + cooldown else 0L
+            runCatching {
+                store.edit { prefs ->
+                    prefs[Keys.PIN_FAILED_ATTEMPTS] = nextAttempts
+                    prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = lockoutUntil
+                    prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = cooldown
+                }
+            }
+            return@withLock if (cooldown > 0L) {
+                PinChangeOutcome.CooldownActive(nextAttempts, cooldown)
+            } else {
+                PinChangeOutcome.InvalidCurrentPin
+            }
+        }
+
+        val cleared = runCatching {
+            store.edit { prefs ->
+                prefs[Keys.PIN_ENABLED] = false
+                prefs.remove(Keys.PIN_HASH)
+                prefs.remove(Keys.PIN_CODE)
+                prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+                prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+                prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+            }
+            true
+        }.getOrDefault(false)
+
+        if (cleared) PinChangeOutcome.Success else PinChangeOutcome.PersistenceFailed
     }
 
     suspend fun updateTheme(themeKey: String) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.THEME_KEY] = themeKey
         }
     }
 
     suspend fun updateThemeMode(themeMode: String) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.THEME_MODE] = themeMode
         }
     }
 
     suspend fun updateUseDynamicColor(enabled: Boolean) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.USE_DYNAMIC_COLOR] = enabled
         }
     }
 
     suspend fun updateLastBackupMillis(millis: Long) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.LAST_BACKUP_MILLIS] = millis
         }
     }
 
+    private fun applyCompanySettingsToPrefs(
+        prefs: MutablePreferences,
+        settings: CompanySettings
+    ) {
+        prefs[Keys.OFFICE_NAME] = settings.officeName
+        prefs[Keys.OWNER_NAME] = settings.ownerName
+        prefs[Keys.COMPANY_PHONE] = settings.companyPhone
+        prefs[Keys.COMPANY_EMAIL] = settings.companyEmail
+        prefs[Keys.COMPANY_ADDRESS] = settings.companyAddress
+        prefs[Keys.COUNTRY_CODE] = settings.countryCode
+        prefs[Keys.CURRENCY_CODE] = settings.currencyCode
+        prefs[Keys.CURRENCY_SYMBOL] = settings.currencySymbol
+        prefs[Keys.CR_NUMBER] = settings.crNumber
+        prefs[Keys.VAT_NUMBER] = settings.vatNumber
+        prefs[Keys.TAX_RATE_PERCENT] = settings.taxRatePercent
+        prefs[Keys.RECEIPT_FOOTER_NOTE] = settings.receiptFooterNote
+        prefs[Keys.THEME_KEY] = settings.themeKey
+        prefs[Keys.THEME_MODE] = settings.themeMode
+        prefs[Keys.USE_DYNAMIC_COLOR] = settings.useDynamicColor
+        prefs[Keys.LANGUAGE_CODE] = settings.languageCode
+        prefs[Keys.DATE_FORMAT] = settings.dateFormatPattern
+        prefs[Keys.NUMBER_FORMAT] = settings.numberFormatMode
+        prefs[Keys.LEAD_RECIPIENT_PHONE] = settings.leadRecipientPhone
+        prefs[Keys.LEAD_GROUP_LINK] = settings.leadGroupLink
+        prefs[Keys.RECEIPT_TEMPLATE_STYLE] = settings.receiptTemplateStyle
+        prefs[Keys.RECEIPT_SHOW_LOGO] = settings.receiptShowLogo
+        prefs[Keys.RECEIPT_SHOW_TAX_INFO] = settings.receiptShowTaxInfo
+        prefs[Keys.RECEIPT_SHOW_TENANT_PHONE] = settings.receiptShowTenantPhone
+        prefs[Keys.RECEIPT_SHOW_UNIT_DETAILS] = settings.receiptShowUnitDetails
+        prefs[Keys.RECEIPT_SHOW_NOTES] = settings.receiptShowNotes
+        prefs[Keys.REPORT_SHOW_SUMMARY_CARDS] = settings.reportShowSummaryCards
+        prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] = settings.reportShowExpensesSection
+        prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = settings.reportShowContractsSection
+        prefs[Keys.APP_FONT_KEY] = settings.appFontKey
+        prefs[Keys.APP_FONT_SCALE] = normalizeAppFontScale(settings.fontScale)
+        prefs[Keys.LOGO_PATH] = settings.logoPath
+        prefs[Keys.CUSTOM_FONT_PATH] = settings.customFontPath
+        prefs[Keys.CUSTOM_FONT_NAME] = settings.customFontName
+        prefs[Keys.NOTIFICATIONS_ENABLED] = settings.notificationsEnabled
+        prefs[Keys.NOTIFY_RENT_DUE] = settings.notifyRentDue
+        prefs[Keys.NOTIFY_CONTRACT_EXPIRY] = settings.notifyContractExpiry
+        prefs[Keys.NOTIFY_TASKS] = settings.notifyTasks
+        prefs[Keys.NOTIFY_MAINTENANCE] = settings.notifyMaintenance
+        prefs[Keys.RENT_REMINDER_DAYS_BEFORE] = settings.rentReminderDaysBefore
+        prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] = settings.contractReminderDaysBefore
+        prefs[Keys.REMINDER_HOUR_OF_DAY] = settings.reminderHourOfDay
+        prefs[Keys.DASHBOARD_QUICK_SHORTCUTS] = DashboardQuickShortcut.normalize(settings.dashboardQuickShortcuts)
+            .joinToString(",") { it.name }
+        prefs[Keys.RECEIPT_DOC_LANGUAGE] = settings.receiptDocumentLanguage
+        prefs[Keys.RECEIPT_DATE_FORMAT] = settings.receiptDateFormat
+        prefs[Keys.RECEIPT_NUMBER_FORMAT] = settings.receiptNumberFormat
+        prefs[Keys.RECEIPT_CURRENCY_FORMAT] = settings.receiptCurrencyFormat
+        prefs[Keys.RECEIPT_SHOW_QR] = settings.receiptShowQrCode
+        prefs[Keys.RECEIPT_SHOW_AMOUNT_WORDS] = settings.receiptShowAmountInWords
+        prefs[Keys.RECEIPT_SHOW_INSTALLMENT_NO] = settings.receiptShowInstallmentNumber
+        prefs[Keys.RECEIPT_SHOW_SIGNATURE] = settings.receiptShowSignature
+        prefs[Keys.RECEIPT_SHOW_PAYMENT_METHOD] = settings.receiptShowPaymentMethod
+        prefs[Keys.RECEIPT_SHOW_ISSUED_BY] = settings.receiptShowIssuedBy
+        prefs[Keys.RECEIPT_SHOW_REMAINING_BAL] = settings.receiptShowRemainingBalance
+        prefs[Keys.RECEIPT_SHOW_VAT_BREAKDOWN] = settings.receiptShowVatBreakdown
+        prefs[Keys.RECEIPT_ELEMENT_ORDER] = settings.receiptElementOrderJoined
+        prefs[Keys.RECEIPT_NUMBER_PREFIX] = settings.receiptNumberPrefix
+        prefs[Keys.RECEIPT_NUMBER_PADDING] = settings.receiptNumberPadding.coerceIn(2, 8)
+        prefs[Keys.RECEIPT_NUMBER_INCLUDE_YEAR] = settings.receiptNumberIncludeYear
+        prefs[Keys.RECEIPT_EXPORT_QUALITY] = settings.receiptExportQuality
+        prefs[Keys.RECEIPT_DEFAULT_SHARE_FORMAT] = settings.receiptDefaultShareFormat
+        prefs[Keys.RECEIPT_DEFAULT_SHARE_TEMPLATE] = settings.receiptDefaultShareTemplate
+        prefs[Keys.REPORT_DEFAULT_LANGUAGE] = settings.reportDefaultLanguage
+        prefs[Keys.AUTO_OPTIMIZE_MEDIA] = settings.autoOptimizeMediaOnImport
+        prefs[Keys.COMPRESS_BEFORE_ENCRYPT_LOCAL] = settings.compressBeforeEncryptLocal
+    }
+
     suspend fun restoreFromBackup(settings: CompanySettings) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.OFFICE_NAME] = settings.officeName
-            prefs[Keys.OWNER_NAME] = settings.ownerName
-            prefs[Keys.COMPANY_PHONE] = settings.companyPhone
-            prefs[Keys.COMPANY_EMAIL] = settings.companyEmail
-            prefs[Keys.COMPANY_ADDRESS] = settings.companyAddress
-            prefs[Keys.COUNTRY_CODE] = settings.countryCode
-            prefs[Keys.CURRENCY_CODE] = settings.currencyCode
-            prefs[Keys.CURRENCY_SYMBOL] = settings.currencySymbol
-            prefs[Keys.CR_NUMBER] = settings.crNumber
-            prefs[Keys.VAT_NUMBER] = settings.vatNumber
-            prefs[Keys.TAX_RATE_PERCENT] = settings.taxRatePercent
-            prefs[Keys.RECEIPT_FOOTER_NOTE] = settings.receiptFooterNote
-            prefs[Keys.THEME_KEY] = settings.themeKey
-            prefs[Keys.THEME_MODE] = settings.themeMode
-            prefs[Keys.USE_DYNAMIC_COLOR] = settings.useDynamicColor
-            prefs[Keys.LANGUAGE_CODE] = settings.languageCode
-            prefs[Keys.DATE_FORMAT] = settings.dateFormatPattern
-            prefs[Keys.NUMBER_FORMAT] = settings.numberFormatMode
-            prefs[Keys.LEAD_RECIPIENT_PHONE] = settings.leadRecipientPhone
-            prefs[Keys.LEAD_GROUP_LINK] = settings.leadGroupLink
-            prefs[Keys.RECEIPT_TEMPLATE_STYLE] = settings.receiptTemplateStyle
-            prefs[Keys.RECEIPT_SHOW_LOGO] = settings.receiptShowLogo
-            prefs[Keys.RECEIPT_SHOW_TAX_INFO] = settings.receiptShowTaxInfo
-            prefs[Keys.RECEIPT_SHOW_TENANT_PHONE] = settings.receiptShowTenantPhone
-            prefs[Keys.RECEIPT_SHOW_UNIT_DETAILS] = settings.receiptShowUnitDetails
-            prefs[Keys.RECEIPT_SHOW_NOTES] = settings.receiptShowNotes
-            prefs[Keys.REPORT_SHOW_SUMMARY_CARDS] = settings.reportShowSummaryCards
-            prefs[Keys.REPORT_SHOW_EXPENSES_SECTION] = settings.reportShowExpensesSection
-            prefs[Keys.REPORT_SHOW_CONTRACTS_SECTION] = settings.reportShowContractsSection
-            prefs[Keys.APP_FONT_KEY] = settings.appFontKey
-            prefs[Keys.APP_FONT_SCALE] = normalizeAppFontScale(settings.fontScale)
-            prefs[Keys.LOGO_PATH] = settings.logoPath
-            prefs[Keys.CUSTOM_FONT_PATH] = settings.customFontPath
-            prefs[Keys.CUSTOM_FONT_NAME] = settings.customFontName
-            prefs[Keys.NOTIFICATIONS_ENABLED] = settings.notificationsEnabled
-            prefs[Keys.NOTIFY_RENT_DUE] = settings.notifyRentDue
-            prefs[Keys.NOTIFY_CONTRACT_EXPIRY] = settings.notifyContractExpiry
-            prefs[Keys.NOTIFY_TASKS] = settings.notifyTasks
-            prefs[Keys.NOTIFY_MAINTENANCE] = settings.notifyMaintenance
-            prefs[Keys.RENT_REMINDER_DAYS_BEFORE] = settings.rentReminderDaysBefore
-            prefs[Keys.CONTRACT_REMINDER_DAYS_BEFORE] = settings.contractReminderDaysBefore
-            prefs[Keys.REMINDER_HOUR_OF_DAY] = settings.reminderHourOfDay
-            prefs[Keys.DASHBOARD_QUICK_SHORTCUTS] = DashboardQuickShortcut.normalize(settings.dashboardQuickShortcuts)
-                .joinToString(",") { it.name }
-            prefs[Keys.RECEIPT_DOC_LANGUAGE] = settings.receiptDocumentLanguage
-            prefs[Keys.RECEIPT_DATE_FORMAT] = settings.receiptDateFormat
-            prefs[Keys.RECEIPT_NUMBER_FORMAT] = settings.receiptNumberFormat
-            prefs[Keys.RECEIPT_CURRENCY_FORMAT] = settings.receiptCurrencyFormat
-            prefs[Keys.RECEIPT_SHOW_QR] = settings.receiptShowQrCode
-            prefs[Keys.RECEIPT_SHOW_AMOUNT_WORDS] = settings.receiptShowAmountInWords
-            prefs[Keys.RECEIPT_SHOW_INSTALLMENT_NO] = settings.receiptShowInstallmentNumber
-            prefs[Keys.RECEIPT_SHOW_SIGNATURE] = settings.receiptShowSignature
-            prefs[Keys.RECEIPT_SHOW_PAYMENT_METHOD] = settings.receiptShowPaymentMethod
-            prefs[Keys.RECEIPT_SHOW_ISSUED_BY] = settings.receiptShowIssuedBy
-            prefs[Keys.RECEIPT_SHOW_REMAINING_BAL] = settings.receiptShowRemainingBalance
-            prefs[Keys.RECEIPT_SHOW_VAT_BREAKDOWN] = settings.receiptShowVatBreakdown
-            prefs[Keys.RECEIPT_ELEMENT_ORDER] = settings.receiptElementOrderJoined
-            prefs[Keys.RECEIPT_NUMBER_PREFIX] = settings.receiptNumberPrefix
-            prefs[Keys.RECEIPT_NUMBER_PADDING] = settings.receiptNumberPadding.coerceIn(2, 8)
-            prefs[Keys.RECEIPT_NUMBER_INCLUDE_YEAR] = settings.receiptNumberIncludeYear
-            prefs[Keys.RECEIPT_EXPORT_QUALITY] = settings.receiptExportQuality
-            prefs[Keys.RECEIPT_DEFAULT_SHARE_FORMAT] = settings.receiptDefaultShareFormat
-            prefs[Keys.RECEIPT_DEFAULT_SHARE_TEMPLATE] = settings.receiptDefaultShareTemplate
-            prefs[Keys.REPORT_DEFAULT_LANGUAGE] = settings.reportDefaultLanguage
-            prefs[Keys.AUTO_OPTIMIZE_MEDIA] = settings.autoOptimizeMediaOnImport
-            prefs[Keys.COMPRESS_BEFORE_ENCRYPT_LOCAL] = settings.compressBeforeEncryptLocal
+        store.edit { prefs ->
+            applyCompanySettingsToPrefs(prefs, settings)
+            forceDataStoreWriteErrorForTest?.let { throw it }
+        }
+    }
+
+    suspend fun restoreFromBackupAtomically(
+        settings: CompanySettings,
+        lastBackupMillis: Long
+    ) {
+        store.edit { prefs ->
+            applyCompanySettingsToPrefs(prefs, settings)
+            prefs[Keys.LAST_BACKUP_MILLIS] = lastBackupMillis
+            forceDataStoreWriteErrorForTest?.let { throw it }
+        }
+    }
+
+    companion object {
+        fun encodeSettingsSnapshotJson(settings: CompanySettings): String {
+            return JSONObject().apply {
+                put("snapshotVersion", 1)
+                put("officeName", settings.officeName)
+                put("ownerName", settings.ownerName)
+                put("companyPhone", settings.companyPhone)
+                put("companyEmail", settings.companyEmail)
+                put("companyAddress", settings.companyAddress)
+                put("countryCode", settings.countryCode)
+                put("currencyCode", settings.currencyCode)
+                put("currencySymbol", settings.currencySymbol)
+                put("crNumber", settings.crNumber)
+                put("vatNumber", settings.vatNumber)
+                put("taxRatePercent", settings.taxRatePercent)
+                put("receiptFooterNote", settings.receiptFooterNote)
+                put("logoPath", settings.logoPath)
+                put("themeKey", settings.themeKey)
+                put("themeMode", settings.themeMode)
+                put("useDynamicColor", settings.useDynamicColor)
+                put("languageCode", settings.languageCode)
+                put("dateFormatPattern", settings.dateFormatPattern)
+                put("numberFormatMode", settings.numberFormatMode)
+                put("lastBackupMillis", settings.lastBackupMillis)
+                put("leadRecipientPhone", settings.leadRecipientPhone)
+                put("leadGroupLink", settings.leadGroupLink)
+                put("receiptTemplateStyle", settings.receiptTemplateStyle)
+                put("receiptShowLogo", settings.receiptShowLogo)
+                put("receiptShowTaxInfo", settings.receiptShowTaxInfo)
+                put("receiptShowTenantPhone", settings.receiptShowTenantPhone)
+                put("receiptShowUnitDetails", settings.receiptShowUnitDetails)
+                put("receiptShowNotes", settings.receiptShowNotes)
+                put("reportShowSummaryCards", settings.reportShowSummaryCards)
+                put("reportShowExpensesSection", settings.reportShowExpensesSection)
+                put("reportShowContractsSection", settings.reportShowContractsSection)
+                put("appFontKey", settings.appFontKey)
+                put("customFontPath", settings.customFontPath)
+                put("customFontName", settings.customFontName)
+                put("notificationsEnabled", settings.notificationsEnabled)
+                put("notifyRentDue", settings.notifyRentDue)
+                put("notifyContractExpiry", settings.notifyContractExpiry)
+                put("notifyTasks", settings.notifyTasks)
+                put("notifyMaintenance", settings.notifyMaintenance)
+                put("rentReminderDaysBefore", settings.rentReminderDaysBefore)
+                put("contractReminderDaysBefore", settings.contractReminderDaysBefore)
+                put("reminderHourOfDay", settings.reminderHourOfDay)
+                put(
+                    "dashboardQuickShortcuts",
+                    DashboardQuickShortcut.normalize(settings.dashboardQuickShortcuts).joinToString(",") { it.name }
+                )
+                put("fontScale", normalizeAppFontScale(settings.fontScale).toDouble())
+                put("receiptDocumentLanguage", settings.receiptDocumentLanguage)
+                put("receiptDateFormat", settings.receiptDateFormat)
+                put("receiptNumberFormat", settings.receiptNumberFormat)
+                put("receiptCurrencyFormat", settings.receiptCurrencyFormat)
+                put("receiptShowQrCode", settings.receiptShowQrCode)
+                put("receiptShowAmountInWords", settings.receiptShowAmountInWords)
+                put("receiptShowInstallmentNumber", settings.receiptShowInstallmentNumber)
+                put("receiptShowSignature", settings.receiptShowSignature)
+                put("receiptShowPaymentMethod", settings.receiptShowPaymentMethod)
+                put("receiptShowIssuedBy", settings.receiptShowIssuedBy)
+                put("receiptShowRemainingBalance", settings.receiptShowRemainingBalance)
+                put("receiptShowVatBreakdown", settings.receiptShowVatBreakdown)
+                put("receiptElementOrderJoined", settings.receiptElementOrderJoined)
+                put("receiptNumberPrefix", settings.receiptNumberPrefix)
+                put("receiptNumberPadding", settings.receiptNumberPadding)
+                put("receiptNumberIncludeYear", settings.receiptNumberIncludeYear)
+                put("receiptExportQuality", settings.receiptExportQuality)
+                put("receiptDefaultShareFormat", settings.receiptDefaultShareFormat)
+                put("receiptDefaultShareTemplate", settings.receiptDefaultShareTemplate)
+                put("reportDefaultLanguage", settings.reportDefaultLanguage)
+                put("autoOptimizeMediaOnImport", settings.autoOptimizeMediaOnImport)
+                put("compressBeforeEncryptLocal", settings.compressBeforeEncryptLocal)
+            }.toString()
+        }
+
+        fun decodeSettingsSnapshotJson(jsonText: String): CompanySettings {
+            val o = JSONObject(jsonText)
+            require(o.has("officeName") && o.has("lastBackupMillis")) {
+                "Invalid persisted settings snapshot JSON."
+            }
+            return CompanySettings(
+                officeName = o.getString("officeName"),
+                ownerName = o.optString("ownerName", ""),
+                companyPhone = o.optString("companyPhone", ""),
+                companyEmail = o.optString("companyEmail", ""),
+                companyAddress = o.optString("companyAddress", ""),
+                countryCode = o.optString("countryCode", "SA"),
+                currencyCode = o.optString("currencyCode", "SAR"),
+                currencySymbol = o.optString("currencySymbol", "ر.س"),
+                crNumber = o.optString("crNumber", ""),
+                vatNumber = o.optString("vatNumber", ""),
+                taxRatePercent = o.optDouble("taxRatePercent", 0.0),
+                receiptFooterNote = o.optString("receiptFooterNote", "شكراً لتعاملكم معنا • هذا السند صادر إلكترونياً"),
+                logoPath = o.optString("logoPath", ""),
+                themeKey = o.optString("themeKey", "EMERALD_ESTATE"),
+                themeMode = o.optString("themeMode", "LIGHT"),
+                useDynamicColor = o.optBoolean("useDynamicColor", false),
+                languageCode = o.optString("languageCode", "ar"),
+                dateFormatPattern = o.optString("dateFormatPattern", "YYYY_MM_DD"),
+                numberFormatMode = o.optString("numberFormatMode", "LATIN"),
+                lastBackupMillis = o.getLong("lastBackupMillis"),
+                leadRecipientPhone = o.optString("leadRecipientPhone", ""),
+                leadGroupLink = o.optString("leadGroupLink", ""),
+                receiptTemplateStyle = o.optString("receiptTemplateStyle", "MODERN_FINANCIAL"),
+                receiptShowLogo = o.optBoolean("receiptShowLogo", true),
+                receiptShowTaxInfo = o.optBoolean("receiptShowTaxInfo", true),
+                receiptShowTenantPhone = o.optBoolean("receiptShowTenantPhone", true),
+                receiptShowUnitDetails = o.optBoolean("receiptShowUnitDetails", true),
+                receiptShowNotes = o.optBoolean("receiptShowNotes", true),
+                reportShowSummaryCards = o.optBoolean("reportShowSummaryCards", true),
+                reportShowExpensesSection = o.optBoolean("reportShowExpensesSection", true),
+                reportShowContractsSection = o.optBoolean("reportShowContractsSection", true),
+                appFontKey = o.optString("appFontKey", "CAIRO"),
+                customFontPath = o.optString("customFontPath", ""),
+                customFontName = o.optString("customFontName", ""),
+                notificationsEnabled = o.optBoolean("notificationsEnabled", true),
+                notifyRentDue = o.optBoolean("notifyRentDue", true),
+                notifyContractExpiry = o.optBoolean("notifyContractExpiry", true),
+                notifyTasks = o.optBoolean("notifyTasks", true),
+                notifyMaintenance = o.optBoolean("notifyMaintenance", true),
+                rentReminderDaysBefore = o.optInt("rentReminderDaysBefore", 3).coerceIn(0, 14),
+                contractReminderDaysBefore = o.optInt("contractReminderDaysBefore", 30).coerceIn(1, 90),
+                reminderHourOfDay = o.optInt("reminderHourOfDay", 9).coerceIn(0, 23),
+                dashboardQuickShortcuts = DashboardQuickShortcut.parseStored(o.optString("dashboardQuickShortcuts", "")),
+                fontScale = normalizeAppFontScale(o.optDouble("fontScale", DEFAULT_APP_FONT_SCALE.toDouble()).toFloat()),
+                receiptDocumentLanguage = o.optString("receiptDocumentLanguage", "FOLLOW_APP"),
+                receiptDateFormat = o.optString("receiptDateFormat", "FOLLOW_APP"),
+                receiptNumberFormat = o.optString("receiptNumberFormat", "FOLLOW_APP"),
+                receiptCurrencyFormat = o.optString("receiptCurrencyFormat", "SYMBOL"),
+                receiptShowQrCode = o.optBoolean("receiptShowQrCode", true),
+                receiptShowAmountInWords = o.optBoolean("receiptShowAmountInWords", true),
+                receiptShowInstallmentNumber = o.optBoolean("receiptShowInstallmentNumber", true),
+                receiptShowSignature = o.optBoolean("receiptShowSignature", true),
+                receiptShowPaymentMethod = o.optBoolean("receiptShowPaymentMethod", true),
+                receiptShowIssuedBy = o.optBoolean("receiptShowIssuedBy", true),
+                receiptShowRemainingBalance = o.optBoolean("receiptShowRemainingBalance", true),
+                receiptShowVatBreakdown = o.optBoolean("receiptShowVatBreakdown", false),
+                receiptElementOrderJoined = o.optString(
+                    "receiptElementOrderJoined",
+                    CompanySettings.DEFAULT_RECEIPT_ELEMENT_ORDER
+                ),
+                receiptNumberPrefix = o.optString("receiptNumberPrefix", "REC"),
+                receiptNumberPadding = o.optInt("receiptNumberPadding", 4).coerceIn(2, 8),
+                receiptNumberIncludeYear = o.optBoolean("receiptNumberIncludeYear", true),
+                receiptExportQuality = o.optString("receiptExportQuality", "HIGH"),
+                receiptDefaultShareFormat = o.optString("receiptDefaultShareFormat", "PDF"),
+                receiptDefaultShareTemplate = o.optString("receiptDefaultShareTemplate", "FOLLOW_DEFAULT"),
+                reportDefaultLanguage = o.optString("reportDefaultLanguage", "FOLLOW_APP"),
+                autoOptimizeMediaOnImport = o.optBoolean("autoOptimizeMediaOnImport", true),
+                compressBeforeEncryptLocal = o.optBoolean("compressBeforeEncryptLocal", false)
+            )
         }
     }
 
@@ -729,13 +1363,13 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun updateOwnerName(ownerName: String) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.OWNER_NAME] = ownerName.trim()
         }
     }
 
     suspend fun clearAllSettings() {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs.clear()
         }
     }
@@ -745,15 +1379,79 @@ class SettingsDataStore(private val context: Context) {
         officeName: String,
         pinEnabled: Boolean,
         pinCode: String
-    ) {
-        context.settingsDataStore.edit { prefs ->
-            if (ownerName.isNotBlank()) prefs[Keys.OWNER_NAME] = ownerName.trim()
-            if (officeName.isNotBlank()) prefs[Keys.OFFICE_NAME] = officeName.trim()
-            prefs[Keys.PIN_ENABLED] = pinEnabled
-            if (pinEnabled && pinCode.length == 4) {
-                prefs[Keys.PIN_CODE] = pinCode
-            }
-            prefs[Keys.ONBOARDED] = true
+    ): Boolean = pinAuthMutex.withLock {
+        if (pinEnabled && !PinSecurityEngine.isValidPin(pinCode)) {
+            return@withLock false
         }
+        val pinHash = if (pinEnabled) PinSecurityEngine.hashPin(pinCode) else null
+        return@withLock runCatching {
+            store.edit { prefs ->
+                if (ownerName.isNotBlank()) prefs[Keys.OWNER_NAME] = ownerName.trim()
+                if (officeName.isNotBlank()) prefs[Keys.OFFICE_NAME] = officeName.trim()
+                prefs[Keys.PIN_ENABLED] = pinEnabled
+                if (pinHash != null) {
+                    prefs[Keys.PIN_HASH] = pinHash
+                } else {
+                    prefs.remove(Keys.PIN_HASH)
+                }
+                prefs.remove(Keys.PIN_CODE)
+                prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+                prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+                prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+                prefs[Keys.ONBOARDED] = true
+            }
+            val readBack = store.data.first()
+            val onboardedOk = readBack[Keys.ONBOARDED] == true
+            val pinOk = if (pinEnabled) {
+                readBack[Keys.PIN_ENABLED] == true &&
+                    PinSecurityEngine.verifyPinHash(pinCode, readBack[Keys.PIN_HASH].orEmpty())
+            } else {
+                readBack[Keys.PIN_ENABLED] == false
+            }
+            onboardedOk && pinOk
+        }.getOrDefault(false)
+    }
+
+    @VisibleForTesting
+    internal suspend fun seedLegacyPlaintextPinForTest(
+        ownerName: String = "المالك",
+        officeName: String = "Aqar Plus",
+        plaintextPin: String
+    ) {
+        store.edit { prefs ->
+            prefs[Keys.OWNER_NAME] = ownerName
+            prefs[Keys.OFFICE_NAME] = officeName
+            prefs[Keys.ONBOARDED] = true
+            prefs[Keys.PIN_ENABLED] = true
+            prefs[Keys.PIN_CODE] = plaintextPin
+            prefs.remove(Keys.PIN_HASH)
+            prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+            prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+            prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+        }
+    }
+
+    @VisibleForTesting
+    internal suspend fun seedPinEnabledMissingCredentialForTest(
+        ownerName: String = "المالك",
+        officeName: String = "Aqar Plus"
+    ) {
+        store.edit { prefs ->
+            prefs[Keys.OWNER_NAME] = ownerName
+            prefs[Keys.OFFICE_NAME] = officeName
+            prefs[Keys.ONBOARDED] = true
+            prefs[Keys.PIN_ENABLED] = true
+            prefs.remove(Keys.PIN_CODE)
+            prefs.remove(Keys.PIN_HASH)
+            prefs[Keys.PIN_FAILED_ATTEMPTS] = 0
+            prefs[Keys.PIN_LOCKOUT_UNTIL_MILLIS] = 0L
+            prefs[Keys.PIN_LOCKOUT_DURATION_MILLIS] = 0L
+        }
+    }
+
+    @VisibleForTesting
+    internal suspend fun readRawPinStorageForTest(): Pair<String?, String?> {
+        val prefs = store.data.first()
+        return prefs[Keys.PIN_CODE] to prefs[Keys.PIN_HASH]
     }
 }

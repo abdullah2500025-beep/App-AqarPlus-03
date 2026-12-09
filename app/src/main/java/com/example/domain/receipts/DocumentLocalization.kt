@@ -234,11 +234,12 @@ data class DocumentFormattingContext(
     fun formatInt(value: Int): String = localizeDigits(value.toString())
 
     fun formatDate(millis: Long): String {
+        val localTz = java.util.TimeZone.getDefault()
         val formatted = when (dateFormatPattern) {
             DateFormatOption.DD_MM_YYYY.key ->
-                SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date(millis))
+                SimpleDateFormat("dd/MM/yyyy", Locale.US).apply { timeZone = localTz }.format(Date(millis))
             DateFormatOption.DD_MMM_YYYY.key -> {
-                val cal = java.util.Calendar.getInstance().apply { timeInMillis = millis }
+                val cal = java.util.Calendar.getInstance(localTz).apply { timeInMillis = millis }
                 val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
                 val year = cal.get(java.util.Calendar.YEAR)
                 val monthIdx = cal.get(java.util.Calendar.MONTH).coerceIn(0, 11)
@@ -249,7 +250,7 @@ data class DocumentFormattingContext(
                 }
                 "$day $monthName $year"
             }
-            else -> SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(millis))
+            else -> SimpleDateFormat("yyyy/MM/dd", Locale.US).apply { timeZone = localTz }.format(Date(millis))
         }
         return localizeDigits(formatted)
     }
@@ -260,7 +261,9 @@ data class DocumentFormattingContext(
             DateFormatOption.DD_MMM_YYYY.key -> "dd/MM/yyyy HH:mm"
             else -> "yyyy/MM/dd HH:mm"
         }
-        val formatted = SimpleDateFormat(pattern, Locale.US).format(Date(millis))
+        val formatted = SimpleDateFormat(pattern, Locale.US).apply {
+            timeZone = java.util.TimeZone.getDefault()
+        }.format(Date(millis))
         return localizeDigits(formatted)
     }
 
@@ -283,6 +286,7 @@ data class DocumentFormattingContext(
             PaymentStatus.PAID -> "Paid"
             PaymentStatus.PENDING -> "Pending"
             PaymentStatus.OVERDUE -> "Overdue"
+            PaymentStatus.REVERSED -> "Reversed"
         }
     )
 

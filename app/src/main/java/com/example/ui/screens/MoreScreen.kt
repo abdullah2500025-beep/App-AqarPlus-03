@@ -170,13 +170,10 @@ fun MoreScreen(
                         modifier = Modifier.size(64.dp, 54.dp)
                     ) {
                         val logoContext = androidx.compose.ui.platform.LocalContext.current
-                        val logoModel = remember(settings.logoPath) {
-                            com.example.storage.FileOptimizationEngine.resolveDisplayImageModel(
-                                logoContext,
-                                settings.logoPath,
-                                preferThumbnail = false
-                            )
-                        }
+                        val logoModel = com.example.ui.components.rememberDisplayImageModel(
+                            path = settings.logoPath,
+                            preferThumbnail = false
+                        )
                         if (logoModel != null) {
                             val logoRequest = remember(logoModel, logoContext) {
                                 coil.request.ImageRequest.Builder(logoContext)

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
@@ -60,6 +61,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.Block
@@ -126,7 +128,8 @@ fun UnitDetailScreen(
     onExportSingleReceiptPdf: (PaymentEntity, Boolean) -> Unit,
     onBack: () -> Unit,
     onChangeUnitStatus: ((UnitEntity, UnitStatus) -> Unit)? = null,
-    isRouteActive: Boolean = true
+    isRouteActive: Boolean = true,
+    onRevertPayment: ((PaymentEntity, String, () -> Unit) -> Unit)? = null
 ) {
     val lang = LocalAppLanguage.current
     val isEn = lang == "en"
@@ -136,6 +139,7 @@ fun UnitDetailScreen(
     val listState = rememberLazyListState()
     val statusChipScrollState = rememberScrollState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     val effectiveRouteActive = LocalRouteActive.current && isRouteActive
 
     CompositionLocalProvider(LocalRouteActive provides effectiveRouteActive) {
@@ -1384,13 +1388,28 @@ fun UnitDetailScreen(
                                 Text(Formatters.formatAmount(pay.amount, currency), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
                                 PaymentStatusPill(pay.status, pay.statusEnum.localizedLabel(lang))
                             }
-                            if (pay.statusEnum != PaymentStatus.PAID) {
+                            if (pay.isUnpaidOpen) {
                                 IconButton(onClick = { onMarkPaymentPaid(pay) }) {
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = tr("تحصيل", "Collect"), tint = colors.primaryAccent)
                                 }
-                            } else {
+                            } else if (pay.statusEnum == PaymentStatus.PAID) {
                                 IconButton(onClick = { onExportSingleReceiptPdf(pay, false) }) {
                                     Icon(Icons.Rounded.PictureAsPdf, contentDescription = tr("سند PDF", "Receipt PDF"), tint = colors.primaryAccent)
+                                }
+                            }
+                            if (pay.statusEnum == PaymentStatus.PAID && onRevertPayment != null) {
+                                IconButton(
+                                    onClick = { pendingReversalPayment = pay },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("unit_payment_revert_${pay.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                        contentDescription = tr("تراجع / استرداد السند", "Reverse / Refund Receipt"),
+                                        tint = colors.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
@@ -1425,6 +1444,28 @@ fun UnitDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
+            }
+        )
+    }
+
+    pendingReversalPayment?.let { targetPayment ->
+        PaymentReversalSheet(
+            payment = targetPayment,
+            currency = currency,
+            onDismiss = { pendingReversalPayment = null },
+            onConfirmReversal = { pay, reason, onComplete ->
+                if (onRevertPayment != null) {
+                    onRevertPayment(pay, reason, onComplete)
+                } else {
+                    PaymentReversalFeedbackBus.emitFailure(
+                        pay.id,
+                        if (isEn) {
+                            "Reversal handler is unavailable."
+                        } else {
+                            "مسار التراجع غير متاح حالياً."
+                        }
+                    )
+                }
             }
         )
     }

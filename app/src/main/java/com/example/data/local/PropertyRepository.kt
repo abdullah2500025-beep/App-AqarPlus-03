@@ -36,15 +36,17 @@ import com.example.forms.DraftManager
 import com.example.forms.DraftUpsertRequest
 import com.example.localization.localizedLabel
 import com.example.notifications.NotificationPlanner
+import com.example.security.PinChangeOutcome
+import com.example.security.PinVerifyOutcome
 import com.example.storage.BatchOptimizationReport
 import com.example.storage.FileOptimizationEngine
+import com.example.storage.LocalFileCryptoEngine
 import com.example.storage.OrphanFileCandidate
 import com.example.storage.StorageOptimizationStats
 import com.example.utils.BackupManager
 import com.example.utils.BackupSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -189,6 +191,10 @@ class PropertyRepository(
     val legalActions: Flow<List<LegalActionEntity>> = legalActionDao.getAllLegalActions()
     val legalActionEvents: Flow<List<LegalActionEventEntity>> = legalActionEventDao.getAllEvents()
     val companySettings: Flow<CompanySettings> = settingsDataStore.settingsFlow
+    val securityState: Flow<SecuritySettingsLoadResult> = settingsDataStore.securityStateFlow
+
+    suspend fun readSecurityStateOnce(): SecuritySettingsLoadResult = settingsDataStore.readSecurityStateOnce()
+    fun triggerSecurityReload() = settingsDataStore.triggerSecurityReload()
 
     suspend fun getPaymentSchedulesOnce(): List<PaymentScheduleEntity> = paymentScheduleDao.getAllSchedulesOnce()
     suspend fun getScheduledInstallmentsOnce(): List<ScheduledInstallmentEntity> = scheduledInstallmentDao.getAllInstallmentsOnce()
@@ -450,7 +456,7 @@ class PropertyRepository(
                 prefixes.add("pay_upcoming_${pay.id}_")
                 prefixes.add("pay_due_${pay.id}_")
                 prefixes.add("pay_overdue_${pay.id}_")
-                if (pay.statusEnum != PaymentStatus.PAID) {
+                if (pay.isUnpaidOpen) {
                     deletedUnpaidPaymentIds.add(pay.id)
                     paymentDao.deletePayment(pay)
                 } else {
@@ -674,7 +680,7 @@ class PropertyRepository(
             paymentDao.getAllPaymentsOnce()
                 .filter { it.unitId == unit.id }
                 .forEach { pay ->
-                    if (pay.statusEnum != PaymentStatus.PAID) {
+                    if (pay.isUnpaidOpen) {
                         prefixes.add("pay_upcoming_${pay.id}_")
                         prefixes.add("pay_due_${pay.id}_")
                         prefixes.add("pay_overdue_${pay.id}_")
@@ -1111,10 +1117,17 @@ class PropertyRepository(
         legalActionEventDao.deleteEvent(event)
     }
 
-    suspend fun renewTenantContract(tenant: TenantEntity, newEndMillis: Long, newRentAmount: Double) {
+    suspend fun renewTenantContract(
+        tenant: TenantEntity,
+        newEndMillis: Long,
+        newRentAmount: Double,
+        languageCode: String = "ar"
+    ) {
         if (newRentAmount <= 0.0 || newEndMillis < tenant.leaseStartMillis) return
         database.withTransaction {
             val now = System.currentTimeMillis()
+            val today = RiyadhDate.today(now)
+            val isEn = languageCode == "en"
             val prevTenant = tenantDao.getTenantById(tenant.id) ?: tenant
             val updated = prevTenant.copy(
                 leaseEndMillis = newEndMillis,
@@ -1132,29 +1145,123 @@ class PropertyRepository(
                 }
             }
 
+            val unit = updated.unitId?.let { unitDao.getUnitById(it) }
+            val prop = (updated.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
+            val unitNum = if (updated.allUnitIds.size > 1) {
+                updated.allUnitIds.mapNotNull { unitDao.getUnitById(it)?.unitNumber }.joinToString("، ")
+            } else {
+                unit?.unitNumber ?: ""
+            }
+            val propName = prop?.name ?: ""
+            val existingPaymentsSnapshot = paymentDao.getPaymentsForTenantOnce(updated.id)
             val existingSchedules = paymentScheduleDao.getSchedulesForTenantOnce(updated.id)
             val targetSchedule = existingSchedules.firstOrNull { it.isActive } ?: existingSchedules.firstOrNull()
-            if (targetSchedule != null) {
+
+            suspend fun ensureRentPaymentForInstallmentLocked(
+                inst: ScheduledInstallmentEntity,
+                scheduleId: Long,
+                planSequence: Int
+            ): Long? {
+                if (inst.category != PaymentCategory.RENT.name ||
+                    inst.status == InstallmentStatus.CANCELLED.name ||
+                    inst.expectedHalalas <= 0L
+                ) return inst.legacyPaymentId
+
+                val currentPayments = paymentDao.getPaymentsForTenantOnce(updated.id)
+                    .filter { it.statusEnum != PaymentStatus.REVERSED }
+                val existingPay = inst.legacyPaymentId?.let { lid -> currentPayments.firstOrNull { it.id == lid } }
+                    ?: currentPayments.firstOrNull { it.installmentId == inst.id }
+                    ?: currentPayments.firstOrNull { p ->
+                        p.categoryEnum == PaymentCategory.RENT &&
+                            RiyadhDate.fromEpochMillis(p.dueDateMillis).toIsoDate() == inst.dueDateIso
+                    }
+                if (existingPay != null) {
+                    val code = if (planSequence > 0 && inst.periodIndex > 0) "$planSequence/${inst.periodIndex}" else existingPay.installmentCode
+                    if (existingPay.scheduleId != scheduleId || existingPay.installmentId != inst.id || existingPay.installmentCode != code) {
+                        paymentDao.updatePayment(
+                            existingPay.copy(
+                                scheduleId = scheduleId,
+                                installmentId = inst.id,
+                                installmentCode = code
+                            )
+                        )
+                    }
+                    if (inst.legacyPaymentId == null) {
+                        scheduledInstallmentDao.updateInstallment(inst.copy(legacyPaymentId = existingPay.id, updatedAtMillis = now))
+                    }
+                    return existingPay.id
+                }
+
+                val slotDueMillis = inst.dueDateMillis + 12 * 3_600_000L
+                val initialStatus = if (inst.status == InstallmentStatus.PAID.name) {
+                    PaymentStatus.PAID
+                } else {
+                    resolveUnpaidPaymentStatus(slotDueMillis, now)
+                }
+                val newPay = PaymentEntity(
+                    receiptNumber = generateReceiptNumber("RNT-${inst.periodIndex.coerceAtLeast(1)}"),
+                    tenantId = updated.id,
+                    tenantNameSnapshot = updated.fullName,
+                    propertyId = updated.propertyId ?: unit?.propertyId,
+                    propertyNameSnapshot = propName,
+                    unitId = updated.unitId,
+                    unitNumberSnapshot = unitNum,
+                    category = PaymentCategory.RENT.name,
+                    amount = MoneyHalala.toBigDecimalMajor(inst.expectedHalalas).toDouble(),
+                    dueDateMillis = slotDueMillis,
+                    paidDateMillis = if (initialStatus == PaymentStatus.PAID) now else null,
+                    status = initialStatus.name,
+                    notes = inst.title.ifBlank { if (isEn) "Renewal rent installment" else "دفعة إيجار تجديد العقد" },
+                    scheduleId = scheduleId,
+                    installmentId = inst.id,
+                    installmentCode = if (planSequence > 0 && inst.periodIndex > 0) "$planSequence/${inst.periodIndex}" else ""
+                )
+                val insertedPayId = paymentDao.insertPayment(newPay)
+                scheduledInstallmentDao.updateInstallment(inst.copy(legacyPaymentId = insertedPayId, updatedAtMillis = now))
+                return insertedPayId
+            }
+
+            if (targetSchedule != null && targetSchedule.cycle != PaymentCycle.CUSTOM.name) {
                 val existingInstallments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
-                val unit = updated.unitId?.let { unitDao.getUnitById(it) }
-                val prop = (updated.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
+                val scheduleEndDate = RiyadhDate.fromEpochMillis(targetSchedule.leaseEndMillis)
+                val lastRentEndDate = existingInstallments
+                    .filter { it.category == PaymentCategory.RENT.name && it.status != InstallmentStatus.CANCELLED.name }
+                    .maxOfOrNull { RiyadhDate.fromEpochMillis(it.periodEndMillis) }
+                val effectiveBoundary = if (lastRentEndDate != null && newEndMillis > targetSchedule.leaseEndMillis && lastRentEndDate >= scheduleEndDate) {
+                    lastRentEndDate.plusDays(1)
+                } else {
+                    scheduleEndDate
+                }
                 val outcome = ContractScheduleLifecycleEngine.modifyOrRenewSchedule(
                     existingSchedule = targetSchedule.toDomain(),
                     existingInstallments = existingInstallments.map { it.toDomain() },
                     newLeaseEndMillis = newEndMillis,
                     newRentAmountHalalas = MoneyHalala.toHalalas(newRentAmount),
-                    effectiveFromDate = RiyadhDate.fromEpochMillis(targetSchedule.leaseEndMillis),
+                    effectiveFromDate = effectiveBoundary,
                     reason = "Contract renewed via AqarPlus",
                     tenantNameSnapshot = updated.fullName,
-                    propertyNameSnapshot = prop?.name ?: "",
-                    unitNumberSnapshot = unit?.unitNumber ?: "",
+                    propertyNameSnapshot = propName,
+                    unitNumberSnapshot = unitNum,
+                    languageCode = languageCode,
                     nowMillis = now
                 )
                 if (outcome is ScheduleModificationOutcome.Success) {
-                    val updatedScheduleEntity = outcome.updatedSchedule.toEntity().copy(id = targetSchedule.id)
+                    val effectivePlanSeq = if (targetSchedule.planSequence > 0) {
+                        targetSchedule.planSequence
+                    } else {
+                        (paymentScheduleDao.getMaxPlanSequenceOnce() + 1).coerceAtLeast(1)
+                    }
+                    val updatedScheduleEntity = outcome.updatedSchedule.toEntity().copy(
+                        id = targetSchedule.id,
+                        planSequence = effectivePlanSeq
+                    )
                     paymentScheduleDao.updateSchedule(updatedScheduleEntity)
                     val existingByKey = existingInstallments.associateBy { it.installmentKey }
                     val resultingKeys = outcome.resultingInstallments.mapTo(mutableSetOf()) { it.installmentKey }
+                    val legalPayIds = legalActionDao.getAllLegalActionsOnce()
+                        .flatMap { it.linkedPaymentIds }
+                        .toSet()
+
                     for (existingInst in existingInstallments) {
                         if (existingInst.installmentKey !in resultingKeys &&
                             existingInst.collectedHalalas == 0L &&
@@ -1168,36 +1275,147 @@ class PropertyRepository(
                                     updatedAtMillis = now
                                 )
                             )
+                            existingInst.legacyPaymentId?.let { lid ->
+                                val linkedPay = existingPaymentsSnapshot.firstOrNull { it.id == lid }
+                                if (linkedPay != null &&
+                                    linkedPay.isUnpaidOpen &&
+                                    !linkedPay.isManuallyEdited &&
+                                    linkedPay.id !in legalPayIds
+                                ) {
+                                    paymentDao.deletePayment(linkedPay)
+                                }
+                            }
                         }
                     }
+
+                    val savedInstallments = mutableListOf<ScheduledInstallmentEntity>()
                     for (rec in outcome.resultingInstallments) {
                         val existingInst = existingByKey[rec.installmentKey]
-                        if (existingInst != null) {
-                            scheduledInstallmentDao.updateInstallment(
-                                rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
-                                    .copy(id = existingInst.id)
-                            )
+                        val persistedInst = if (existingInst != null) {
+                            val entity = rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
+                                .copy(id = existingInst.id, legacyPaymentId = existingInst.legacyPaymentId)
+                            scheduledInstallmentDao.updateInstallment(entity)
+                            entity
                         } else {
-                            scheduledInstallmentDao.insertInstallment(
-                                rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
-                            )
+                            val draft = rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
+                            val newId = scheduledInstallmentDao.insertInstallment(draft)
+                            draft.copy(id = newId)
+                        }
+                        savedInstallments.add(persistedInst)
+                    }
+
+                    for (inst in savedInstallments) {
+                        if (inst.category == PaymentCategory.RENT.name &&
+                            inst.status != InstallmentStatus.CANCELLED.name &&
+                            inst.approvalState == InstallmentApprovalState.CONFIRMED.name
+                        ) {
+                            ensureRentPaymentForInstallmentLocked(inst, targetSchedule.id, effectivePlanSeq)
                         }
                     }
+
+                    linkTenantPaymentsToScheduleInstallmentsLocked(
+                        tenantId = updated.id,
+                        scheduleId = targetSchedule.id,
+                        planSequence = effectivePlanSeq,
+                        installments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
+                    )
                     contractScheduleAuditDao.insertAuditLog(outcome.auditEntry.toEntity(resolvedScheduleId = targetSchedule.id))
-                } else if (targetSchedule.cycle == PaymentCycle.CUSTOM.name) {
+                }
+                } else if (targetSchedule != null && targetSchedule.cycle == PaymentCycle.CUSTOM.name) {
+                    val existingInstallments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
                     val newVersion = targetSchedule.version + 1
                     val newRentHalalas = MoneyHalala.toHalalas(newRentAmount)
+                    val effectivePlanSeq = if (targetSchedule.planSequence > 0) {
+                        targetSchedule.planSequence
+                    } else {
+                        (paymentScheduleDao.getMaxPlanSequenceOnce() + 1).coerceAtLeast(1)
+                    }
+                    val prevEndDate = RiyadhDate.fromEpochMillis(targetSchedule.leaseEndMillis)
+                    val newEndDate = RiyadhDate.fromEpochMillis(newEndMillis)
+                    var addedCustomCount = 0
+                    if (newEndMillis > targetSchedule.leaseEndMillis && newRentHalalas > 0L) {
+                        val renewalDueDate = prevEndDate.plusDays(1).let { if (it <= newEndDate) it else newEndDate }
+                        val alreadyExists = existingInstallments.any {
+                            it.category == PaymentCategory.RENT.name &&
+                                it.status != InstallmentStatus.CANCELLED.name &&
+                                it.dueDateIso == renewalDueDate.toIsoDate()
+                        }
+                        if (!alreadyExists) {
+                            val nextIdx = (existingInstallments.maxOfOrNull { it.periodIndex } ?: 0) + 1
+                            val renewalKey = InstallmentScheduleGenerator.buildInstallmentKey(
+                                scheduleKey = targetSchedule.scheduleKey,
+                                category = PaymentCategory.RENT,
+                                periodIndex = nextIdx,
+                                dueDate = renewalDueDate
+                            )
+                            val title = if (isEn) "Contract Renewal Installment" else "دفعة تجديد العقد"
+                            val instDraft = ScheduledInstallmentEntity(
+                                installmentKey = renewalKey,
+                                scheduleId = targetSchedule.id,
+                                scheduleKey = targetSchedule.scheduleKey,
+                                tenantId = updated.id,
+                                leaseGroupId = targetSchedule.leaseGroupId,
+                                propertyId = updated.propertyId ?: unit?.propertyId,
+                                unitId = updated.unitId,
+                                tenantNameSnapshot = updated.fullName,
+                                propertyNameSnapshot = propName,
+                                unitNumberSnapshot = unitNum,
+                                periodIndex = nextIdx,
+                                category = PaymentCategory.RENT.name,
+                                title = title,
+                                dueDateIso = renewalDueDate.toIsoDate(),
+                                dueDateMillis = renewalDueDate.toStartOfDayMillis(),
+                                periodStartMillis = renewalDueDate.toStartOfDayMillis(),
+                                periodEndMillis = newEndDate.toEndOfDayMillis(),
+                                expectedHalalas = newRentHalalas,
+                                status = InstallmentStatusAutoUpdater.resolveInitialStatus(renewalDueDate, today).name,
+                                approvalState = InstallmentApprovalState.CONFIRMED.name,
+                                originType = InstallmentOriginType.LEGACY_CUSTOM_SCHEDULE.name,
+                                isHistorical = renewalDueDate < today,
+                                notes = title,
+                                createdAtMillis = now,
+                                updatedAtMillis = now
+                            )
+                            val insertedInstId = scheduledInstallmentDao.insertInstallment(instDraft)
+                            customScheduleDao.insertAll(
+                                listOf(
+                                    CustomScheduleItemEntity(
+                                        tenantId = updated.id,
+                                        dueDateMillis = renewalDueDate.toStartOfDayMillis() + 12 * 3_600_000L,
+                                        amount = newRentAmount,
+                                        label = title
+                                    )
+                                )
+                            )
+                            ensureRentPaymentForInstallmentLocked(
+                                instDraft.copy(id = insertedInstId),
+                                targetSchedule.id,
+                                effectivePlanSeq
+                            )
+                            addedCustomCount = 1
+                        }
+                    }
+
                     paymentScheduleDao.updateSchedule(
                         targetSchedule.copy(
                             leaseEndMillis = newEndMillis,
                             baseAmountHalalas = newRentHalalas,
+                            planSequence = effectivePlanSeq,
                             isActive = true,
                             version = newVersion,
                             updatedAtMillis = now
                         )
                     )
-                    val prevEndIso = RiyadhDate.fromEpochMillis(targetSchedule.leaseEndMillis).toIsoDate()
-                    val newEndIso = RiyadhDate.fromEpochMillis(newEndMillis).toIsoDate()
+                    val refreshedSchedule = recalculateScheduleTotalLocked(targetSchedule.id, now)
+                    linkTenantPaymentsToScheduleInstallmentsLocked(
+                        tenantId = updated.id,
+                        scheduleId = targetSchedule.id,
+                        planSequence = effectivePlanSeq,
+                        installments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
+                    )
+                    val prevEndIso = prevEndDate.toIsoDate()
+                    val newEndIso = newEndDate.toIsoDate()
+                    val updatedTotalHalalas = refreshedSchedule?.totalScheduledHalalas ?: targetSchedule.totalScheduledHalalas
                     contractScheduleAuditDao.insertAuditLog(
                         ContractScheduleAuditLogEntity(
                             auditKey = "AUDIT:${targetSchedule.scheduleKey}:CUSTOM_RENEW:v$newVersion:$now",
@@ -1207,48 +1425,266 @@ class PropertyRepository(
                             actionType = "MODIFY_OR_RENEW",
                             reason = "Contract renewed via AqarPlus",
                             previousValuesSummary = "cycle=${targetSchedule.cycle},rentHalalas=${targetSchedule.baseAmountHalalas},end=$prevEndIso,totalHalalas=${targetSchedule.totalScheduledHalalas}",
-                            newValuesSummary = "cycle=${targetSchedule.cycle},rentHalalas=$newRentHalalas,end=$newEndIso,totalHalalas=${targetSchedule.totalScheduledHalalas}",
-                            recalculatedInstallmentsCount = 0,
+                            newValuesSummary = "cycle=${targetSchedule.cycle},rentHalalas=$newRentHalalas,end=$newEndIso,totalHalalas=$updatedTotalHalalas",
+                            recalculatedInstallmentsCount = addedCustomCount,
                             preservedPaidCount = existingInstallments.count { it.status == InstallmentStatus.PAID.name },
                             preservedPartialCount = existingInstallments.count { it.status == InstallmentStatus.PARTIALLY_PAID.name },
                             cancelledInstallmentsCount = 0,
                             createdAtMillis = now
                         )
                     )
-                }
-            } else {
-                val prevEndIso = RiyadhDate.fromEpochMillis(prevTenant.leaseEndMillis).toIsoDate()
-                val newEndIso = RiyadhDate.fromEpochMillis(newEndMillis).toIsoDate()
-                val prevRentHalalas = MoneyHalala.toHalalas(prevTenant.rentAmount.coerceAtLeast(0.0))
-                val newRentHalalas = MoneyHalala.toHalalas(newRentAmount)
-                val scheduleKey = "TENANT_${updated.id}"
-                contractScheduleAuditDao.insertAuditLog(
-                    ContractScheduleAuditLogEntity(
-                        auditKey = "AUDIT:$scheduleKey:LEGACY_RENEW:$now",
-                        scheduleId = null,
-                        tenantId = updated.id,
-                        scheduleKey = scheduleKey,
-                        actionType = "MODIFY_OR_RENEW",
-                        reason = "Contract renewed via AqarPlus",
-                        previousValuesSummary = "cycle=${prevTenant.cycleEnum.name},rentHalalas=$prevRentHalalas,end=$prevEndIso,totalHalalas=0",
-                        newValuesSummary = "cycle=${updated.cycleEnum.name},rentHalalas=$newRentHalalas,end=$newEndIso,totalHalalas=0",
-                        recalculatedInstallmentsCount = 0,
-                        preservedPaidCount = 0,
-                        preservedPartialCount = 0,
-                        cancelledInstallmentsCount = 0,
-                        createdAtMillis = now
+                } else {
+                    val prevEndDate = RiyadhDate.fromEpochMillis(prevTenant.leaseEndMillis)
+                    val newEndDate = RiyadhDate.fromEpochMillis(newEndMillis)
+                    val prevEndIso = prevEndDate.toIsoDate()
+                    val newEndIso = newEndDate.toIsoDate()
+                    val prevRentHalalas = MoneyHalala.toHalalas(prevTenant.rentAmount.coerceAtLeast(0.0))
+                    val newRentHalalas = MoneyHalala.toHalalas(newRentAmount)
+                    val scheduleKey = "TENANT_${updated.id}"
+                    val nextPlanSeq = (paymentScheduleDao.getMaxPlanSequenceOnce() + 1).coerceAtLeast(1)
+                    val anchorDay = RiyadhDate.fromEpochMillis(prevTenant.leaseStartMillis).dayOfMonth
+                    val scheduleId = paymentScheduleDao.insertSchedule(
+                        PaymentScheduleEntity(
+                            scheduleKey = scheduleKey,
+                            planSequence = nextPlanSeq,
+                            tenantId = updated.id,
+                            propertyId = updated.propertyId ?: unit?.propertyId,
+                            unitId = updated.unitId,
+                            cycle = updated.cycleEnum.name,
+                            leaseStartMillis = prevTenant.leaseStartMillis,
+                            leaseEndMillis = newEndMillis,
+                            baseAmountHalalas = newRentHalalas,
+                            amountMode = if (updated.cycleEnum == PaymentCycle.CUSTOM) {
+                                ScheduleAmountMode.TOTAL_CONTRACT.name
+                            } else {
+                                ScheduleAmountMode.PER_INSTALLMENT.name
+                            },
+                            anchorDayOfMonth = anchorDay,
+                            totalScheduledHalalas = 0L,
+                            isActive = true,
+                            version = 1,
+                            createdAtMillis = now,
+                            updatedAtMillis = now
+                        )
                     )
-                )
+
+                    val historicalRentPayments = existingPaymentsSnapshot
+                        .filter { it.categoryEnum == PaymentCategory.RENT }
+                        .sortedWith(compareBy({ it.dueDateMillis }, { it.id }))
+                    var nextPeriodIdx = 1
+                    var preservedPaid = 0
+                    val occupiedRentDates = mutableSetOf<RiyadhDate>()
+
+                    for (histPay in historicalRentPayments) {
+                        val dueDate = RiyadhDate.fromEpochMillis(histPay.dueDateMillis)
+                        occupiedRentDates.add(dueDate)
+                        val expHalalas = MoneyHalala.toHalalas(histPay.amount.coerceAtLeast(0.0)).coerceAtLeast(1L)
+                        val isPaid = histPay.statusEnum == PaymentStatus.PAID
+                        if (isPaid) preservedPaid++
+                        val histInstDraft = ScheduledInstallmentEntity(
+                            installmentKey = InstallmentScheduleGenerator.buildInstallmentKey(
+                                scheduleKey = scheduleKey,
+                                category = PaymentCategory.RENT,
+                                periodIndex = nextPeriodIdx,
+                                dueDate = dueDate
+                            ),
+                            scheduleId = scheduleId,
+                            scheduleKey = scheduleKey,
+                            tenantId = updated.id,
+                            propertyId = updated.propertyId ?: unit?.propertyId,
+                            unitId = updated.unitId,
+                            tenantNameSnapshot = updated.fullName,
+                            propertyNameSnapshot = propName,
+                            unitNumberSnapshot = unitNum,
+                            periodIndex = nextPeriodIdx,
+                            category = PaymentCategory.RENT.name,
+                            title = histPay.notes.ifBlank { if (isEn) "Installment #$nextPeriodIdx" else "دفعة إيجار #$nextPeriodIdx" },
+                            dueDateIso = dueDate.toIsoDate(),
+                            dueDateMillis = dueDate.toStartOfDayMillis(),
+                            periodStartMillis = dueDate.toStartOfDayMillis(),
+                            periodEndMillis = dueDate.toEndOfDayMillis(),
+                            expectedHalalas = expHalalas,
+                            collectedHalalas = if (isPaid) expHalalas else 0L,
+                            status = if (isPaid) InstallmentStatus.PAID.name else InstallmentStatusAutoUpdater.resolveInitialStatus(dueDate, today).name,
+                            approvalState = InstallmentApprovalState.CONFIRMED.name,
+                            originType = InstallmentOriginType.LEGACY_PAYMENT.name,
+                            legacyPaymentId = histPay.id,
+                            isHistorical = dueDate < today,
+                            createdAtMillis = now,
+                            updatedAtMillis = now
+                        )
+                        val insertedHistInstId = scheduledInstallmentDao.insertInstallment(histInstDraft)
+                        paymentDao.updatePayment(
+                            histPay.copy(
+                                scheduleId = scheduleId,
+                                installmentId = insertedHistInstId,
+                                installmentCode = "$nextPlanSeq/$nextPeriodIdx"
+                            )
+                        )
+                        nextPeriodIdx++
+                    }
+
+                    var generatedRenewalCount = 0
+                    val renewalStartDate = prevEndDate.plusDays(1).let { if (it <= newEndDate) it else newEndDate }
+                    if (updated.cycleEnum == PaymentCycle.CUSTOM) {
+                        if (newEndMillis > prevTenant.leaseEndMillis && newRentHalalas > 0L && renewalStartDate !in occupiedRentDates) {
+                            val title = if (isEn) "Contract Renewal Installment" else "دفعة تجديد العقد"
+                            val instDraft = ScheduledInstallmentEntity(
+                                installmentKey = InstallmentScheduleGenerator.buildInstallmentKey(
+                                    scheduleKey = scheduleKey,
+                                    category = PaymentCategory.RENT,
+                                    periodIndex = nextPeriodIdx,
+                                    dueDate = renewalStartDate
+                                ),
+                                scheduleId = scheduleId,
+                                scheduleKey = scheduleKey,
+                                tenantId = updated.id,
+                                propertyId = updated.propertyId ?: unit?.propertyId,
+                                unitId = updated.unitId,
+                                tenantNameSnapshot = updated.fullName,
+                                propertyNameSnapshot = propName,
+                                unitNumberSnapshot = unitNum,
+                                periodIndex = nextPeriodIdx,
+                                category = PaymentCategory.RENT.name,
+                                title = title,
+                                dueDateIso = renewalStartDate.toIsoDate(),
+                                dueDateMillis = renewalStartDate.toStartOfDayMillis(),
+                                periodStartMillis = renewalStartDate.toStartOfDayMillis(),
+                                periodEndMillis = newEndDate.toEndOfDayMillis(),
+                                expectedHalalas = newRentHalalas,
+                                status = InstallmentStatusAutoUpdater.resolveInitialStatus(renewalStartDate, today).name,
+                                approvalState = InstallmentApprovalState.CONFIRMED.name,
+                                originType = InstallmentOriginType.LEGACY_CUSTOM_SCHEDULE.name,
+                                isHistorical = renewalStartDate < today,
+                                notes = title,
+                                createdAtMillis = now,
+                                updatedAtMillis = now
+                            )
+                            val instId = scheduledInstallmentDao.insertInstallment(instDraft)
+                            customScheduleDao.insertAll(
+                                listOf(
+                                    CustomScheduleItemEntity(
+                                        tenantId = updated.id,
+                                        dueDateMillis = renewalStartDate.toStartOfDayMillis() + 12 * 3_600_000L,
+                                        amount = newRentAmount,
+                                        label = title
+                                    )
+                                )
+                            )
+                            ensureRentPaymentForInstallmentLocked(instDraft.copy(id = instId), scheduleId, nextPlanSeq)
+                            generatedRenewalCount = 1
+                        }
+                    } else if (newRentHalalas > 0L && renewalStartDate <= newEndDate) {
+                        val renewalPlan = InstallmentScheduleGenerator.generate(
+                            ScheduleGenerationRequest(
+                                scheduleKey = scheduleKey,
+                                tenantId = updated.id,
+                                propertyId = updated.propertyId ?: unit?.propertyId,
+                                unitId = updated.unitId,
+                                tenantNameSnapshot = updated.fullName,
+                                propertyNameSnapshot = propName,
+                                unitNumberSnapshot = unitNum,
+                                leaseStartMillis = renewalStartDate.toStartOfDayMillis(),
+                                leaseEndMillis = newEndMillis,
+                                cycle = updated.cycleEnum,
+                                amountHalalas = newRentHalalas,
+                                amountMode = ScheduleAmountMode.PER_INSTALLMENT,
+                                partialFinalPolicy = PartialFinalInstallmentPolicy.INCLUDE_FULL_PERIOD,
+                                firstDueDateMillis = renewalStartDate.toStartOfDayMillis(),
+                                allowHistoricalDates = true,
+                                languageCode = languageCode,
+                                today = today
+                            )
+                        )
+                        for (rec in renewalPlan.installments.filter { it.category == PaymentCategory.RENT }) {
+                            if (rec.dueDate in occupiedRentDates) continue
+                            val idx = nextPeriodIdx++
+                            val key = InstallmentScheduleGenerator.buildInstallmentKey(scheduleKey, PaymentCategory.RENT, idx, rec.dueDate)
+                            val draft = rec.copy(
+                                scheduleId = scheduleId,
+                                scheduleKey = scheduleKey,
+                                periodIndex = idx,
+                                installmentKey = key
+                            ).toEntity(resolvedScheduleId = scheduleId, updatedAtMillis = now)
+                            val insertedId = scheduledInstallmentDao.insertInstallment(draft)
+                            ensureRentPaymentForInstallmentLocked(draft.copy(id = insertedId), scheduleId, nextPlanSeq)
+                            generatedRenewalCount++
+                        }
+                    }
+
+                    val refreshedSchedule = recalculateScheduleTotalLocked(scheduleId, now)
+                    linkTenantPaymentsToScheduleInstallmentsLocked(
+                        tenantId = updated.id,
+                        scheduleId = scheduleId,
+                        planSequence = nextPlanSeq,
+                        installments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(scheduleId)
+                    )
+                    contractScheduleAuditDao.insertAuditLog(
+                        ContractScheduleAuditLogEntity(
+                            auditKey = "AUDIT:$scheduleKey:LEGACY_RENEW:$now",
+                            scheduleId = scheduleId,
+                            tenantId = updated.id,
+                            scheduleKey = scheduleKey,
+                            actionType = "MODIFY_OR_RENEW",
+                            reason = "Contract renewed via AqarPlus",
+                            previousValuesSummary = "cycle=${prevTenant.cycleEnum.name},rentHalalas=$prevRentHalalas,end=$prevEndIso,totalHalalas=0",
+                            newValuesSummary = "cycle=${updated.cycleEnum.name},rentHalalas=$newRentHalalas,end=$newEndIso,totalHalalas=${refreshedSchedule?.totalScheduledHalalas ?: 0L}",
+                            recalculatedInstallmentsCount = generatedRenewalCount,
+                            preservedPaidCount = preservedPaid,
+                            preservedPartialCount = 0,
+                            cancelledInstallmentsCount = 0,
+                            createdAtMillis = now
+                        )
+                    )
+                }
             }
         }
+
+    sealed class TenantDeleteResult {
+        data class Deleted(val cancelledNotificationPrefixes: List<String>) : TenantDeleteResult()
+        data class Blocked(val reasonAr: String, val reasonEn: String) : TenantDeleteResult()
     }
 
     suspend fun deleteTenant(tenant: TenantEntity) {
-        deleteTenantCollectingNotificationPrefixes(tenant)
+        deleteTenantResult(tenant)
     }
 
     suspend fun deleteTenantCollectingNotificationPrefixes(tenant: TenantEntity): List<String> {
+        return when (val result = deleteTenantResult(tenant)) {
+            is TenantDeleteResult.Deleted -> result.cancelledNotificationPrefixes
+            is TenantDeleteResult.Blocked -> emptyList()
+        }
+    }
+
+    suspend fun deleteTenantResult(tenant: TenantEntity): TenantDeleteResult {
         return database.withTransaction {
+            val tenantPayments = paymentDao.getPaymentsForTenantOnce(tenant.id)
+            val tenantPaymentIds = tenantPayments.map { it.id }.toSet()
+            val tenantInstallments = scheduledInstallmentDao.getInstallmentsForTenantOnce(tenant.id)
+            val tenantInstallmentIds = tenantInstallments.map { it.id }.toSet()
+
+            val hasCollections = paymentCollectionDao.getAllCollectionsOnce().any { tx ->
+                tx.tenantId == tenant.id ||
+                    (tx.installmentId != null && tx.installmentId in tenantInstallmentIds) ||
+                    (tx.legacyPaymentId != null && tx.legacyPaymentId in tenantPaymentIds)
+            }
+            val hasPaidReceipts = tenantPayments.any {
+                it.statusEnum == PaymentStatus.PAID || it.statusEnum == PaymentStatus.REVERSED
+            }
+            val hasCollectedOrPaidInstallments = tenantInstallments.any {
+                it.collectedHalalas > 0L ||
+                    it.status == InstallmentStatus.PAID.name ||
+                    it.status == InstallmentStatus.PARTIALLY_PAID.name
+            }
+            val hasLegalActions = legalActionDao.getAllLegalActionsOnce().any { it.tenantId == tenant.id }
+
+            if (hasCollections || hasPaidReceipts || hasCollectedOrPaidInstallments || hasLegalActions) {
+                return@withTransaction TenantDeleteResult.Blocked(
+                    reasonAr = "لا يمكن حذف المستأجر نهائياً لوجود تحصيلات أو سندات مدفوعة أو إجراءات قانونية مرتبطة به. استخدم الأرشفة أو الإخلاء لحفظ السجل المالي.",
+                    reasonEn = "Cannot permanently delete tenant because collection records, paid receipts, or legal actions exist. Use Archive / Vacate to preserve financial history."
+                )
+            }
+
             val prefixes = mutableListOf(
                 "contract_${tenant.id}_",
                 "contract_expired_${tenant.id}_"
@@ -1271,8 +1707,8 @@ class PropertyRepository(
                 leaseGroupDao.deleteLeaseGroup(group)
             }
 
-            paymentDao.getPaymentsForTenantOnce(tenant.id)
-                .filter { it.statusEnum != PaymentStatus.PAID }
+            tenantPayments
+                .filter { it.isUnpaidOpen }
                 .forEach { pay ->
                     prefixes.add("pay_upcoming_${pay.id}_")
                     prefixes.add("pay_due_${pay.id}_")
@@ -1281,7 +1717,6 @@ class PropertyRepository(
             paymentDao.deleteUnpaidForTenant(tenant.id)
             paymentDao.clearTenantReference(tenant.id)
 
-            val tenantInstallments = scheduledInstallmentDao.getInstallmentsForTenantOnce(tenant.id)
             for (inst in tenantInstallments) {
                 val txCount = paymentCollectionDao.countAnyForInstallmentOnce(inst.id)
                 if (inst.collectedHalalas == 0L && inst.status != InstallmentStatus.PAID.name && txCount == 0) {
@@ -1293,6 +1728,11 @@ class PropertyRepository(
                     )
                 }
             }
+            paymentScheduleDao.getSchedulesForTenantOnce(tenant.id).forEach { schedule ->
+                if (paymentScheduleDao.countInstallmentsForScheduleOnce(schedule.id) == 0) {
+                    paymentScheduleDao.deleteById(schedule.id)
+                }
+            }
 
             paymentCollectionDao.clearTenantReference(tenant.id)
             contractScheduleAuditDao.clearTenantReference(tenant.id)
@@ -1300,7 +1740,7 @@ class PropertyRepository(
             marketingLeadDao.clearConvertedTenantReference(tenant.id)
 
             tenantDao.deleteTenant(tenant)
-            prefixes.distinct()
+            TenantDeleteResult.Deleted(prefixes.distinct())
         }
     }
 
@@ -1310,14 +1750,32 @@ class PropertyRepository(
         applyCancellationFee: Boolean,
         languageCode: String = "ar"
     ) {
+        vacateTenantUnitCollectingNotificationPrefixes(tenant, reason, applyCancellationFee, languageCode)
+    }
+
+    suspend fun vacateTenantUnitCollectingNotificationPrefixes(
+        tenant: TenantEntity,
+        reason: String,
+        applyCancellationFee: Boolean,
+        languageCode: String = "ar"
+    ): List<String> {
         val isEn = languageCode == "en"
-        database.withTransaction {
+        return database.withTransaction {
+            val now = System.currentTimeMillis()
+            val todayRiyadh = RiyadhDate.fromEpochMillis(now)
+            val cleanReason = reason.trim()
+            val currentTenant = tenantDao.getTenantById(tenant.id) ?: tenant
+            val prefixes = mutableListOf(
+                "contract_${currentTenant.id}_",
+                "contract_expired_${currentTenant.id}_"
+            )
+
             val otherActiveUnitIds = tenantDao.getAllTenantsOnce()
                 .asSequence()
-                .filter { it.id != tenant.id && it.isActive }
+                .filter { it.id != currentTenant.id && it.isActive }
                 .flatMap { it.allUnitIds.asSequence() }
                 .toSet()
-            tenant.allUnitIds.forEach { unitId ->
+            currentTenant.allUnitIds.forEach { unitId ->
                 if (unitId !in otherActiveUnitIds) {
                     val unit = unitDao.getUnitById(unitId)
                     if (unit != null && unit.statusEnum == UnitStatus.OCCUPIED) {
@@ -1326,53 +1784,67 @@ class PropertyRepository(
                 }
             }
             tenantDao.updateTenant(
-                tenant.copy(
+                currentTenant.copy(
                     isActive = false,
-                    evictionReason = reason.trim(),
-                    evictedAtMillis = System.currentTimeMillis(),
-                    isManuallyEdited = tenant.isManuallyEdited || tenant.sourceSystem == "MICROSOFT_TODO"
+                    evictionReason = cleanReason,
+                    evictedAtMillis = now,
+                    isManuallyEdited = currentTenant.isManuallyEdited || currentTenant.sourceSystem == "MICROSOFT_TODO"
                 )
             )
-            val insertedPenaltyPaymentId = if (applyCancellationFee && tenant.earlyCancellationFee > 0.0) {
-                val unit = tenant.unitId?.let { unitDao.getUnitById(it) }
+
+            val tenantPaymentsBefore = paymentDao.getPaymentsForTenantOnce(currentTenant.id)
+            val existingUnpaidCancellationFee = tenantPaymentsBefore.firstOrNull {
+                it.categoryEnum == PaymentCategory.CANCELLATION_FEE && it.isUnpaidOpen
+            }
+            val insertedPenaltyPaymentId = if (applyCancellationFee &&
+                currentTenant.earlyCancellationFee > 0.0 &&
+                existingUnpaidCancellationFee == null
+            ) {
+                val unit = currentTenant.unitId?.let { unitDao.getUnitById(it) }
                 paymentDao.insertPayment(
                     PaymentEntity(
                         receiptNumber = generateReceiptNumber("PEN"),
-                        tenantId = tenant.id,
-                        tenantNameSnapshot = tenant.fullName,
-                        propertyId = tenant.propertyId,
-                        unitId = tenant.unitId,
+                        tenantId = currentTenant.id,
+                        tenantNameSnapshot = currentTenant.fullName,
+                        propertyId = currentTenant.propertyId,
+                        unitId = currentTenant.unitId,
                         unitNumberSnapshot = unit?.unitNumber ?: "",
                         category = PaymentCategory.CANCELLATION_FEE.name,
-                        amount = tenant.earlyCancellationFee,
-                        dueDateMillis = System.currentTimeMillis(),
+                        amount = currentTenant.earlyCancellationFee,
+                        dueDateMillis = now,
                         status = PaymentStatus.PENDING.name,
                         notes = if (isEn) {
-                            if (reason.isNotBlank()) "Early cancellation fee - Reason: ${reason.trim()}" else "Early contract cancellation penalty"
+                            if (cleanReason.isNotBlank()) "Early cancellation fee - Reason: $cleanReason" else "Early contract cancellation penalty"
                         } else {
-                            if (reason.isNotBlank()) "رسوم إلغاء مبكر - سبب الإخلاء: ${reason.trim()}" else "شرط جزائي / رسوم إلغاء مبكر للعقد"
+                            if (cleanReason.isNotBlank()) "رسوم إلغاء مبكر - سبب الإخلاء: $cleanReason" else "شرط جزائي / رسوم إلغاء مبكر للعقد"
                         }
                     )
                 )
-            } else null
+            } else {
+                existingUnpaidCancellationFee?.id
+            }
 
-            val existingSchedules = paymentScheduleDao.getSchedulesForTenantOnce(tenant.id)
+            val existingSchedules = paymentScheduleDao.getSchedulesForTenantOnce(currentTenant.id)
             val targetSchedule = existingSchedules.firstOrNull { it.isActive } ?: existingSchedules.firstOrNull()
             if (targetSchedule != null) {
                 val existingInstallments = scheduledInstallmentDao.getInstallmentsForScheduleOnce(targetSchedule.id)
-                val unit = tenant.unitId?.let { unitDao.getUnitById(it) }
-                val prop = (tenant.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
-                val feeHalalas = if (applyCancellationFee && tenant.earlyCancellationFee > 0.0) {
-                    MoneyHalala.toHalalas(tenant.earlyCancellationFee)
+                val unit = currentTenant.unitId?.let { unitDao.getUnitById(it) }
+                val prop = (currentTenant.propertyId ?: unit?.propertyId)?.let { propertyDao.getPropertyById(it) }
+                val hasActivePenaltyInst = existingInstallments.any {
+                    it.category == PaymentCategory.CANCELLATION_FEE.name &&
+                        it.status != InstallmentStatus.CANCELLED.name &&
+                        it.status != InstallmentStatus.PAID.name
+                }
+                val feeHalalas = if (applyCancellationFee && currentTenant.earlyCancellationFee > 0.0 && !hasActivePenaltyInst) {
+                    MoneyHalala.toHalalas(currentTenant.earlyCancellationFee)
                 } else 0L
-                val now = System.currentTimeMillis()
                 val outcome = ContractScheduleLifecycleEngine.terminateSchedule(
                     existingSchedule = targetSchedule.toDomain(),
                     existingInstallments = existingInstallments.map { it.toDomain() },
-                    terminationDate = RiyadhDate.fromEpochMillis(now),
-                    reason = reason,
+                    terminationDate = todayRiyadh,
+                    reason = cleanReason,
                     cancellationFeeHalalas = feeHalalas,
-                    tenantNameSnapshot = tenant.fullName,
+                    tenantNameSnapshot = currentTenant.fullName,
                     propertyNameSnapshot = prop?.name ?: "",
                     unitNumberSnapshot = unit?.unitNumber ?: "",
                     languageCode = languageCode,
@@ -1388,7 +1860,7 @@ class PropertyRepository(
                         if (existingInst != null) {
                             scheduledInstallmentDao.updateInstallment(
                                 rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
-                                    .copy(id = existingInst.id)
+                                    .copy(id = existingInst.id, legacyPaymentId = existingInst.legacyPaymentId)
                             )
                         } else {
                             val withLegacyId = if (rec.category == PaymentCategory.CANCELLATION_FEE && insertedPenaltyPaymentId != null) {
@@ -1402,13 +1874,54 @@ class PropertyRepository(
                     contractScheduleAuditDao.insertAuditLog(outcome.auditEntry.toEntity(resolvedScheduleId = targetSchedule.id))
                 }
             }
+
+            // Cancel ONLY future uncollected RENT PaymentEntity rows (preserving pre-eviction overdue arrears,
+            // PAID receipts, partial collection receipts, DEBT remainders, and fee/penalty claims).
+            val installmentsById = scheduledInstallmentDao.getInstallmentsForTenantOnce(currentTenant.id).associateBy { it.id }
+            val allCollections = paymentCollectionDao.getAllCollectionsOnce()
+            val legalLinkedPaymentIds = legalActionDao.getAllLegalActionsOnce()
+                .flatMap { it.linkedPaymentIds }
+                .toSet()
+            val paymentsToEvaluate = paymentDao.getPaymentsForTenantOnce(currentTenant.id)
+            for (pay in paymentsToEvaluate) {
+                val isFutureRent = pay.categoryEnum == PaymentCategory.RENT &&
+                    pay.isUnpaidOpen &&
+                    pay.statusEnum != PaymentStatus.OVERDUE &&
+                    RiyadhDate.fromEpochMillis(pay.dueDateMillis) > todayRiyadh
+                if (!isFutureRent) continue
+
+                val linkedInst = pay.installmentId?.let { installmentsById[it] }
+                    ?: installmentsById.values.firstOrNull { it.legacyPaymentId == pay.id }
+                val instHasCollections = linkedInst != null && (
+                    linkedInst.collectedHalalas > 0L ||
+                        linkedInst.status == InstallmentStatus.PAID.name ||
+                        linkedInst.status == InstallmentStatus.PARTIALLY_PAID.name ||
+                        linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name ||
+                        allCollections.any { it.installmentId == linkedInst.id }
+                    )
+                val payHasCollections = allCollections.any { it.legacyPaymentId == pay.id }
+                val payInLegalAction = pay.id in legalLinkedPaymentIds
+                if (!instHasCollections && !payHasCollections && !payInLegalAction) {
+                    prefixes.add("pay_upcoming_${pay.id}_")
+                    prefixes.add("pay_due_${pay.id}_")
+                    prefixes.add("pay_overdue_${pay.id}_")
+                    scheduledInstallmentDao.clearLegacyPaymentReference(pay.id)
+                    paymentDao.deletePayment(pay)
+                }
+            }
+
+            prefixes.distinct()
         }
     }
 
     suspend fun terminateContractWithPenalty(
         tenant: TenantEntity,
-        applyCancellationFee: Boolean
-    ) = vacateTenantUnit(tenant, "", applyCancellationFee)
+        applyCancellationFee: Boolean,
+        reason: String = "",
+        languageCode: String = "ar"
+    ) {
+        vacateTenantUnitCollectingNotificationPrefixes(tenant, reason, applyCancellationFee, languageCode)
+    }
 
     private suspend fun resolveCurrentIssuerNameLocked(): String {
         val currentUser = userAccountDao.getCurrentUserOnce()?.fullName?.trim().orEmpty()
@@ -1458,6 +1971,21 @@ class PropertyRepository(
                 syncLegacyPaidPaymentIntoV14Locked(current)
                 return@withTransaction
             }
+            val linkedInst = current.installmentId?.let { scheduledInstallmentDao.getByIdOnce(it) }
+                ?: if (current.id > 0L) {
+                    current.tenantId?.let { tid ->
+                        scheduledInstallmentDao.getInstallmentsForTenantOnce(tid)
+                            .firstOrNull { it.legacyPaymentId == current.id }
+                    }
+                } else null
+            if (linkedInst != null &&
+                linkedInst.status != InstallmentStatus.CANCELLED.name &&
+                linkedInst.approvalState != InstallmentApprovalState.CONFIRMED.name
+            ) {
+                throw IllegalStateException(
+                    "لا يمكن التحصيل على قسط غير معتمد بانتظار المراجعة (${linkedInst.installmentKey}). يرجى اعتماده أولاً."
+                )
+            }
             val issuer = if (current.issuedByName.isBlank()) resolveCurrentIssuerNameLocked() else current.issuedByName
             val updated = current.copy(
                 status = PaymentStatus.PAID.name,
@@ -1493,7 +2021,7 @@ class PropertyRepository(
                 .sortedWith(compareBy<PaymentEntity> { it.dueDateMillis }.thenBy { it.id })
 
             require(resolvedAll.isNotEmpty()) { "At least one payment is required for confirmation." }
-            val unpaidSources = resolvedAll.filter { it.statusEnum != PaymentStatus.PAID }
+            val unpaidSources = resolvedAll.filter { it.isUnpaidOpen }
             if (unpaidSources.isEmpty()) {
                 return@withTransaction UnifiedPaymentConfirmationResult(
                     paidReceipt = resolvedAll.first(),
@@ -1502,6 +2030,29 @@ class PropertyRepository(
                 )
             }
             val resolvedSources = unpaidSources
+
+            val allInstallmentsSnapshot = scheduledInstallmentDao.getAllInstallmentsOnce()
+            val allInstallmentsById = allInstallmentsSnapshot.associateBy { it.id }
+            val blockingPendingReview = resolvedSources.firstNotNullOfOrNull { src ->
+                val direct = src.installmentId?.let { allInstallmentsById[it] }
+                val byLegacy = if (src.id > 0L) {
+                    allInstallmentsSnapshot.firstOrNull { it.legacyPaymentId == src.id }
+                } else null
+                val candidate = direct ?: byLegacy
+                candidate?.takeIf {
+                    it.status != InstallmentStatus.CANCELLED.name &&
+                        it.approvalState != InstallmentApprovalState.CONFIRMED.name
+                }
+            }
+            if (blockingPendingReview != null) {
+                throw IllegalStateException(
+                    if (languageCode == "en") {
+                        "Cannot collect payment for an unapproved (pending review) installment (${blockingPendingReview.installmentKey}). Please confirm it first."
+                    } else {
+                        "لا يمكن التحصيل على قسط غير معتمد بانتظار المراجعة (${blockingPendingReview.installmentKey}). يرجى اعتماده أولاً."
+                    }
+                )
+            }
 
             val isEn = languageCode == "en"
             val now = System.currentTimeMillis()
@@ -1575,9 +2126,9 @@ class PropertyRepository(
             }
             if (remainingDebt > 0.0) {
                 mergedNoteParts += if (isEn) {
-                    "Partial payment: Total ${fmtPlain(grandTotal)} • Paid ${fmtPlain(effectivePaid)} • Remaining debt ${fmtPlain(remainingDebt)}"
+                    "Partial payment: Total ${fmtPlain(grandTotal)} • Paid ${fmtPlain(effectivePaid)} • Remaining balance ${fmtPlain(remainingDebt)}"
                 } else {
-                    "دفع جزئي: الإجمالي ${fmtPlain(grandTotal)} • المدفوع ${fmtPlain(effectivePaid)} • المتبقي مديونية ${fmtPlain(remainingDebt)}"
+                    "دفع جزئي: الإجمالي ${fmtPlain(grandTotal)} • المدفوع ${fmtPlain(effectivePaid)} • المتبقي على السند ${fmtPlain(remainingDebt)}"
                 }
             }
             val cleanUserNotes = userNotes.trim()
@@ -1658,95 +2209,126 @@ class PropertyRepository(
             } else ""
             val issuerName = primary.issuedByName.ifBlank { resolveCurrentIssuerNameLocked() }
 
-            val updatedPrimary = primary.copy(
-                receiptNumber = unifiedReceiptNumber,
-                tenantId = singleTenantId,
-                tenantNameSnapshot = tenantSnapshot,
-                propertyNameSnapshot = propertySnapshot,
-                unitId = unifiedUnitId,
-                unitNumberSnapshot = unitSnapshot,
-                category = unifiedCategory,
-                amount = effectivePaid,
-                paidDateMillis = now,
-                status = PaymentStatus.PAID.name,
-                paymentMethod = paymentMethod.name,
-                notes = combinedNotes,
-                isManuallyEdited = primary.isManuallyEdited || primary.sourceSystem == "MICROSOFT_TODO",
-                scheduleId = resolvedScheduleId,
-                installmentId = resolvedInstallmentId,
-                installmentCode = resolvedInstallmentCode,
-                issuedByName = issuerName
-            )
-            val savedReceipt = if (updatedPrimary.id == 0L) {
-                val newId = paymentDao.insertPayment(updatedPrimary)
-                updatedPrimary.copy(id = newId)
-            } else {
-                paymentDao.updatePayment(updatedPrimary)
-                updatedPrimary
-            }
-
+            val deletedMergedIds = resolvedSources.drop(1).mapNotNull { it.id.takeIf { id -> id != 0L } }.toSet()
             resolvedSources.drop(1).forEach { extraSource ->
                 if (extraSource.id != 0L) {
+                    scheduledInstallmentDao.clearLegacyPaymentReference(extraSource.id)
                     paymentDao.deletePayment(extraSource)
                 }
             }
+            stripDeletedPaymentIdsFromLegalActionsLocked(deletedMergedIds)
 
-            syncUnifiedPaymentIntoV14Locked(
-                savedReceipt = savedReceipt,
-                settledSources = resolvedSources,
-                effectivePaid = effectivePaid
-            )
-
-            val createdDebt = if (remainingDebt > 0.0) {
-                val todayStart = RiyadhDate.today().toStartOfDayMillis()
-                val debtStatus = if (primary.dueDateMillis < todayStart) {
-                    PaymentStatus.OVERDUE.name
-                } else {
-                    PaymentStatus.PENDING.name
-                }
-                val debtNotes = buildString {
-                    append(
-                        if (isEn) {
-                            "Remaining balance from receipt $unifiedReceiptNumber (Total ${fmtPlain(grandTotal)}, Paid ${fmtPlain(effectivePaid)})"
-                        } else {
-                            "مديونية متبقية من الإيصال $unifiedReceiptNumber (الإجمالي ${fmtPlain(grandTotal)}، المدفوع ${fmtPlain(effectivePaid)})"
-                        }
-                    )
-                    if (cleanUserNotes.isNotBlank()) {
-                        append("\n")
+            val savedReceipt = if (remainingDebt > 0.0) {
+                // P0 Decision 1: Partial payment remains on the original installment/claim without creating PaymentCategory.DEBT.
+                val remainingStatus = resolveUnpaidPaymentStatus(primary.dueDateMillis, now)
+                val remainingNotes = buildString {
+                    append(primary.notes.trim())
+                    if (cleanUserNotes.isNotBlank() && !primary.notes.contains(cleanUserNotes)) {
+                        if (isNotEmpty()) append("\n")
                         append(cleanUserNotes)
                     }
                 }
-                val debtDraft = PaymentEntity(
-                    receiptNumber = generateReceiptNumber("DEBT"),
+                val openPrimaryDraft = primary.copy(
+                    receiptNumber = primary.receiptNumber.ifBlank { unifiedReceiptNumber },
                     tenantId = singleTenantId,
                     tenantNameSnapshot = tenantSnapshot,
-                    propertyId = primary.propertyId,
-                    propertyNameSnapshot = primary.propertyNameSnapshot,
-                    unitId = primary.unitId,
-                    unitNumberSnapshot = primary.unitNumberSnapshot,
-                    category = PaymentCategory.DEBT.name,
+                    propertyNameSnapshot = propertySnapshot,
+                    unitId = unifiedUnitId,
+                    unitNumberSnapshot = unitSnapshot,
+                    category = unifiedCategory,
                     amount = remainingDebt,
-                    dueDateMillis = primary.dueDateMillis,
                     paidDateMillis = null,
-                    status = debtStatus,
+                    status = remainingStatus.name,
                     paymentMethod = paymentMethod.name,
-                    notes = debtNotes,
-                    createdAt = now,
+                    notes = remainingNotes,
+                    isManuallyEdited = primary.isManuallyEdited || primary.sourceSystem == "MICROSOFT_TODO",
                     scheduleId = resolvedScheduleId,
                     installmentId = resolvedInstallmentId,
                     installmentCode = resolvedInstallmentCode,
                     issuedByName = issuerName
                 )
-                val debtId = paymentDao.insertPayment(debtDraft)
-                debtDraft.copy(id = debtId)
+                val persistedOpenPrimary = if (openPrimaryDraft.id == 0L) {
+                    val openId = paymentDao.insertPayment(openPrimaryDraft)
+                    openPrimaryDraft.copy(id = openId)
+                } else {
+                    paymentDao.updatePayment(openPrimaryDraft)
+                    openPrimaryDraft
+                }
+
+                val partialReceiptNumber = generateReceiptNumber("REC")
+                val partialReceiptDraft = PaymentEntity(
+                    receiptNumber = partialReceiptNumber,
+                    tenantId = singleTenantId,
+                    tenantNameSnapshot = tenantSnapshot,
+                    propertyId = primary.propertyId,
+                    propertyNameSnapshot = propertySnapshot,
+                    unitId = unifiedUnitId,
+                    unitNumberSnapshot = unitSnapshot,
+                    category = unifiedCategory,
+                    amount = effectivePaid,
+                    dueDateMillis = primary.dueDateMillis,
+                    paidDateMillis = now,
+                    status = PaymentStatus.PAID.name,
+                    paymentMethod = paymentMethod.name,
+                    notes = combinedNotes,
+                    createdAt = now,
+                    sourceSystem = "PARTIAL_RECEIPT",
+                    sourceTaskId = persistedOpenPrimary.id.toString(),
+                    sourceKey = "PARTIAL_${persistedOpenPrimary.id}_${now}_$partialReceiptNumber",
+                    isManuallyEdited = primary.isManuallyEdited || primary.sourceSystem == "MICROSOFT_TODO",
+                    scheduleId = resolvedScheduleId,
+                    installmentId = resolvedInstallmentId,
+                    installmentCode = resolvedInstallmentCode,
+                    issuedByName = issuerName
+                )
+                val newReceiptId = paymentDao.insertPayment(partialReceiptDraft)
+                val receiptEntity = partialReceiptDraft.copy(id = newReceiptId)
+
+                syncUnifiedPaymentIntoV14Locked(
+                    savedReceipt = receiptEntity,
+                    settledSources = listOf(persistedOpenPrimary) + resolvedSources.drop(1),
+                    effectivePaid = effectivePaid
+                )
+                receiptEntity
             } else {
-                null
+                val updatedPrimary = primary.copy(
+                    receiptNumber = unifiedReceiptNumber,
+                    tenantId = singleTenantId,
+                    tenantNameSnapshot = tenantSnapshot,
+                    propertyNameSnapshot = propertySnapshot,
+                    unitId = unifiedUnitId,
+                    unitNumberSnapshot = unitSnapshot,
+                    category = unifiedCategory,
+                    amount = effectivePaid,
+                    paidDateMillis = now,
+                    status = PaymentStatus.PAID.name,
+                    paymentMethod = paymentMethod.name,
+                    notes = combinedNotes,
+                    isManuallyEdited = primary.isManuallyEdited || primary.sourceSystem == "MICROSOFT_TODO",
+                    scheduleId = resolvedScheduleId,
+                    installmentId = resolvedInstallmentId,
+                    installmentCode = resolvedInstallmentCode,
+                    issuedByName = issuerName
+                )
+                val receiptEntity = if (updatedPrimary.id == 0L) {
+                    val newId = paymentDao.insertPayment(updatedPrimary)
+                    updatedPrimary.copy(id = newId)
+                } else {
+                    paymentDao.updatePayment(updatedPrimary)
+                    updatedPrimary
+                }
+
+                syncUnifiedPaymentIntoV14Locked(
+                    savedReceipt = receiptEntity,
+                    settledSources = resolvedSources,
+                    effectivePaid = effectivePaid
+                )
+                receiptEntity
             }
 
             UnifiedPaymentConfirmationResult(
                 paidReceipt = savedReceipt,
-                createdDebt = createdDebt,
+                createdDebt = null,
                 settledCount = resolvedSources.size
             )
         }
@@ -1770,7 +2352,10 @@ class PropertyRepository(
                 scheduledInstallmentDao.getInstallmentsForTenantOnce(tid)
             }
                 .distinctBy { it.id }
-                .filter { it.status != InstallmentStatus.CANCELLED.name }
+                .filter {
+                    it.status != InstallmentStatus.CANCELLED.name &&
+                        it.approvalState == InstallmentApprovalState.CONFIRMED.name
+                }
                 .sortedWith(
                     compareByDescending<ScheduledInstallmentEntity> { inst ->
                         settledSources.any { it.id > 0L && inst.legacyPaymentId == it.id }
@@ -1866,19 +2451,53 @@ class PropertyRepository(
 
     suspend fun deletePayment(payment: PaymentEntity) {
         database.withTransaction {
-            val linkedCollections = paymentCollectionDao.getByLegacyPaymentIdOnce(payment.id)
+            Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+            val current = if (payment.id > 0L) {
+                paymentDao.getAllPaymentsOnce().find { it.id == payment.id }
+            } else {
+                payment
+            } ?: return@withTransaction
+            if (current.statusEnum == PaymentStatus.REVERSED) return@withTransaction
+
+            val linkedCollections = paymentCollectionDao.getByLegacyPaymentIdOnce(current.id)
             val affectedInstallmentIds = linkedCollections.mapNotNull { it.installmentId }.toMutableSet()
-            payment.installmentId?.let { affectedInstallmentIds.add(it) }
+            current.installmentId?.let { affectedInstallmentIds.add(it) }
 
-            linkedCollections.forEach { tx ->
-                paymentCollectionDao.deleteById(tx.id)
-            }
-            scheduledInstallmentDao.clearLegacyPaymentReference(payment.id)
-
-            val today = RiyadhDate.today()
             val now = System.currentTimeMillis()
+            val reversalNote = "Reversed / Cancelled receipt #${current.receiptNumber.ifBlank { current.id.toString() }}"
+            if (current.statusEnum == PaymentStatus.PAID) {
+                linkedCollections.forEach { tx ->
+                    if (tx.allocationStatus != CollectionAllocationStatus.REVERSED.name) {
+                        paymentCollectionDao.updateCollection(
+                            tx.copy(
+                                allocationStatus = CollectionAllocationStatus.REVERSED.name,
+                                notes = listOf(tx.notes.trim(), reversalNote)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("\n")
+                            )
+                        )
+                    }
+                }
+                paymentDao.updatePayment(
+                    current.copy(
+                        status = PaymentStatus.REVERSED.name,
+                        paidDateMillis = null,
+                        notes = listOf(current.notes.trim(), reversalNote)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n")
+                    )
+                )
+                scheduledInstallmentDao.clearLegacyPaymentReference(current.id)
+            } else {
+                scheduledInstallmentDao.clearLegacyPaymentReference(current.id)
+                stripDeletedPaymentIdsFromLegalActionsLocked(setOf(current.id))
+                paymentDao.deletePayment(current)
+            }
+
+            val today = RiyadhDate.today(now)
             for (instId in affectedInstallmentIds) {
                 val inst = scheduledInstallmentDao.getByIdOnce(instId) ?: continue
+                if (inst.status == InstallmentStatus.CANCELLED.name) continue
                 val newSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(instId)
                 val resolved = InstallmentStatusAutoUpdater.resolveStatus(
                     inst.toDomain().copy(collectedHalalas = newSum),
@@ -1892,9 +2511,6 @@ class PropertyRepository(
                     )
                 )
             }
-
-            stripDeletedPaymentIdsFromLegalActionsLocked(setOf(payment.id))
-            paymentDao.deletePayment(payment)
         }
     }
 
@@ -1906,7 +2522,17 @@ class PropertyRepository(
         val reversedTransactionsCount: Int,
         val updatedInstallmentsCount: Int,
         val cleanedRemainderDebtId: Long? = null,
-        val alreadyProcessed: Boolean = false
+        val alreadyProcessed: Boolean = false,
+        val rejectedUnpaidReversal: Boolean = false,
+        val reopenedClaimId: Long? = null
+    )
+
+    data class UnpaidClaimCancellationResult(
+        val paymentId: Long,
+        val cancelled: Boolean,
+        val rejected: Boolean = false,
+        val rejectionReason: String = "",
+        val cancelledInstallmentId: Long? = null
     )
 
     suspend fun revertPaymentTransaction(
@@ -1915,6 +2541,7 @@ class PropertyRepository(
         languageCode: String = "ar"
     ): PaymentReversalResult {
         return database.withTransaction {
+            Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
             val isEn = languageCode == "en"
             val now = System.currentTimeMillis()
             val cleanReason = reason.trim()
@@ -1933,9 +2560,10 @@ class PropertyRepository(
                 alreadyProcessed = true
             )
 
-            // Idempotency guard: if UI requested reversal of a PAID receipt from a stale snapshot
-            // after it was already reverted back to PENDING/OVERDUE, do NOT cancel/delete it!
-            if (payment.statusEnum == PaymentStatus.PAID && current.statusEnum != PaymentStatus.PAID) {
+            // Idempotency guard: if already REVERSED or PAID snapshot was already reverted, do nothing.
+            if (current.statusEnum == PaymentStatus.REVERSED ||
+                (payment.statusEnum == PaymentStatus.PAID && current.statusEnum != PaymentStatus.PAID)
+            ) {
                 return@withTransaction PaymentReversalResult(
                     paymentId = current.id,
                     wasPaid = false,
@@ -1944,6 +2572,19 @@ class PropertyRepository(
                     reversedTransactionsCount = 0,
                     updatedInstallmentsCount = 0,
                     alreadyProcessed = true
+                )
+            }
+
+            // Reject reversal requests on non-PAID claims before mutating collections or installments.
+            if (current.statusEnum != PaymentStatus.PAID) {
+                return@withTransaction PaymentReversalResult(
+                    paymentId = current.id,
+                    wasPaid = false,
+                    updatedPayment = current,
+                    deletedUnpaid = false,
+                    reversedTransactionsCount = 0,
+                    updatedInstallmentsCount = 0,
+                    rejectedUnpaidReversal = true
                 )
             }
 
@@ -1963,8 +2604,25 @@ class PropertyRepository(
             current.installmentId?.let { affectedInstallmentIds.add(it) }
             matchingTxs.mapNotNull { it.installmentId }.forEach { affectedInstallmentIds.add(it) }
 
+            val reversalTxNote = when {
+                isEn && cleanReason.isNotBlank() -> "Reversed: $cleanReason"
+                isEn -> "Reversed"
+                cleanReason.isNotBlank() -> "تم عكس التحصيل: $cleanReason"
+                else -> "تم عكس التحصيل"
+            }
+            var reversedTransactionsCount = 0
             for (tx in matchingTxs) {
-                paymentCollectionDao.deleteById(tx.id)
+                if (tx.allocationStatus != CollectionAllocationStatus.REVERSED.name) {
+                    paymentCollectionDao.updateCollection(
+                        tx.copy(
+                            allocationStatus = CollectionAllocationStatus.REVERSED.name,
+                            notes = listOf(tx.notes.trim(), reversalTxNote)
+                                .filter { it.isNotBlank() }
+                                .joinToString("\n")
+                        )
+                    )
+                    reversedTransactionsCount++
+                }
             }
 
             var updatedInstallmentsCount = 0
@@ -1994,117 +2652,402 @@ class PropertyRepository(
             val resolvedScheduleKey = firstAffectedInst?.scheduleKey
                 ?: current.installmentCode.ifBlank { "PAY_${current.id}" }
 
-            if (current.statusEnum == PaymentStatus.PAID) {
-                val revertedStatus = resolveUnpaidPaymentStatus(current.dueDateMillis, now)
-                val reversalAuditLine = when {
-                    isEn && cleanReason.isNotBlank() -> "Reversed / Refunded: $cleanReason"
-                    isEn -> "Reversed / Refunded"
-                    cleanReason.isNotBlank() -> "تراجع عن التحصيل / استرداد: $cleanReason"
-                    else -> "تراجع عن التحصيل / استرداد"
-                }
+            val revertedStatus = resolveUnpaidPaymentStatus(current.dueDateMillis, now)
+            val reversalAuditLine = when {
+                isEn && cleanReason.isNotBlank() -> "Reversed / Refunded: $cleanReason"
+                isEn -> "Reversed / Refunded"
+                cleanReason.isNotBlank() -> "تراجع عن التحصيل / استرداد: $cleanReason"
+                else -> "تراجع عن التحصيل / استرداد"
+            }
 
-                // If this receipt was created by a partial payment, check for an unpaid child DEBT remainder linked to this receiptNumber
-                val linkedUnpaidDebt = if (current.receiptNumber.isNotBlank()) {
-                    allPaymentsSnapshot.firstOrNull { candidate ->
-                        candidate.id != current.id &&
-                            candidate.categoryEnum == PaymentCategory.DEBT &&
-                            candidate.statusEnum != PaymentStatus.PAID &&
-                            candidate.tenantId == current.tenantId &&
-                            (
-                                candidate.notes.contains("من الإيصال ${current.receiptNumber} (") ||
-                                    candidate.notes.contains("from receipt ${current.receiptNumber} (")
-                                )
+            // Check for open unpaid parent claim (new-style partial collection model)
+            val openParentByTask = if (current.sourceSystem == "PARTIAL_RECEIPT") {
+                current.sourceTaskId.toLongOrNull()?.let { parentId ->
+                    allPaymentsSnapshot.firstOrNull { it.id == parentId && it.id != current.id && it.isUnpaidOpen }
+                }
+            } else null
+            val openParentByInst = if (openParentByTask == null && current.installmentId != null) {
+                allPaymentsSnapshot.firstOrNull {
+                    it.id != current.id &&
+                        it.installmentId == current.installmentId &&
+                        it.categoryEnum != PaymentCategory.DEBT &&
+                        it.isUnpaidOpen
+                }
+            } else null
+            val openParent = openParentByTask ?: openParentByInst
+
+            val hasSiblingPaidOnSameInstallment = current.installmentId != null && allPaymentsSnapshot.any {
+                it.id != current.id &&
+                    it.installmentId == current.installmentId &&
+                    it.statusEnum == PaymentStatus.PAID
+            }
+
+            // Legacy pre-P0 child DEBT check
+            val linkedUnpaidDebt = if (current.receiptNumber.isNotBlank()) {
+                allPaymentsSnapshot.firstOrNull { candidate ->
+                    candidate.id != current.id &&
+                        candidate.categoryEnum == PaymentCategory.DEBT &&
+                        candidate.isUnpaidOpen &&
+                        candidate.tenantId == current.tenantId &&
+                        (
+                            candidate.notes.contains("من الإيصال ${current.receiptNumber} (") ||
+                                candidate.notes.contains("from receipt ${current.receiptNumber} (")
+                            )
+                }
+            } else null
+
+            val updatedNotes = listOf(current.notes.trim(), reversalAuditLine)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+
+            suspend fun repointInstallmentLegacyPaymentIds(oldIds: Set<Long>, targetPaymentId: Long) {
+                for (instId in affectedInstallmentIds) {
+                    val inst = scheduledInstallmentDao.getByIdOnce(instId) ?: continue
+                    val currentLegacyPay = inst.legacyPaymentId?.let { legId ->
+                        allPaymentsSnapshot.firstOrNull { it.id == legId }
                     }
-                } else {
-                    null
+                    val needsRepoint = inst.legacyPaymentId in oldIds ||
+                        (targetPaymentId > 0L && (currentLegacyPay == null || !currentLegacyPay.isUnpaidOpen))
+                    if (needsRepoint) {
+                        scheduledInstallmentDao.updateInstallment(
+                            inst.copy(legacyPaymentId = targetPaymentId, updatedAtMillis = now)
+                        )
+                    }
                 }
+            }
 
-                val restoredAmount = if (linkedUnpaidDebt != null) {
-                    paymentDao.deletePayment(linkedUnpaidDebt)
-                    kotlin.math.round((current.amount + linkedUnpaidDebt.amount) * 100.0) / 100.0
-                } else {
-                    current.amount
-                }
-
-                val cleanedBaseNotes = if (linkedUnpaidDebt != null) {
-                    current.notes.lines()
-                        .filterNot { line ->
-                            line.trim().startsWith("دفع جزئي:") || line.trim().startsWith("Partial payment:")
-                        }
-                        .joinToString("\n")
-                        .trim()
-                } else {
-                    current.notes.trim()
-                }
-                val updatedNotes = listOf(cleanedBaseNotes, reversalAuditLine)
-                    .filter { it.isNotBlank() }
-                    .joinToString("\n")
-                val reverted = current.copy(
-                    amount = restoredAmount,
-                    status = revertedStatus.name,
-                    paidDateMillis = null,
-                    notes = updatedNotes,
-                    isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
-                )
-                if (reverted.id > 0L) {
-                    paymentDao.updatePayment(reverted)
-                }
-
-                contractScheduleAuditDao.insertAuditLog(
-                    ContractScheduleAuditLogEntity(
-                        auditKey = "AUDIT:REV:${current.id}:$now",
-                        tenantId = current.tenantId,
-                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
-                        scheduleKey = resolvedScheduleKey,
-                        actionType = "REVERSE_PAYMENT_COLLECTION",
-                        reason = reversalAuditLine,
-                        previousValuesSummary = "status=PAID,amount=${current.amount},txs=${matchingTxs.size}",
-                        newValuesSummary = "status=${revertedStatus.name},amount=$restoredAmount,paidDate=null,updatedInsts=$updatedInstallmentsCount,cleanedDebtId=${linkedUnpaidDebt?.id}",
-                        createdAtMillis = now
+            var reopenedClaimId: Long? = null
+            val (resultUpdatedPayment, cleanedDebtId, logNewSummary) = when {
+                openParent != null -> {
+                    // Partial receipt reversed -> preserve receipt as REVERSED, restore amount back onto openParent
+                    val reversedReceipt = current.copy(
+                        status = PaymentStatus.REVERSED.name,
+                        paidDateMillis = null,
+                        notes = updatedNotes,
+                        isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
                     )
-                )
-
-                PaymentReversalResult(
-                    paymentId = current.id,
-                    wasPaid = true,
-                    updatedPayment = reverted,
-                    deletedUnpaid = false,
-                    reversedTransactionsCount = matchingTxs.size,
-                    updatedInstallmentsCount = updatedInstallmentsCount,
-                    cleanedRemainderDebtId = linkedUnpaidDebt?.id
-                )
-            } else {
-                if (current.id > 0L) {
-                    paymentDao.deletePayment(current)
-                }
-                val cancelAuditLine = when {
-                    isEn && cleanReason.isNotBlank() -> "Cancelled unpaid receipt ${current.receiptNumber}: $cleanReason"
-                    isEn -> "Cancelled unpaid receipt ${current.receiptNumber}"
-                    cleanReason.isNotBlank() -> "إلغاء السند غير المدفوع ${current.receiptNumber}: $cleanReason"
-                    else -> "إلغاء السند غير المدفوع ${current.receiptNumber}"
-                }
-                contractScheduleAuditDao.insertAuditLog(
-                    ContractScheduleAuditLogEntity(
-                        auditKey = "AUDIT:CANCEL_PAY:${current.id}:$now",
-                        tenantId = current.tenantId,
-                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
-                        scheduleKey = resolvedScheduleKey,
-                        actionType = "CANCEL_UNPAID_PAYMENT",
-                        reason = cancelAuditLine,
-                        previousValuesSummary = "status=${current.status},amount=${current.amount}",
-                        newValuesSummary = "deleted=true,updatedInsts=$updatedInstallmentsCount",
-                        createdAtMillis = now
+                    if (reversedReceipt.id > 0L) {
+                        paymentDao.updatePayment(reversedReceipt)
+                    }
+                    val restoredOpenAmt = kotlin.math.round((openParent.amount + current.amount) * 100.0) / 100.0
+                    val parentStatus = resolveUnpaidPaymentStatus(openParent.dueDateMillis, now)
+                    paymentDao.updatePayment(
+                        openParent.copy(
+                            amount = restoredOpenAmt,
+                            status = parentStatus.name,
+                            paidDateMillis = null
+                        )
                     )
+                    repointInstallmentLegacyPaymentIds(setOf(current.id), openParent.id)
+                    reopenedClaimId = openParent.id
+                    Triple(
+                        reversedReceipt,
+                        null,
+                        "status=REVERSED,restoredParentId=${openParent.id},restoredParentAmount=$restoredOpenAmt,updatedInsts=$updatedInstallmentsCount"
+                    )
+                }
+
+                current.sourceSystem == "PARTIAL_RECEIPT" || hasSiblingPaidOnSameInstallment -> {
+                    // Preserve this receipt as REVERSED and reopen a clean unpaid claim for current.amount.
+                    val reversedReceipt = current.copy(
+                        status = PaymentStatus.REVERSED.name,
+                        paidDateMillis = null,
+                        notes = updatedNotes,
+                        isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
+                    )
+                    if (reversedReceipt.id > 0L) {
+                        paymentDao.updatePayment(reversedReceipt)
+                    }
+                    val reopenedClaimDraft = PaymentEntity(
+                        receiptNumber = generateReceiptNumber("REC"),
+                        tenantId = current.tenantId,
+                        tenantNameSnapshot = current.tenantNameSnapshot,
+                        propertyId = current.propertyId,
+                        propertyNameSnapshot = current.propertyNameSnapshot,
+                        unitId = current.unitId,
+                        unitNumberSnapshot = current.unitNumberSnapshot,
+                        category = firstAffectedInst?.category ?: current.category,
+                        amount = current.amount,
+                        dueDateMillis = current.dueDateMillis,
+                        paidDateMillis = null,
+                        status = revertedStatus.name,
+                        paymentMethod = current.paymentMethod,
+                        notes = reversalAuditLine,
+                        createdAt = now,
+                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
+                        installmentId = current.installmentId ?: firstAffectedInst?.id,
+                        installmentCode = current.installmentCode,
+                        issuedByName = current.issuedByName
+                    )
+                    val insertedReopenedId = paymentDao.insertPayment(reopenedClaimDraft)
+                    repointInstallmentLegacyPaymentIds(setOf(current.id), insertedReopenedId)
+                    reopenedClaimId = insertedReopenedId
+                    Triple(
+                        reversedReceipt,
+                        null,
+                        "status=REVERSED,reopenedClaimId=$insertedReopenedId,amount=${current.amount},updatedInsts=$updatedInstallmentsCount"
+                    )
+                }
+
+                linkedUnpaidDebt != null -> {
+                    // Legacy pre-P0 remainder DEBT exists -> mark BOTH current and child DEBT as REVERSED
+                    // and insert a clean reopened claim for the combined restored amount.
+                    val reversedDebt = linkedUnpaidDebt.copy(
+                        status = PaymentStatus.REVERSED.name,
+                        paidDateMillis = null,
+                        notes = listOf(linkedUnpaidDebt.notes.trim(), reversalAuditLine)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n")
+                    )
+                    paymentDao.updatePayment(reversedDebt)
+
+                    val reversedReceipt = current.copy(
+                        status = PaymentStatus.REVERSED.name,
+                        paidDateMillis = null,
+                        notes = updatedNotes,
+                        isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
+                    )
+                    if (reversedReceipt.id > 0L) {
+                        paymentDao.updatePayment(reversedReceipt)
+                    }
+
+                    val restoredAmount = kotlin.math.round((current.amount + linkedUnpaidDebt.amount) * 100.0) / 100.0
+                    val reopenedClaimDraft = PaymentEntity(
+                        receiptNumber = generateReceiptNumber("REC"),
+                        tenantId = current.tenantId,
+                        tenantNameSnapshot = current.tenantNameSnapshot,
+                        propertyId = current.propertyId,
+                        propertyNameSnapshot = current.propertyNameSnapshot,
+                        unitId = current.unitId,
+                        unitNumberSnapshot = current.unitNumberSnapshot,
+                        category = firstAffectedInst?.category ?: current.category,
+                        amount = restoredAmount,
+                        dueDateMillis = current.dueDateMillis,
+                        paidDateMillis = null,
+                        status = revertedStatus.name,
+                        paymentMethod = current.paymentMethod,
+                        notes = reversalAuditLine,
+                        createdAt = now,
+                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
+                        installmentId = current.installmentId ?: firstAffectedInst?.id,
+                        installmentCode = current.installmentCode,
+                        issuedByName = current.issuedByName
+                    )
+                    val insertedReopenedId = paymentDao.insertPayment(reopenedClaimDraft)
+                    repointInstallmentLegacyPaymentIds(setOf(current.id, linkedUnpaidDebt.id), insertedReopenedId)
+                    reopenedClaimId = insertedReopenedId
+                    Triple(
+                        reversedReceipt,
+                        linkedUnpaidDebt.id,
+                        "status=REVERSED,reopenedClaimId=$insertedReopenedId,amount=$restoredAmount,reversedDebtId=${linkedUnpaidDebt.id},updatedInsts=$updatedInstallmentsCount"
+                    )
+                }
+
+                else -> {
+                    // Sole full PAID receipt -> preserve original receipt strictly as REVERSED audit record,
+                    // insert ONE clean reopened unpaid claim, and repoint installment legacyPaymentId.
+                    val reversedReceipt = current.copy(
+                        status = PaymentStatus.REVERSED.name,
+                        paidDateMillis = null,
+                        notes = updatedNotes,
+                        isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
+                    )
+                    if (reversedReceipt.id > 0L) {
+                        paymentDao.updatePayment(reversedReceipt)
+                    }
+                    val reopenedClaimDraft = PaymentEntity(
+                        receiptNumber = generateReceiptNumber("REC"),
+                        tenantId = current.tenantId,
+                        tenantNameSnapshot = current.tenantNameSnapshot,
+                        propertyId = current.propertyId,
+                        propertyNameSnapshot = current.propertyNameSnapshot,
+                        unitId = current.unitId,
+                        unitNumberSnapshot = current.unitNumberSnapshot,
+                        category = firstAffectedInst?.category ?: current.category,
+                        amount = current.amount,
+                        dueDateMillis = current.dueDateMillis,
+                        paidDateMillis = null,
+                        status = revertedStatus.name,
+                        paymentMethod = current.paymentMethod,
+                        notes = reversalAuditLine,
+                        createdAt = now,
+                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
+                        installmentId = current.installmentId ?: firstAffectedInst?.id,
+                        installmentCode = current.installmentCode,
+                        issuedByName = current.issuedByName
+                    )
+                    val insertedReopenedId = paymentDao.insertPayment(reopenedClaimDraft)
+                    repointInstallmentLegacyPaymentIds(setOf(current.id), insertedReopenedId)
+                    reopenedClaimId = insertedReopenedId
+                    Triple(
+                        reversedReceipt,
+                        null,
+                        "status=REVERSED,reopenedClaimId=$insertedReopenedId,amount=${current.amount},updatedInsts=$updatedInstallmentsCount"
+                    )
+                }
+            }
+
+            contractScheduleAuditDao.insertAuditLog(
+                ContractScheduleAuditLogEntity(
+                    auditKey = "AUDIT:REV:${current.id}:$now",
+                    tenantId = current.tenantId,
+                    scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
+                    scheduleKey = resolvedScheduleKey,
+                    actionType = "REVERSE_PAYMENT_COLLECTION",
+                    reason = reversalAuditLine,
+                    previousValuesSummary = "status=PAID,amount=${current.amount},txs=${matchingTxs.size}",
+                    newValuesSummary = logNewSummary,
+                    createdAtMillis = now
                 )
-                PaymentReversalResult(
-                    paymentId = current.id,
-                    wasPaid = false,
-                    updatedPayment = null,
-                    deletedUnpaid = true,
-                    reversedTransactionsCount = matchingTxs.size,
-                    updatedInstallmentsCount = updatedInstallmentsCount
+            )
+
+            PaymentReversalResult(
+                paymentId = current.id,
+                wasPaid = true,
+                updatedPayment = resultUpdatedPayment,
+                deletedUnpaid = false,
+                reversedTransactionsCount = reversedTransactionsCount,
+                updatedInstallmentsCount = updatedInstallmentsCount,
+                cleanedRemainderDebtId = cleanedDebtId,
+                reopenedClaimId = reopenedClaimId
+            )
+        }
+    }
+
+    suspend fun cancelUnpaidClaim(
+        payment: PaymentEntity,
+        reason: String,
+        languageCode: String = "ar"
+    ): UnpaidClaimCancellationResult {
+        return database.withTransaction {
+            Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+            val isEn = languageCode == "en"
+            val now = System.currentTimeMillis()
+            val cleanReason = reason.trim()
+            if (cleanReason.isBlank()) {
+                return@withTransaction UnpaidClaimCancellationResult(
+                    paymentId = payment.id,
+                    cancelled = false,
+                    rejected = true,
+                    rejectionReason = if (isEn) "Cancellation reason is required." else "سبب إلغاء المطالبة مطلوب."
                 )
             }
+
+            val allPaymentsSnapshot = paymentDao.getAllPaymentsOnce()
+            val current = if (payment.id > 0L) {
+                allPaymentsSnapshot.find { it.id == payment.id }
+            } else {
+                payment
+            } ?: return@withTransaction UnpaidClaimCancellationResult(
+                paymentId = payment.id,
+                cancelled = false,
+                rejected = true,
+                rejectionReason = if (isEn) "Claim was not found." else "المطالبة غير موجودة."
+            )
+
+            if (!current.isUnpaidOpen) {
+                return@withTransaction UnpaidClaimCancellationResult(
+                    paymentId = current.id,
+                    cancelled = false,
+                    rejected = true,
+                    rejectionReason = if (isEn) {
+                        "Only unpaid pending or overdue claims can be cancelled."
+                    } else {
+                        "لا يمكن إلغاء هذا السند؛ الإلغاء متاح فقط للمطالبات المفتوحة غير المدفوعة."
+                    }
+                )
+            }
+
+            val legalLinkedPaymentIds = legalActionDao.getAllLegalActionsOnce()
+                .flatMap { it.linkedPaymentIds }
+                .toSet()
+            if (current.id in legalLinkedPaymentIds) {
+                return@withTransaction UnpaidClaimCancellationResult(
+                    paymentId = current.id,
+                    cancelled = false,
+                    rejected = true,
+                    rejectionReason = if (isEn) {
+                        "Cannot cancel a claim linked to a legal action."
+                    } else {
+                        "لا يمكن إلغاء مطالبة مرتبطة بإجراء قانوني."
+                    }
+                )
+            }
+
+            val tenantInstallments = current.tenantId?.let { scheduledInstallmentDao.getInstallmentsForTenantOnce(it) }.orEmpty()
+            val linkedInst = current.installmentId?.let { instId ->
+                scheduledInstallmentDao.getByIdOnce(instId) ?: tenantInstallments.firstOrNull { it.id == instId }
+            } ?: tenantInstallments.firstOrNull { it.legacyPaymentId == current.id }
+
+            val allCollections = paymentCollectionDao.getAllCollectionsOnce()
+            val hasAllocatedForPayment = allCollections.any {
+                it.legacyPaymentId == current.id && it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name
+            }
+            val instAllocatedSum = linkedInst?.let { paymentCollectionDao.getAllocatedSumForInstallmentOnce(it.id) } ?: 0L
+            val instHasPartialCollection = linkedInst != null && (
+                linkedInst.collectedHalalas > 0L ||
+                    instAllocatedSum > 0L ||
+                    linkedInst.status == InstallmentStatus.PAID.name ||
+                    linkedInst.status == InstallmentStatus.PARTIALLY_PAID.name
+                )
+            if (hasAllocatedForPayment || instHasPartialCollection) {
+                return@withTransaction UnpaidClaimCancellationResult(
+                    paymentId = current.id,
+                    cancelled = false,
+                    rejected = true,
+                    rejectionReason = if (isEn) {
+                        "Cannot cancel a claim with active or partial collections."
+                    } else {
+                        "لا يمكن إلغاء مطالبة تحتوي على تحصيل جزئي أو حركات تحصيل نشطة."
+                    }
+                )
+            }
+
+            var cancelledInstallmentId: Long? = null
+            if (linkedInst != null && linkedInst.status != InstallmentStatus.CANCELLED.name) {
+                scheduledInstallmentDao.updateInstallment(
+                    linkedInst.copy(
+                        status = InstallmentStatus.CANCELLED.name,
+                        cancelledAtMillis = now,
+                        cancellationReason = cleanReason,
+                        legacyPaymentId = null,
+                        updatedAtMillis = now
+                    )
+                )
+                cancelledInstallmentId = linkedInst.id
+            }
+            if (current.id > 0L) {
+                scheduledInstallmentDao.clearLegacyPaymentReference(current.id)
+                paymentDao.deletePayment(current)
+            }
+            recalculateScheduleTotalLocked(linkedInst?.scheduleId ?: current.scheduleId, now)
+
+            val resolvedScheduleKey = linkedInst?.scheduleKey
+                ?: current.installmentCode.ifBlank { "PAY_${current.id}" }
+            val cancelAuditLine = if (isEn) {
+                "Cancelled unpaid claim ${current.receiptNumber}: $cleanReason"
+            } else {
+                "إلغاء المطالبة غير المدفوعة ${current.receiptNumber}: $cleanReason"
+            }
+            contractScheduleAuditDao.insertAuditLog(
+                ContractScheduleAuditLogEntity(
+                    auditKey = "AUDIT:CANCEL_CLAIM:${current.id}:$now",
+                    tenantId = current.tenantId,
+                    scheduleId = linkedInst?.scheduleId ?: current.scheduleId,
+                    scheduleKey = resolvedScheduleKey,
+                    actionType = "CANCEL_UNPAID_CLAIM",
+                    reason = cancelAuditLine,
+                    previousValuesSummary = "status=${current.status},amount=${current.amount}",
+                    newValuesSummary = "deleted=true,cancelledInstallmentId=${cancelledInstallmentId ?: 0L}",
+                    createdAtMillis = now
+                )
+            )
+
+            UnpaidClaimCancellationResult(
+                paymentId = current.id,
+                cancelled = true,
+                cancelledInstallmentId = cancelledInstallmentId
+            )
         }
     }
 
@@ -2146,6 +3089,14 @@ class PropertyRepository(
                     code = "INSTALLMENT_CANCELLED",
                     messageAr = "لا يمكن التحصيل على دفعة ملغاة.",
                     messageEn = "Cannot collect payment against a cancelled installment."
+                )
+            }
+
+            if (instEntity.approvalState != InstallmentApprovalState.CONFIRMED.name) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "INSTALLMENT_PENDING_REVIEW",
+                    messageAr = "لا يمكن التحصيل على قسط غير معتمد (بانتظار المراجعة). يرجى اعتماده أولاً.",
+                    messageEn = "Cannot collect payment against an unapproved (pending review) installment. Please confirm it first."
                 )
             }
 
@@ -2326,6 +3277,14 @@ class PropertyRepository(
                 )
             }
 
+            if (inst.approvalState != InstallmentApprovalState.CONFIRMED.name) {
+                return@withTransaction InstallmentCollectionOperationResult.Rejected(
+                    code = "INSTALLMENT_PENDING_REVIEW",
+                    messageAr = "لا يمكن تخصيص تحصيل لقسط غير معتمد (بانتظار المراجعة). يرجى اعتماده أولاً.",
+                    messageEn = "Cannot allocate collection to an unapproved (pending review) installment. Please confirm it first."
+                )
+            }
+
             val currentAllocatedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
             val remaining = (inst.expectedHalalas - currentAllocatedSum).coerceAtLeast(0L)
             if (tx.amountHalalas > remaining && !tx.isApprovedOverpaymentAdjustment) {
@@ -2374,7 +3333,7 @@ class PropertyRepository(
             InstallmentCollectionOperationResult.Success(
                 transaction = updatedTx,
                 installment = updatedInst,
-                updatedSchedule = inst.scheduleId?.let { paymentScheduleDao.getByScheduleKey(inst.scheduleKey) }
+                updatedSchedule = recalculateScheduleTotalLocked(inst.scheduleId, now)
             )
         }
     }
@@ -2509,9 +3468,14 @@ class PropertyRepository(
         if (scheduleId == null) return null
         val allForSchedule = scheduledInstallmentDao.getInstallmentsForScheduleOnce(scheduleId)
         val firstKey = allForSchedule.firstOrNull()?.scheduleKey
-        val parentSchedule = firstKey?.let { paymentScheduleDao.getByScheduleKey(it) } ?: return null
+        val parentSchedule = firstKey?.let { paymentScheduleDao.getByScheduleKey(it) }
+            ?: paymentScheduleDao.getAllSchedulesOnce().firstOrNull { it.id == scheduleId }
+            ?: return null
         val newTotal = allForSchedule
-            .filter { it.status != InstallmentStatus.CANCELLED.name }
+            .filter {
+                it.status != InstallmentStatus.CANCELLED.name &&
+                    it.approvalState == InstallmentApprovalState.CONFIRMED.name
+            }
             .sumOf { it.expectedHalalas }
         val updatedSchedule = parentSchedule.copy(
             totalScheduledHalalas = newTotal,
@@ -2547,29 +3511,170 @@ class PropertyRepository(
             unit?.unitNumber ?: ""
         }
         val sortedCustomItems = customItems.sortedBy { it.dueDateMillis }
-        val existingPaid = if (replaceUnpaidExisting) {
-            paymentDao.getAllPaymentsOnce().filter { it.tenantId == savedTenant.id && it.statusEnum == PaymentStatus.PAID }
-        } else {
-            emptyList()
-        }
-        val matchedPaidIds = mutableSetOf<Long>()
-        fun isAlreadyCoveredByPaid(category: String, dueMillis: Long): Boolean {
-            val targetDay = RiyadhDate.fromEpochMillis(dueMillis)
-            val match = existingPaid.firstOrNull { p ->
-                p.id !in matchedPaidIds &&
-                    p.category == category &&
-                    RiyadhDate.fromEpochMillis(p.dueDateMillis) == targetDay
-            } ?: return false
-            matchedPaidIds.add(match.id)
-            return true
+        val allExistingPayments = paymentDao.getPaymentsForTenantOnce(savedTenant.id)
+        val existingInstallmentsForTenant = scheduledInstallmentDao.getInstallmentsForTenantOnce(savedTenant.id)
+        val existingInstallmentsById = existingInstallmentsForTenant.associateBy { it.id }
+        val allCollections = paymentCollectionDao.getAllCollectionsOnce()
+        val legalLinkedPaymentIds = legalActionDao.getAllLegalActionsOnce()
+            .flatMap { it.linkedPaymentIds }
+            .toSet()
+
+        fun isProtectedObligation(p: PaymentEntity): Boolean {
+            if (p.statusEnum == PaymentStatus.PAID || p.statusEnum == PaymentStatus.REVERSED) return true
+            if (p.isManuallyEdited || p.sourceSystem == "MICROSOFT_TODO") return true
+            if (p.categoryEnum in setOf(
+                    PaymentCategory.DEBT,
+                    PaymentCategory.CANCELLATION_FEE,
+                    PaymentCategory.OTHER_FEE,
+                    PaymentCategory.ADVANCE
+                )
+            ) return true
+            if (p.id in legalLinkedPaymentIds) return true
+            if (allCollections.any { it.legacyPaymentId == p.id && it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name }) {
+                return true
+            }
+            val linkedInst = p.installmentId?.let { existingInstallmentsById[it] }
+                ?: existingInstallmentsForTenant.firstOrNull { it.legacyPaymentId == p.id }
+            if (linkedInst != null && (
+                    linkedInst.collectedHalalas > 0L ||
+                        linkedInst.status == InstallmentStatus.PAID.name ||
+                        linkedInst.status == InstallmentStatus.PARTIALLY_PAID.name ||
+                        linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name ||
+                        allCollections.any { it.installmentId == linkedInst.id && it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name }
+                    )
+            ) {
+                return true
+            }
+            return false
         }
 
+        val survivingPayments = if (replaceUnpaidExisting) {
+            allExistingPayments.toMutableList()
+        } else {
+            emptyList<PaymentEntity>().toMutableList()
+        }
+
+        var brokerageHandled = false
+        var depositHandled = false
+        val deletedReplaceablePaymentIds = mutableSetOf<Long>()
+
         if (replaceUnpaidExisting) {
-            paymentDao.deleteUnpaidForTenant(savedTenant.id)
+            val iterator = survivingPayments.iterator()
+            while (iterator.hasNext()) {
+                val p = iterator.next()
+                if (isProtectedObligation(p)) continue
+                when (p.categoryEnum) {
+                    PaymentCategory.BROKERAGE_FEE -> {
+                        if (!brokerageHandled && savedTenant.brokerageFee > 0.0) {
+                            val updatedFee = p.copy(
+                                tenantNameSnapshot = savedTenant.fullName,
+                                propertyId = savedTenant.propertyId ?: unit?.propertyId,
+                                propertyNameSnapshot = propName,
+                                unitId = savedTenant.unitId,
+                                unitNumberSnapshot = unitNum,
+                                amount = savedTenant.brokerageFee,
+                                dueDateMillis = savedTenant.leaseStartMillis,
+                                status = resolveUnpaidPaymentStatus(savedTenant.leaseStartMillis, now).name
+                            )
+                            paymentDao.updatePayment(updatedFee)
+                            brokerageHandled = true
+                        } else {
+                            scheduledInstallmentDao.clearLegacyPaymentReference(p.id)
+                            paymentDao.deletePayment(p)
+                            deletedReplaceablePaymentIds.add(p.id)
+                            iterator.remove()
+                        }
+                    }
+                    PaymentCategory.SECURITY_DEPOSIT -> {
+                        if (!depositHandled && savedTenant.securityDeposit > 0.0) {
+                            val updatedDep = p.copy(
+                                tenantNameSnapshot = savedTenant.fullName,
+                                propertyId = savedTenant.propertyId ?: unit?.propertyId,
+                                propertyNameSnapshot = propName,
+                                unitId = savedTenant.unitId,
+                                unitNumberSnapshot = unitNum,
+                                amount = savedTenant.securityDeposit,
+                                dueDateMillis = savedTenant.leaseStartMillis,
+                                status = resolveUnpaidPaymentStatus(savedTenant.leaseStartMillis, now).name
+                            )
+                            paymentDao.updatePayment(updatedDep)
+                            depositHandled = true
+                        } else {
+                            scheduledInstallmentDao.clearLegacyPaymentReference(p.id)
+                            paymentDao.deletePayment(p)
+                            deletedReplaceablePaymentIds.add(p.id)
+                            iterator.remove()
+                        }
+                    }
+                    PaymentCategory.RENT -> {
+                        scheduledInstallmentDao.clearLegacyPaymentReference(p.id)
+                        paymentDao.deletePayment(p)
+                        deletedReplaceablePaymentIds.add(p.id)
+                        iterator.remove()
+                    }
+                    else -> Unit
+                }
+            }
+            if (deletedReplaceablePaymentIds.isNotEmpty()) {
+                stripDeletedPaymentIdsFromLegalActionsLocked(deletedReplaceablePaymentIds)
+            }
+        }
+
+        val protectedCollectedInstallments = existingInstallmentsForTenant.filter {
+            it.status != InstallmentStatus.CANCELLED.name && (
+                it.collectedHalalas > 0L ||
+                    it.status == InstallmentStatus.PAID.name ||
+                    it.status == InstallmentStatus.PARTIALLY_PAID.name ||
+                    it.approvalState == InstallmentApprovalState.PENDING_REVIEW.name
+                )
+        }
+        val matchedPreservedIds = mutableSetOf<Long>()
+        val matchedProtectedInstIds = mutableSetOf<Long>()
+        fun isAlreadyCoveredByPaidOrProtected(
+            category: String,
+            dueMillis: Long,
+            periodStartMillis: Long? = null,
+            periodEndMillis: Long? = null
+        ): Boolean {
+            val targetDay = RiyadhDate.fromEpochMillis(dueMillis)
+            val matchPayment = survivingPayments.firstOrNull { p ->
+                if (p.statusEnum == PaymentStatus.REVERSED || p.id in matchedPreservedIds || p.category != category) return@firstOrNull false
+                val linkedInst = p.installmentId?.let { existingInstallmentsById[it] }
+                val payDayMatch = RiyadhDate.fromEpochMillis(p.dueDateMillis) == targetDay
+                val instDayMatch = linkedInst?.dueDateIso == targetDay.toIsoDate()
+                val periodMatch = periodStartMillis != null &&
+                    periodEndMillis != null &&
+                    (p.dueDateMillis in periodStartMillis..periodEndMillis ||
+                        (linkedInst != null && linkedInst.dueDateMillis in periodStartMillis..periodEndMillis))
+                payDayMatch || instDayMatch || periodMatch
+            }
+            if (matchPayment != null) {
+                matchedPreservedIds.add(matchPayment.id)
+                matchPayment.installmentId?.let { matchedProtectedInstIds.add(it) }
+                return true
+            }
+            if (category == PaymentCategory.RENT.name) {
+                val matchInst = protectedCollectedInstallments.firstOrNull { inst ->
+                    if (inst.id in matchedProtectedInstIds || inst.category != category) return@firstOrNull false
+                    val dayMatch = inst.dueDateIso == targetDay.toIsoDate()
+                    val periodMatch = periodStartMillis != null &&
+                        periodEndMillis != null &&
+                        inst.dueDateMillis in periodStartMillis..periodEndMillis
+                    dayMatch || periodMatch
+                }
+                if (matchInst != null) {
+                    matchedProtectedInstIds.add(matchInst.id)
+                    return true
+                }
+            }
+            return false
         }
 
         val newPayments = mutableListOf<PaymentEntity>()
-        if (savedTenant.brokerageFee > 0.0 && !isAlreadyCoveredByPaid(PaymentCategory.BROKERAGE_FEE.name, savedTenant.leaseStartMillis)) {
+        if (savedTenant.brokerageFee > 0.0 &&
+            !brokerageHandled &&
+            !isAlreadyCoveredByPaidOrProtected(PaymentCategory.BROKERAGE_FEE.name, savedTenant.leaseStartMillis)
+        ) {
             newPayments.add(
                 PaymentEntity(
                     receiptNumber = generateReceiptNumber("FEE"),
@@ -2587,13 +3692,15 @@ class PropertyRepository(
                 )
             )
         }
-        val depositAlreadyPaid = existingPaid.any { p ->
-            p.id !in matchedPaidIds &&
-                PaymentBondClassifier.classifyPayment(p).effectiveCategory == PaymentCategory.SECURITY_DEPOSIT
+        val depositAlreadyCovered = survivingPayments.any { p ->
+            p.statusEnum != PaymentStatus.REVERSED &&
+                p.id !in matchedPreservedIds &&
+                PaymentBondClassifier.classifyPayment(p, existingInstallmentsById).effectiveCategory == PaymentCategory.SECURITY_DEPOSIT
         }
         if (savedTenant.securityDeposit > 0.0 &&
-            !depositAlreadyPaid &&
-            !isAlreadyCoveredByPaid(PaymentCategory.SECURITY_DEPOSIT.name, savedTenant.leaseStartMillis)
+            !depositHandled &&
+            !depositAlreadyCovered &&
+            !isAlreadyCoveredByPaidOrProtected(PaymentCategory.SECURITY_DEPOSIT.name, savedTenant.leaseStartMillis)
         ) {
             newPayments.add(
                 PaymentEntity(
@@ -2615,7 +3722,7 @@ class PropertyRepository(
 
         if (savedTenant.cycleEnum == PaymentCycle.CUSTOM && sortedCustomItems.isNotEmpty()) {
             sortedCustomItems.forEachIndexed { idx, item ->
-                if (!isAlreadyCoveredByPaid(PaymentCategory.RENT.name, item.dueDateMillis)) {
+                if (!isAlreadyCoveredByPaidOrProtected(PaymentCategory.RENT.name, item.dueDateMillis)) {
                     newPayments.add(
                         PaymentEntity(
                             receiptNumber = generateReceiptNumber("SCH-${idx + 1}"),
@@ -2664,7 +3771,13 @@ class PropertyRepository(
                     } else {
                         inst.dueDate.toStartOfDayMillis() + 12 * 3_600_000L
                     }
-                    if (!isAlreadyCoveredByPaid(PaymentCategory.RENT.name, slotDueMillis)) {
+                    if (!isAlreadyCoveredByPaidOrProtected(
+                            category = PaymentCategory.RENT.name,
+                            dueMillis = slotDueMillis,
+                            periodStartMillis = inst.periodStartMillis,
+                            periodEndMillis = inst.periodEndMillis
+                        )
+                    ) {
                         newPayments.add(
                             PaymentEntity(
                                 receiptNumber = generateReceiptNumber("RNT-${idx + 1}"),
@@ -2683,7 +3796,7 @@ class PropertyRepository(
                         )
                     }
                 }
-            } else if (!isAlreadyCoveredByPaid(PaymentCategory.RENT.name, effectiveFirstDueMillis)) {
+            } else if (!isAlreadyCoveredByPaidOrProtected(PaymentCategory.RENT.name, effectiveFirstDueMillis)) {
                 newPayments.add(
                     PaymentEntity(
                         receiptNumber = generateReceiptNumber("RNT"),
@@ -2798,7 +3911,7 @@ class PropertyRepository(
                     if (existingInst != null) {
                         scheduledInstallmentDao.updateInstallment(
                             rec.toEntity(resolvedScheduleId = targetSchedule.id, updatedAtMillis = now)
-                                .copy(id = existingInst.id)
+                                .copy(id = existingInst.id, legacyPaymentId = existingInst.legacyPaymentId)
                         )
                     } else {
                         scheduledInstallmentDao.insertInstallment(
@@ -2906,13 +4019,14 @@ class PropertyRepository(
         if (planSequence <= 0 || installments.isEmpty()) return
         val allTenantPayments = paymentDao.getPaymentsForTenantOnce(tenantId)
         val contractRentPayments = allTenantPayments
-            .filter { it.category == PaymentCategory.RENT.name }
+            .filter { it.category == PaymentCategory.RENT.name && it.statusEnum != PaymentStatus.REVERSED }
         val activeContractInst = installments
             .filter { PaymentBondClassifier.isContractScheduleInstallment(it) }
             .sortedWith(compareBy({ it.periodIndex }, { it.dueDateMillis }, { it.id }))
 
         // Clear any stale schedule/installment code on non-contract fee/deposit payments for this tenant
         for (pay in allTenantPayments) {
+            if (pay.statusEnum == PaymentStatus.REVERSED) continue
             if (pay.categoryEnum in setOf(
                     PaymentCategory.BROKERAGE_FEE,
                     PaymentCategory.SECURITY_DEPOSIT,
@@ -2932,6 +4046,7 @@ class PropertyRepository(
 
         if (contractRentPayments.isEmpty() || activeContractInst.isEmpty()) return
 
+        val repairedInstIds = mutableSetOf<Long>()
         for (pay in contractRentPayments) {
             val dueIso = RiyadhDate.fromEpochMillis(pay.dueDateMillis).toIsoDate()
             val matchedInst = pay.installmentId?.let { id -> activeContractInst.firstOrNull { it.id == id } }
@@ -2955,6 +4070,17 @@ class PropertyRepository(
                             installmentCode = code
                         )
                     )
+                }
+                if (pay.isUnpaidOpen && matchedInst.id !in repairedInstIds) {
+                    val currentLegacyPay = matchedInst.legacyPaymentId?.let { legId ->
+                        allTenantPayments.firstOrNull { it.id == legId }
+                    }
+                    if (currentLegacyPay == null || currentLegacyPay.statusEnum == PaymentStatus.REVERSED) {
+                        scheduledInstallmentDao.updateInstallment(
+                            matchedInst.copy(legacyPaymentId = pay.id)
+                        )
+                        repairedInstIds.add(matchedInst.id)
+                    }
                 }
             }
         }
@@ -3041,6 +4167,7 @@ class PropertyRepository(
             scheduledInstallmentDao.getInstallmentsForTenantOnce(tid)
                 .filter { inst ->
                     inst.status != InstallmentStatus.CANCELLED.name &&
+                        inst.approvalState == InstallmentApprovalState.CONFIRMED.name &&
                         (inst.category == payment.category ||
                             (payment.categoryEnum == PaymentCategory.DEBT &&
                                 payment.installmentId != null &&
@@ -3810,8 +4937,17 @@ class PropertyRepository(
 
     suspend fun updateLogoPath(path: String) = settingsDataStore.updateLogoPath(path)
 
-    suspend fun updatePinSecurity(enabled: Boolean, pinCode: String) =
-        settingsDataStore.updatePinSecurity(enabled, pinCode)
+    suspend fun verifyAndMigratePin(enteredPin: String, nowMillis: Long = System.currentTimeMillis()): PinVerifyOutcome =
+        settingsDataStore.verifyAndMigratePin(enteredPin, nowMillis)
+
+    suspend fun enablePin(newPin: String): PinChangeOutcome =
+        settingsDataStore.enablePin(newPin)
+
+    suspend fun changePin(currentPin: String, newPin: String, nowMillis: Long = System.currentTimeMillis()): PinChangeOutcome =
+        settingsDataStore.changePin(currentPin, newPin, nowMillis)
+
+    suspend fun disablePin(currentPin: String, nowMillis: Long = System.currentTimeMillis()): PinChangeOutcome =
+        settingsDataStore.disablePin(currentPin, nowMillis)
 
     suspend fun updateTheme(themeKey: String) = settingsDataStore.updateTheme(themeKey)
 
@@ -3975,6 +5111,7 @@ class PropertyRepository(
 
     suspend fun restoreBackupSnapshot(
         snapshot: BackupSnapshot,
+        applySettingsToDataStore: Boolean = true,
         onProgress: ((fraction: Float, processedCount: Int, totalCount: Int, stageAr: String, stageEn: String) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
         val totalRecords = (
@@ -4313,8 +5450,12 @@ class PropertyRepository(
             )
             verifyDatabaseIntegrityLocked()
         }
-        settingsDataStore.restoreFromBackup(snapshot.settings)
-        settingsDataStore.updateLastBackupMillis(System.currentTimeMillis())
+        if (applySettingsToDataStore) {
+            settingsDataStore.restoreFromBackupAtomically(
+                settings = snapshot.settings,
+                lastBackupMillis = System.currentTimeMillis()
+            )
+        }
         restoredRecords = totalRecords
         emitDbProgress(
             fraction = 1.0f,
@@ -4404,8 +5545,11 @@ class PropertyRepository(
         officeName: String,
         pinEnabled: Boolean,
         pinCode: String
-    ) {
-        settingsDataStore.completeOnboarding(ownerName, officeName, pinEnabled, pinCode)
+    ): Boolean {
+        val persisted = settingsDataStore.completeOnboarding(ownerName, officeName, pinEnabled, pinCode)
+        if (!persisted) {
+            return false
+        }
         if (ownerName.isNotBlank()) {
             database.withTransaction {
                 userAccountDao.clearCurrentFlags()
@@ -4414,12 +5558,13 @@ class PropertyRepository(
                         fullName = ownerName.trim(),
                         phone = "",
                         role = UserRole.OWNER.name,
-                        pinCode = if (pinEnabled) pinCode else "",
+                        pinCode = "",
                         isCurrent = true
                     )
                 )
             }
         }
+        return true
     }
 
     private val fileSeq = AtomicInteger(0)
@@ -4736,6 +5881,9 @@ class PropertyRepository(
             propertyDao.deleteAll()
             database.managedFileDao().deleteAll()
         }
+        withContext(Dispatchers.IO) {
+            LocalFileCryptoEngine.clearDecryptedViewCache(context)
+        }
     }
 
     suspend fun wipeAllDataAndAccounts() {
@@ -4774,10 +5922,20 @@ class PropertyRepository(
             File(context.filesDir, "ms_todo_attachments").deleteRecursively()
             File(context.filesDir, "restored_backup_files").deleteRecursively()
             File(context.filesDir, "thumbnails").deleteRecursively()
+            File(context.filesDir, "media_thumbnails").deleteRecursively()
+            File(context.cacheDir, "media_thumbnails").deleteRecursively()
             File(context.filesDir, "custom_fonts").deleteRecursively()
             File(context.cacheDir, "reports").deleteRecursively()
             File(context.cacheDir, "backups").deleteRecursively()
             File(context.cacheDir, "image_cache").deleteRecursively()
+            File(context.cacheDir, "ingest_stage").deleteRecursively()
+            File(context.cacheDir, "opt_stage").deleteRecursively()
+            File(context.cacheDir, "thumb_stage").deleteRecursively()
+            File(context.cacheDir, "restore_staging").deleteRecursively()
+            File(context.cacheDir, "inapp_restore_staging").deleteRecursively()
+            File(context.cacheDir, "recovery_restore_staging").deleteRecursively()
+            File(context.cacheDir, "backup_export_staging").deleteRecursively()
+            LocalFileCryptoEngine.clearDecryptedViewCache(context)
         }
         settingsDataStore.clearAllSettings()
     }
@@ -5214,6 +6372,9 @@ class PropertyRepository(
                     )
                 )
             )
+        }
+        withContext(Dispatchers.IO) {
+            LocalFileCryptoEngine.clearDecryptedViewCache(context)
         }
     }
 

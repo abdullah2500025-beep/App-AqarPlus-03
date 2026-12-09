@@ -35,7 +35,9 @@ import com.example.data.local.LegalActionEntity
 import com.example.data.local.LegalActionEventEntity
 import com.example.data.local.OfferMediaHelper
 import com.example.data.local.PaymentCategory
+import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PaymentScheduleEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
 import com.example.data.local.ScheduledInstallmentEntity
@@ -44,10 +46,15 @@ import com.example.data.local.UnitEntity
 import com.example.data.local.ExtraPaymentLineItem
 import com.example.data.local.UnitStatus
 import com.example.domain.payments.PaymentSequenceInfo
+import com.example.domain.payments.PaymentSequenceResolution
+import com.example.domain.payments.PaymentSequenceResolver
 import com.example.domain.receipts.DocumentLanguage
 import com.example.domain.receipts.ReceiptDocumentBuilder
 import com.example.domain.receipts.ReceiptTemplateType
+import com.example.domain.reports.ReportsAnalyticsEngine
+import com.example.domain.reports.ReportsAnalyticsSnapshot
 import com.example.localization.localizedLabel
+import com.example.security.AppSessionGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -233,6 +240,7 @@ object ReportExporter {
             PaymentStatus.PAID -> "Paid"
             PaymentStatus.PENDING -> "Pending"
             PaymentStatus.OVERDUE -> "Overdue"
+            PaymentStatus.REVERSED -> "Reversed"
         }
     }
 
@@ -314,7 +322,12 @@ object ReportExporter {
         tenants: List<TenantEntity>,
         payments: List<PaymentEntity>,
         expenses: List<ExpenseEntity> = emptyList(),
-        legalActions: List<LegalActionEntity> = emptyList()
+        legalActions: List<LegalActionEntity> = emptyList(),
+        paymentSchedules: List<PaymentScheduleEntity> = emptyList(),
+        scheduledInstallments: List<ScheduledInstallmentEntity> = emptyList(),
+        paymentCollections: List<PaymentCollectionTransactionEntity> = emptyList(),
+        sequenceResolution: PaymentSequenceResolution? = null,
+        analyticsSnapshot: ReportsAnalyticsSnapshot? = null
     ): File = withContext(Dispatchers.IO) {
         Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
         val isRtl = settings.languageCode != "en"
@@ -445,15 +458,36 @@ object ReportExporter {
 
             var y = MARGIN + bannerHeight + 18f
 
-            val paidTotal = payments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
-            val pendingTotal = payments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
-            val overdueTotal = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
-            val paidExpensesTotal = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
-            val expensesTotal = expenses.sumOf { it.amount }
-            val netTotal = paidTotal - paidExpensesTotal
+            val resolvedSequence = sequenceResolution ?: PaymentSequenceResolver.resolve(
+                payments = payments,
+                schedules = paymentSchedules,
+                installments = scheduledInstallments,
+                collections = paymentCollections,
+                customSchedules = emptyList()
+            )
+            val snapshot = analyticsSnapshot ?: ReportsAnalyticsEngine.build(
+                properties = properties,
+                units = units,
+                tenants = tenants,
+                payments = payments,
+                expenses = expenses,
+                paymentSchedules = paymentSchedules,
+                scheduledInstallments = scheduledInstallments,
+                paymentCollections = paymentCollections,
+                legalActions = legalActions,
+                sequenceResolution = resolvedSequence
+            )
+            val k = snapshot.kpis
+            val ledgerRows = ReportsAnalyticsEngine.buildNormalizedLedgerRows(
+                snapshot = snapshot,
+                sequenceResolution = resolvedSequence,
+                tenants = tenants,
+                properties = properties,
+                units = units
+            )
             val cur = settings.currencySymbol
 
-            // 2. Summary Section
+            // 2. Summary Section (Sourced exclusively from ReportsAnalyticsEngine)
             if (settings.reportShowSummaryCards) {
                 val secTitle = if (isRtl) "ملخص المحفظة المالية والعقارية" else "Portfolio & Financial Summary"
                 val secLayout = buildLayout(secTitle, sectionPaint, CONTENT_WIDTH, isRtl)
@@ -468,23 +502,35 @@ object ReportExporter {
                 val notEligibleUnitsCount = units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }
                 val summaryPairs = if (isRtl) {
                     listOf(
-                        "إجمالي المحصل: ${Formatters.formatAmount(paidTotal, cur)}" to
-                            "المبالغ المعلقة: ${Formatters.formatAmount(pendingTotal, cur)}",
-                        "الصيانات والمصاريف: ${Formatters.formatAmount(expensesTotal, cur)}" to
-                            "المتأخرات: ${Formatters.formatAmount(overdueTotal, cur)}",
-                        "صافي الدخل الفعلي: ${Formatters.formatAmount(netTotal, cur)}" to
-                            "العقارات: ${Formatters.formatCount(properties.size)} | الوحدات: ${Formatters.formatCount(units.size)} | الشاغرة المتاحة: ${Formatters.formatCount(vacantUnitsCount)}" +
-                            if (notEligibleUnitsCount > 0) " | غير مؤهلة: ${Formatters.formatCount(notEligibleUnitsCount)}" else ""
+                        "إجمالي النقد المحصل: ${Formatters.formatAmount(k.grossCashInflowTotal, cur)}" to
+                            "الإيراد التشغيلي المحصل: ${Formatters.formatAmount(k.collectedTotal, cur)}",
+                        "الإيجار المحصل: ${Formatters.formatAmount(k.rentCollectedTotal, cur)}" to
+                            "إيرادات تشغيلية أخرى (سعي/إلغاء/رسوم): ${Formatters.formatAmount(k.otherOperatingCollectedTotal, cur)}",
+                        "المستحقات المؤكدة (معلق: ${Formatters.formatAmount(k.pendingTotal, cur)} | متأخر: ${Formatters.formatAmount(k.overdueTotal, cur)})" to
+                            "التأمينات المستردة (مستبعدة): ${Formatters.formatAmount(k.securityDepositsCollectedTotal, cur)}",
+                        "دفعات مقدمة غير مخصصة: ${Formatters.formatAmount(k.advanceCollectedTotal, cur)}" to
+                            "تحصيلات غير مخصصة: ${Formatters.formatAmount(k.unallocatedCollectedTotal, cur)}",
+                        "التزامات قيد المراجعة (مستبعدة): ${Formatters.formatAmount(k.pendingReviewExpectedTotal, cur)}" to
+                            "صافي الربح التشغيلي: ${Formatters.formatAmount(k.netProfit, cur)}",
+                        "المصاريف: ${Formatters.formatAmount(k.expensesTotal, cur)} (مدفوع: ${Formatters.formatAmount(k.paidExpensesTotal, cur)})" to
+                            "العقارات: ${Formatters.formatCount(properties.size)} | الوحدات: ${Formatters.formatCount(units.size)} | الشاغرة: ${Formatters.formatCount(vacantUnitsCount)}" +
+                            (if (notEligibleUnitsCount > 0) " | غير مؤهلة: ${Formatters.formatCount(notEligibleUnitsCount)}" else "")
                     )
                 } else {
                     listOf(
-                        "Total Collected: ${Formatters.formatAmount(paidTotal, cur)}" to
-                            "Pending Amount: ${Formatters.formatAmount(pendingTotal, cur)}",
-                        "Total Expenses: ${Formatters.formatAmount(expensesTotal, cur)}" to
-                            "Overdue Amount: ${Formatters.formatAmount(overdueTotal, cur)}",
-                        "Net Income: ${Formatters.formatAmount(netTotal, cur)}" to
+                        "Gross Cash Collected: ${Formatters.formatAmount(k.grossCashInflowTotal, cur)}" to
+                            "Operating Collected: ${Formatters.formatAmount(k.collectedTotal, cur)}",
+                        "Collected Rent: ${Formatters.formatAmount(k.rentCollectedTotal, cur)}" to
+                            "Other Operating Revenue: ${Formatters.formatAmount(k.otherOperatingCollectedTotal, cur)}",
+                        "Confirmed Unpaid (Pending: ${Formatters.formatAmount(k.pendingTotal, cur)} | Overdue: ${Formatters.formatAmount(k.overdueTotal, cur)})" to
+                            "Security Deposits (Excluded): ${Formatters.formatAmount(k.securityDepositsCollectedTotal, cur)}",
+                        "Unallocated Advances: ${Formatters.formatAmount(k.advanceCollectedTotal, cur)}" to
+                            "Unallocated Collections: ${Formatters.formatAmount(k.unallocatedCollectedTotal, cur)}",
+                        "Pending Review (Excluded): ${Formatters.formatAmount(k.pendingReviewExpectedTotal, cur)}" to
+                            "Net Operating Profit: ${Formatters.formatAmount(k.netProfit, cur)}",
+                        "Expenses: ${Formatters.formatAmount(k.expensesTotal, cur)} (Paid: ${Formatters.formatAmount(k.paidExpensesTotal, cur)})" to
                             "Properties: ${Formatters.formatCount(properties.size)} | Units: ${Formatters.formatCount(units.size)} | Vacant: ${Formatters.formatCount(vacantUnitsCount)}" +
-                            if (notEligibleUnitsCount > 0) " | Not Eligible: ${Formatters.formatCount(notEligibleUnitsCount)}" else ""
+                            (if (notEligibleUnitsCount > 0) " | Not Eligible: ${Formatters.formatCount(notEligibleUnitsCount)}" else "")
                     )
                 }
 
@@ -506,11 +552,11 @@ object ReportExporter {
                 y += boxContentH + 16f
             }
 
-            // 3. Payments Table
+            // 3. Payments & Direct Collections Table
             val payTitle = if (isRtl) {
-                "سجل السندات والمدفوعات (${Formatters.formatCount(payments.size)})"
+                "سجل السندات والتحصيلات المعتمدة (${Formatters.formatCount(ledgerRows.size)})"
             } else {
-                "Receipts & Payments Ledger (${Formatters.formatCount(payments.size)})"
+                "Receipts & Collections Ledger (${Formatters.formatCount(ledgerRows.size)})"
             }
             val payTitleLayout = buildLayout(payTitle, sectionPaint, CONTENT_WIDTH, isRtl)
             if (y + payTitleLayout.height + 60f > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
@@ -575,8 +621,8 @@ object ReportExporter {
 
             y = drawPaymentTableHeader(y)
 
-            if (payments.isEmpty()) {
-                val emptyText = if (isRtl) "لا توجد سندات أو مدفوعات مسجلة" else "No payments recorded"
+            if (ledgerRows.isEmpty()) {
+                val emptyText = if (isRtl) "لا توجد سندات أو تحصيلات مسجلة" else "No payments or collections recorded"
                 val emptyLayout = buildLayout(emptyText, mutedPaint, CONTENT_WIDTH - 16f, isRtl, Layout.Alignment.ALIGN_CENTER)
                 val rowH = emptyLayout.height + 16f
                 canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + rowH, cardBgPaint)
@@ -584,14 +630,19 @@ object ReportExporter {
                 drawLayout(canvas, emptyLayout, MARGIN + 8f, y + 8f)
                 y += rowH
             } else {
-                payments.forEachIndexed { index, payment ->
+                ledgerRows.forEachIndexed { index, row ->
+                    val recDisplay = if (row.installmentCode.isNotBlank()) {
+                        "${Formatters.formatDisplayDigits(row.receiptNumber)} (${Formatters.formatDisplayDigits(row.installmentCode)})"
+                    } else {
+                        Formatters.formatDisplayDigits(row.receiptNumber)
+                    }
                     val cellValues = listOf(
-                        Formatters.formatDisplayDigits(payment.receiptNumber),
-                        payment.tenantNameSnapshot.ifBlank { "-" },
-                        paymentCategoryLabel(payment.categoryEnum, isRtl),
-                        Formatters.formatDate(payment.dueDateMillis),
-                        statusLabel(payment.statusEnum, isRtl),
-                        Formatters.formatAmount(payment.amount, cur)
+                        recDisplay,
+                        row.tenantName.ifBlank { "-" },
+                        paymentCategoryLabel(row.category, isRtl),
+                        Formatters.formatDate(row.paidDateMillis ?: row.dueDateMillis),
+                        if (isRtl) row.statusAr else row.statusEn,
+                        Formatters.formatAmount(row.amount, cur)
                     )
                     val cellLayouts = cellValues.mapIndexed { idx, text ->
                         val paintToUse = when (idx) {
@@ -619,6 +670,23 @@ object ReportExporter {
                     }
                     y += rowH
                 }
+
+                // Separated Totals Footer (never merges Deposits/Advances/Pending with Operating Collected)
+                val separatedSummaryLine = if (isRtl) {
+                    "إجمالي النقد المحصل: ${Formatters.formatAmount(k.grossCashInflowTotal, cur)} • إجمالي المحصل التشغيلي: ${Formatters.formatAmount(k.collectedTotal, cur)} (إيجار: ${Formatters.formatAmount(k.rentCollectedTotal, cur)} | رسوم أخرى: ${Formatters.formatAmount(k.otherOperatingCollectedTotal, cur)}) • تأمينات مستبعدة: ${Formatters.formatAmount(k.securityDepositsCollectedTotal, cur)} • دفعات مقدمة: ${Formatters.formatAmount(k.advanceCollectedTotal, cur)} • غير مخصص: ${Formatters.formatAmount(k.unallocatedCollectedTotal, cur)} • متبقي مؤكد: ${Formatters.formatAmount(k.expectedTotal, cur)}"
+                } else {
+                    "Gross Cash Collected: ${Formatters.formatAmount(k.grossCashInflowTotal, cur)} • Operating Collected: ${Formatters.formatAmount(k.collectedTotal, cur)} (Rent: ${Formatters.formatAmount(k.rentCollectedTotal, cur)} | Other Fees: ${Formatters.formatAmount(k.otherOperatingCollectedTotal, cur)}) • Deposits (Excl.): ${Formatters.formatAmount(k.securityDepositsCollectedTotal, cur)} • Advances (Excl.): ${Formatters.formatAmount(k.advanceCollectedTotal, cur)} • Unallocated: ${Formatters.formatAmount(k.unallocatedCollectedTotal, cur)} • Confirmed Unpaid: ${Formatters.formatAmount(k.expectedTotal, cur)}"
+                }
+                val sepLayout = buildLayout(separatedSummaryLine, bodyBoldPaint, CONTENT_WIDTH - 16f, isRtl)
+                val sepH = sepLayout.height + 12f
+                if (y + sepH > PAGE_HEIGHT - MARGIN - FOOTER_SPACE) {
+                    startNewPage()
+                    y = MARGIN
+                }
+                canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + sepH, lightEmeraldBg)
+                canvas.drawLine(MARGIN, y + sepH, PAGE_WIDTH - MARGIN, y + sepH, dividerPaint)
+                drawLayout(canvas, sepLayout, MARGIN + 8f, y + 6f)
+                y += sepH
             }
 
             // 4. Expenses Section
@@ -1287,21 +1355,46 @@ object ReportExporter {
         payments: List<PaymentEntity>,
         expenses: List<ExpenseEntity> = emptyList(),
         legalActions: List<LegalActionEntity> = emptyList(),
-        legalActionEvents: List<LegalActionEventEntity> = emptyList()
+        legalActionEvents: List<LegalActionEventEntity> = emptyList(),
+        paymentSchedules: List<PaymentScheduleEntity> = emptyList(),
+        scheduledInstallments: List<ScheduledInstallmentEntity> = emptyList(),
+        paymentCollections: List<PaymentCollectionTransactionEntity> = emptyList(),
+        sequenceResolution: PaymentSequenceResolution? = null,
+        analyticsSnapshot: ReportsAnalyticsSnapshot? = null
     ): File = withContext(Dispatchers.IO) {
         Formatters.configure(settings.dateFormatPattern, settings.numberFormatMode, settings.languageCode)
         val isRtl = settings.languageCode != "en"
 
         val file = createUniqueReportFile(context, "AqarPlus_Financial_Data", ext = "xlsx")
 
-        val paidTotal = payments.filter { it.statusEnum == PaymentStatus.PAID }.sumOf { it.amount }
-        val pendingTotal = payments.filter { it.statusEnum == PaymentStatus.PENDING }.sumOf { it.amount }
-        val overdueTotal = payments.filter { it.statusEnum == PaymentStatus.OVERDUE }.sumOf { it.amount }
-        val paidExpensesTotal = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
-        val expensesTotal = expenses.sumOf { it.amount }
-        val brokerageTotal = payments.filter { it.categoryEnum == PaymentCategory.BROKERAGE_FEE }.sumOf { it.amount }
-        val penaltyTotal = payments.filter { it.categoryEnum == PaymentCategory.CANCELLATION_FEE }.sumOf { it.amount }
-        val netProfit = paidTotal - paidExpensesTotal
+        val resolvedSequence = sequenceResolution ?: PaymentSequenceResolver.resolve(
+            payments = payments,
+            schedules = paymentSchedules,
+            installments = scheduledInstallments,
+            collections = paymentCollections,
+            customSchedules = emptyList()
+        )
+        val snapshot = analyticsSnapshot ?: ReportsAnalyticsEngine.build(
+            properties = properties,
+            units = units,
+            tenants = tenants,
+            payments = payments,
+            expenses = expenses,
+            paymentSchedules = paymentSchedules,
+            scheduledInstallments = scheduledInstallments,
+            paymentCollections = paymentCollections,
+            legalActions = legalActions,
+            sequenceResolution = resolvedSequence
+        )
+        val k = snapshot.kpis
+        val expensesTotal = k.expensesTotal
+        val ledgerRows = ReportsAnalyticsEngine.buildNormalizedLedgerRows(
+            snapshot = snapshot,
+            sequenceResolution = resolvedSequence,
+            tenants = tenants,
+            properties = properties,
+            units = units
+        )
 
         val styleHeader = 1
         val styleBody = 2
@@ -1313,7 +1406,7 @@ object ReportExporter {
         val styleTotalLabel = 8
         val styleTotalNum = 9
 
-        // Sheet 1: Summary
+        // Sheet 1: Summary (Sourced exclusively from ReportsAnalyticsEngine)
         val summaryRows = mutableListOf<List<ExcelCell>>(
             listOf(
                 ExcelCell.Text(if (isRtl) "البند" else "Item", styleHeader),
@@ -1348,61 +1441,81 @@ object ReportExporter {
         addSummaryInt("الوحدات الشاغرة المتاحة", "Available Vacant Units", units.count { it.statusEnum == UnitStatus.VACANT }, 10)
         addSummaryInt("الوحدات غير المؤهلة للتأجير", "Not Eligible Units", units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }, 11)
         addSummaryInt("إجمالي المستأجرين", "Total Tenants", tenants.size, 12)
-        addSummaryNum("إجمالي المحصل", "Total Collected", paidTotal, 13)
-        addSummaryNum("إجمالي المعلق", "Total Pending", pendingTotal, 14)
-        addSummaryNum("إجمالي المتأخر", "Total Overdue", overdueTotal, 15)
-        addSummaryNum("إجمالي الصيانات والمصاريف", "Total Expenses", expensesTotal, 16)
+        addSummaryNum("إجمالي النقد المحصل", "Gross Cash Collected", k.grossCashInflowTotal, 13)
+        addSummaryNum("الإيجار المحصل", "Collected Rent", k.rentCollectedTotal, 14)
+        addSummaryNum("إيرادات تشغيلية أخرى (سعي / إلغاء / رسوم)", "Other Operating Revenue", k.otherOperatingCollectedTotal, 15)
+        addSummaryNum("إجمالي الإيرادات التشغيلية المحصلة", "Total Operating Collected", k.collectedTotal, 16)
+        addSummaryNum("إجمالي المعلق المؤكد", "Total Pending Confirmed", k.pendingTotal, 16)
+        addSummaryNum("إجمالي المتأخر المؤكد", "Total Overdue Confirmed", k.overdueTotal, 17)
+        addSummaryNum("التزامات قيد المراجعة (مستبعدة)", "Pending Review Obligations (Excluded)", k.pendingReviewExpectedTotal, 18)
+        addSummaryNum("التأمينات المستردة (مستبعدة من الإيراد)", "Security Deposits (Excluded)", k.securityDepositsCollectedTotal, 19)
+        addSummaryNum("الدفعات المقدمة غير المخصصة (مستبعدة)", "Unallocated Advances (Excluded)", k.advanceCollectedTotal, 20)
+        addSummaryNum("تحصيلات غير مخصصة", "Unallocated Collections", k.unallocatedCollectedTotal, 21)
+        addSummaryNum("إجمالي الصيانات والمصاريف", "Total Expenses", expensesTotal, 22)
+        addSummaryNum("المصاريف المدفوعة فعلياً", "Paid Expenses", k.paidExpensesTotal, 23)
         summaryRows.add(
             listOf(
-                ExcelCell.Text(if (isRtl) "صافي الدخل الفعلي (المحصل - المصاريف المدفوعة)" else "Net Actual Income", styleTotalLabel),
-                ExcelCell.Number(netProfit, styleTotalNum)
+                ExcelCell.Text(if (isRtl) "صافي الدخل التشغيلي (التشغيلي المحصل - المصاريف المدفوعة)" else "Net Actual Operating Income", styleTotalLabel),
+                ExcelCell.Number(k.netProfit, styleTotalNum)
             )
         )
-        addSummaryNum("إجمالي عمولات السعي", "Brokerage Fees Total", brokerageTotal, 18)
-        addSummaryNum("إجمالي رسوم الإلغاء المبكر", "Early Termination Fees", penaltyTotal, 19)
+        addSummaryNum("عمولات السعي المحصلة", "Collected Brokerage Fees", k.brokerageFeesTotal, 25)
+        addSummaryNum("رسوم الإلغاء المبكر المحصلة", "Collected Early Termination Fees", k.cancellationFeesTotal, 26)
+        addSummaryNum("رسوم تشغيلية أخرى محصلة", "Collected Other Fees", k.otherFeesCollectedTotal, 27)
 
-        // Sheet 2: Payments
+        // Sheet 2: Payments & Direct Collections
         val paymentHeaders = if (isRtl) {
             listOf("رقم السند", "المستأجر", "العقار", "الوحدة", "الفئة", "المبلغ", "تاريخ الاستحقاق", "تاريخ السداد", "الحالة", "طريقة السداد", "ملاحظات")
         } else {
             listOf("Receipt #", "Tenant", "Property", "Unit", "Category", "Amount", "Due Date", "Paid Date", "Status", "Method", "Notes")
         }
         val paymentRows = mutableListOf<List<ExcelCell>>(paymentHeaders.map { ExcelCell.Text(it, styleHeader) })
-        payments.forEachIndexed { idx, p ->
+        ledgerRows.forEachIndexed { idx, row ->
             val st = if (idx % 2 == 0) styleBody else styleBodyAlt
             val nt = if (idx % 2 == 0) styleNum else styleNumAlt
+            val recDisplay = if (row.installmentCode.isNotBlank()) "${row.receiptNumber} (${row.installmentCode})" else row.receiptNumber
             paymentRows.add(
                 listOf(
-                    ExcelCell.Text(p.receiptNumber, st),
-                    ExcelCell.Text(p.tenantNameSnapshot, st),
-                    ExcelCell.Text(p.propertyNameSnapshot, st),
-                    ExcelCell.Text(p.unitNumberSnapshot, st),
-                    ExcelCell.Text(paymentCategoryLabel(p.categoryEnum, isRtl), st),
-                    ExcelCell.Number(p.amount, nt),
-                    ExcelCell.Text(Formatters.formatDate(p.dueDateMillis), st),
-                    ExcelCell.Text(p.paidDateMillis?.let { Formatters.formatDate(it) } ?: "-", st),
-                    ExcelCell.Text(statusLabel(p.statusEnum, isRtl), st),
-                    ExcelCell.Text(paymentMethodLabel(p.methodEnum, isRtl), st),
-                    ExcelCell.Text(p.notes, st)
+                    ExcelCell.Text(recDisplay, st),
+                    ExcelCell.Text(row.tenantName, st),
+                    ExcelCell.Text(row.propertyName, st),
+                    ExcelCell.Text(row.unitNumber, st),
+                    ExcelCell.Text(paymentCategoryLabel(row.category, isRtl), st),
+                    ExcelCell.Number(row.amount, nt),
+                    ExcelCell.Text(Formatters.formatDate(row.dueDateMillis), st),
+                    ExcelCell.Text(row.paidDateMillis?.let { Formatters.formatDate(it) } ?: "-", st),
+                    ExcelCell.Text(if (isRtl) row.statusAr else row.statusEn, st),
+                    ExcelCell.Text(paymentMethodLabel(row.paymentMethod, isRtl), st),
+                    ExcelCell.Text(row.notes, st)
                 )
             )
         }
-        if (payments.isNotEmpty()) {
-            paymentRows.add(
-                listOf(
-                    ExcelCell.Text(if (isRtl) "الإجمالي" else "Total", styleTotalLabel),
-                    ExcelCell.Text("", styleTotalLabel),
-                    ExcelCell.Text("", styleTotalLabel),
-                    ExcelCell.Text("", styleTotalLabel),
-                    ExcelCell.Text("", styleTotalLabel),
-                    ExcelCell.Number(payments.sumOf { it.amount }, styleTotalNum),
-                    ExcelCell.Text("", styleTotalLabel),
-                    ExcelCell.Text("", styleTotalLabel),
-                    ExcelCell.Text("", styleTotalLabel),
-                    ExcelCell.Text("", styleTotalLabel),
-                    ExcelCell.Text("", styleTotalLabel)
+        if (ledgerRows.isNotEmpty()) {
+            fun addSeparatedTotalRow(labelAr: String, labelEn: String, amount: Double) {
+                paymentRows.add(
+                    listOf(
+                        ExcelCell.Text(if (isRtl) labelAr else labelEn, styleTotalLabel),
+                        ExcelCell.Text("", styleTotalLabel),
+                        ExcelCell.Text("", styleTotalLabel),
+                        ExcelCell.Text("", styleTotalLabel),
+                        ExcelCell.Text("", styleTotalLabel),
+                        ExcelCell.Number(amount, styleTotalNum),
+                        ExcelCell.Text("", styleTotalLabel),
+                        ExcelCell.Text("", styleTotalLabel),
+                        ExcelCell.Text("", styleTotalLabel),
+                        ExcelCell.Text("", styleTotalLabel),
+                        ExcelCell.Text("", styleTotalLabel)
+                    )
                 )
-            )
+            }
+            addSeparatedTotalRow("إجمالي النقد المحصل", "Gross Cash Collected", k.grossCashInflowTotal)
+            addSeparatedTotalRow("إجمالي الإيرادات التشغيلية المحصلة (إيجار + رسوم)", "Total Operating Collected (Rent + Fees)", k.collectedTotal)
+            addSeparatedTotalRow("إجمالي الإيجار المحصل", "Collected Rent Total", k.rentCollectedTotal)
+            addSeparatedTotalRow("إيرادات تشغيلية أخرى محصلة", "Other Operating Revenue Collected", k.otherOperatingCollectedTotal)
+            addSeparatedTotalRow("التأمينات المستردة (مستبعدة من الإيراد)", "Security Deposits (Excluded)", k.securityDepositsCollectedTotal)
+            addSeparatedTotalRow("الدفعات المقدمة غير المخصصة (مستبعدة)", "Unallocated Advances (Excluded)", k.advanceCollectedTotal)
+            addSeparatedTotalRow("تحصيلات غير مخصصة", "Unallocated Collections", k.unallocatedCollectedTotal)
+            addSeparatedTotalRow("المستحقات المؤكدة غير المسددة (معلق + متأخر)", "Confirmed Unpaid (Pending + Overdue)", k.expectedTotal)
         }
 
         // Sheet 3: Tenants
@@ -1614,6 +1727,17 @@ object ReportExporter {
         return intent
     }
 
+    private fun startExternalIntent(context: Context, intent: Intent) {
+        prepareStartIntent(context, intent)
+        AppSessionGuard.markExternalFlowStarting()
+        try {
+            context.startActivity(intent)
+        } catch (t: Throwable) {
+            AppSessionGuard.cancelPendingExternalFlow()
+            throw t
+        }
+    }
+
     fun openFile(context: Context, file: File, mimeType: String): Boolean {
         val readableFile = com.example.storage.LocalFileCryptoEngine.materializeReadableFile(context, file)
             ?: return false
@@ -1628,9 +1752,8 @@ object ReportExporter {
             prepareStartIntent(context, viewIntent)
             val chooser = Intent.createChooser(viewIntent, readableFile.name).apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(chooser)
+            startExternalIntent(context, chooser)
             true
         } catch (_: Exception) {
             false
@@ -1653,9 +1776,8 @@ object ReportExporter {
             prepareStartIntent(context, intent)
             val chooser = Intent.createChooser(intent, title).apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(chooser)
+            startExternalIntent(context, chooser)
             true
         } catch (_: Exception) {
             false
@@ -1694,9 +1816,8 @@ object ReportExporter {
                 if (Formatters.isRtl()) "إرسال عبر البريد الإلكتروني" else "Send via Email"
             ).apply {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(chooser)
+            startExternalIntent(context, chooser)
             true
         } catch (_: Exception) {
             false
@@ -1716,9 +1837,8 @@ object ReportExporter {
                 clipData = ClipData.newRawUri(readableFile.name, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            prepareStartIntent(context, waIntent)
             try {
-                context.startActivity(waIntent)
+                startExternalIntent(context, waIntent)
                 return true
             } catch (_: Exception) {
             }
@@ -1998,11 +2118,9 @@ object ReportExporter {
                     val chooser = Intent.createChooser(
                         prep.intent,
                         if (isRtl) "مشاركة العرض العقاري" else "Share Property Offer"
-                    ).apply {
-                        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
+                    )
                     try {
-                        context.startActivity(chooser)
+                        startExternalIntent(context, chooser)
                         OfferShareResult.Success(attachedCount = 0, targetPackage = null)
                     } catch (_: Exception) {
                         OfferShareResult.NoTargetApp(
@@ -2034,7 +2152,7 @@ object ReportExporter {
                         }.getOrDefault(false)
                         if (canHandle) {
                             try {
-                                context.startActivity(pkgIntent)
+                                startExternalIntent(context, pkgIntent)
                                 return OfferShareResult.Success(attachedCount = prep.items.size, targetPackage = pkg)
                             } catch (_: Exception) {
                             }
@@ -2049,10 +2167,9 @@ object ReportExporter {
                     if (isRtl) "مشاركة العرض مع الوسائط (${prep.items.size})" else "Share Offer with Media (${prep.items.size})"
                 ).apply {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 try {
-                    context.startActivity(chooser)
+                    startExternalIntent(context, chooser)
                     OfferShareResult.Success(attachedCount = prep.items.size, targetPackage = null)
                 } catch (_: Exception) {
                     OfferShareResult.NoTargetApp(
@@ -2085,9 +2202,8 @@ object ReportExporter {
             val intl = if (digits.startsWith("0") && digits.length == 10) "966${digits.drop(1)}" else digits
             val uri = Uri.parse("https://wa.me/$intl?text=${Uri.encode(message)}")
             val viewIntent = Intent(Intent.ACTION_VIEW, uri)
-            prepareStartIntent(context, viewIntent)
             try {
-                context.startActivity(viewIntent)
+                startExternalIntent(context, viewIntent)
                 return
             } catch (_: Exception) {
             }
@@ -2098,9 +2214,8 @@ object ReportExporter {
                 setPackage(pkg)
                 putExtra(Intent.EXTRA_TEXT, message)
             }
-            prepareStartIntent(context, sendIntent)
             try {
-                context.startActivity(sendIntent)
+                startExternalIntent(context, sendIntent)
                 return
             } catch (_: Exception) {
             }
@@ -2114,10 +2229,8 @@ object ReportExporter {
             val c = Intent.createChooser(
                 chooser,
                 if (Formatters.isRtl()) "مشاركة عبر واتساب" else "Share via WhatsApp"
-            ).apply {
-                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(c)
+            )
+            startExternalIntent(context, c)
         } catch (_: Exception) {
         }
     }
@@ -2126,9 +2239,8 @@ object ReportExporter {
         if (url.isBlank()) return
         val normalized = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized))
-        prepareStartIntent(context, intent)
         try {
-            context.startActivity(intent)
+            startExternalIntent(context, intent)
         } catch (_: Exception) {
         }
     }
@@ -2146,9 +2258,8 @@ object ReportExporter {
             clipData = ClipData.newRawUri(file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        prepareStartIntent(context, driveIntent)
         return try {
-            context.startActivity(driveIntent)
+            startExternalIntent(context, driveIntent)
             true
         } catch (_: Exception) {
             shareFile(context, file, mimeType, title)
@@ -2229,19 +2340,16 @@ object ReportExporter {
         val googleCalIntent = Intent(baseIntent).apply {
             setPackage("com.google.android.calendar")
         }
-        prepareStartIntent(context, googleCalIntent)
         return try {
-            context.startActivity(googleCalIntent)
+            startExternalIntent(context, googleCalIntent)
             true
         } catch (_: Exception) {
             try {
                 val chooser = Intent.createChooser(
                     baseIntent,
                     if (Formatters.isRtl()) "مزامنة مع تقويم Google" else "Sync with Google Calendar"
-                ).apply {
-                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(chooser)
+                )
+                startExternalIntent(context, chooser)
                 true
             } catch (_: Exception) {
                 false

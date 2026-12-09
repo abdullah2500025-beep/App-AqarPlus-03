@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -204,7 +205,9 @@ fun TenantDetailScreen(
     onOpenContactExportTemplates: (() -> Unit)? = null,
     onLaunchContactInsertIntent: ((Intent) -> Boolean)? = null,
     onAppendTenantDocuments: ((Long, com.example.data.local.PropertyRepository.TenantDocumentField, List<Uri>) -> Unit)? = null,
-    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null
+    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null,
+    onDeleteTenantWithResult: ((TenantEntity, (Boolean) -> Unit) -> Unit)? = null,
+    onRevertPayment: ((PaymentEntity, String, () -> Unit) -> Unit)? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -217,10 +220,12 @@ fun TenantDetailScreen(
     var showRenewDialog by remember { mutableStateOf(false) }
     var showVacateDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showDeleteBlockedDialog by remember { mutableStateOf(false) }
     var showNotesDialog by remember { mutableStateOf(false) }
     var showSecondaryContactDialog by remember { mutableStateOf(false) }
     var showLegalFormDialog by remember { mutableStateOf(false) }
     var showContactExportSheet by remember { mutableStateOf(false) }
+    var pendingReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
     var editingLegalAction by remember { mutableStateOf<LegalActionEntity?>(null) }
     var timelineTargetAction by remember { mutableStateOf<LegalActionEntity?>(null) }
     var legalFilterMode by rememberSaveable { mutableStateOf(LegalFilterMode.ALL) }
@@ -277,7 +282,7 @@ fun TenantDetailScreen(
     }
 
     LaunchedEffect(tenantPayments) {
-        val unpaidIds = tenantPayments.filter { it.statusEnum != PaymentStatus.PAID }.map { it.id }.toSet()
+        val unpaidIds = tenantPayments.filter { it.isUnpaidOpen }.map { it.id }.toSet()
         selectedPaymentIds = selectedPaymentIds.intersect(unpaidIds)
     }
 
@@ -1412,12 +1417,13 @@ fun TenantDetailScreen(
                                         )
                                         Text(tr("اضغط للتكبير", "Tap to zoom"), style = MaterialTheme.typography.labelSmall, color = colors.primaryAccent)
                                     }
-                                    val cardThumbReq = remember(imgPath, context) {
-                                        val model = com.example.storage.FileOptimizationEngine
-                                            .resolveDisplayImageModel(context, imgPath, preferThumbnail = true)
-                                            ?: File(imgPath)
+                                    val resolvedThumb = com.example.ui.components.rememberDisplayImageModel(
+                                        path = imgPath,
+                                        preferThumbnail = true
+                                    )
+                                    val cardThumbReq = remember(resolvedThumb, imgPath, context) {
                                         coil.request.ImageRequest.Builder(context)
-                                            .data(model)
+                                            .data(resolvedThumb ?: File(imgPath))
                                             .size(480, 320)
                                             .crossfade(false)
                                             .build()
@@ -1831,7 +1837,7 @@ fun TenantDetailScreen(
 
         val isSelectionMode = selectedPaymentIds.isNotEmpty()
         val toggleSelectionForPayment: (PaymentEntity) -> Unit = { target ->
-            if (target.statusEnum != PaymentStatus.PAID) {
+            if (target.isUnpaidOpen) {
                 selectedPaymentIds = if (target.id in selectedPaymentIds) {
                     selectedPaymentIds - target.id
                 } else {
@@ -1886,11 +1892,14 @@ fun TenantDetailScreen(
                     currency = currency,
                     lang = lang,
                     isSelectionMode = isSelectionMode,
-                    isSelected = pay.statusEnum != PaymentStatus.PAID && pay.id in selectedPaymentIds,
+                    isSelected = pay.isUnpaidOpen && pay.id in selectedPaymentIds,
                     legalLinkState = legalLookup.stateForPayment(pay.id),
                     onToggleSelection = { toggleSelectionForPayment(pay) },
                     onMarkPaymentPaid = { onMarkPaymentPaid(pay) },
-                    onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) }
+                    onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) },
+                    onRevert = if (onRevertPayment != null) {
+                        { pendingReversalPayment = pay }
+                    } else null
                 )
             }
         }
@@ -2181,11 +2190,14 @@ fun TenantDetailScreen(
                         currency = currency,
                         lang = lang,
                         isSelectionMode = isSelectionMode,
-                        isSelected = pay.statusEnum != PaymentStatus.PAID && pay.id in selectedPaymentIds,
+                        isSelected = pay.isUnpaidOpen && pay.id in selectedPaymentIds,
                         legalLinkState = legalLookup.stateForPayment(pay.id),
                         onToggleSelection = { toggleSelectionForPayment(pay) },
                         onMarkPaymentPaid = { onMarkPaymentPaid(pay) },
-                        onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) }
+                        onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) },
+                        onRevert = if (onRevertPayment != null) {
+                            { pendingReversalPayment = pay }
+                        } else null
                     )
                 }
             }
@@ -2303,7 +2315,7 @@ fun TenantDetailScreen(
 
         if (selectedSection == TenantDetailSection.PAYMENTS) {
             val selectedListForBatch = remember(tenantPayments, selectedPaymentIds) {
-                tenantPayments.filter { it.id in selectedPaymentIds && it.statusEnum != PaymentStatus.PAID }
+                tenantPayments.filter { it.id in selectedPaymentIds && it.isUnpaidOpen }
             }
             val isBatchBarVisible = selectedListForBatch.isNotEmpty()
             Box(
@@ -2451,9 +2463,13 @@ fun TenantDetailScreen(
                             Icon(Icons.Rounded.Close, contentDescription = tr("إغلاق", "Close"), tint = colors.textPrimary)
                         }
                     }
-                    val zoomReq = remember(imgPath, context) {
+                    val resolvedZoom = com.example.ui.components.rememberDisplayImageModel(
+                        path = imgPath,
+                        preferThumbnail = false
+                    )
+                    val zoomReq = remember(resolvedZoom, imgPath, context) {
                         coil.request.ImageRequest.Builder(context)
-                            .data(File(imgPath))
+                            .data(resolvedZoom ?: File(imgPath))
                             .size(1400, 1400)
                             .crossfade(false)
                             .build()
@@ -2701,12 +2717,69 @@ fun TenantDetailScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteDialog = false
-                    onDeleteTenant(tenant)
-                    onBack()
+                    if (onDeleteTenantWithResult != null) {
+                        onDeleteTenantWithResult(tenant) { deleted ->
+                            if (deleted) {
+                                onBack()
+                            } else {
+                                showDeleteBlockedDialog = true
+                            }
+                        }
+                    } else {
+                        onDeleteTenant(tenant)
+                        onBack()
+                    }
                 }) { Text(tr("حذف", "Delete"), color = colors.error, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
+            }
+        )
+    }
+
+    if (showDeleteBlockedDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteBlockedDialog = false },
+            containerColor = colors.surface,
+            modifier = Modifier.testTag("tenant_delete_blocked_dialog"),
+            title = {
+                Text(
+                    tr("يتعذر الحذف النهائي للمستأجر", "Cannot Permanently Delete Tenant"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    tr(
+                        "يمتلك هذا المستأجر إيصالات أو تحصيلات أو إجراءات قانونية مرتبطة ولا يمكن حذفه نهائياً حفاظاً على السلامة المحاسبية. يمكنك أرشفة العقد أو إخلاء الوحدة بدلاً من ذلك.",
+                        "This tenant has linked receipts, collections, or legal records and cannot be permanently deleted to preserve accounting integrity. You can archive the contract or vacate the unit instead."
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textMuted
+                )
+            },
+            confirmButton = {
+                if (tenant.isActive) {
+                    TextButton(
+                        onClick = {
+                            showDeleteBlockedDialog = false
+                            showVacateDialog = true
+                        },
+                        modifier = Modifier.testTag("tenant_delete_blocked_vacate_button")
+                    ) {
+                        Text(
+                            tr("أرشفة / إخلاء الوحدة", "Archive / Vacate Unit"),
+                            color = colors.primaryAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteBlockedDialog = false }) {
+                    Text(tr("إغلاق", "Close"), color = colors.textMuted)
+                }
             }
         )
     }
@@ -2841,6 +2914,28 @@ fun TenantDetailScreen(
             dismissButton = {
                 TextButton(onClick = { showSecondaryContactDialog = false }) {
                     Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
+                }
+            }
+        )
+    }
+
+    pendingReversalPayment?.let { targetPayment ->
+        PaymentReversalSheet(
+            payment = targetPayment,
+            currency = currency,
+            onDismiss = { pendingReversalPayment = null },
+            onConfirmReversal = { pay, reason, onComplete ->
+                if (onRevertPayment != null) {
+                    onRevertPayment(pay, reason, onComplete)
+                } else {
+                    PaymentReversalFeedbackBus.emitFailure(
+                        pay.id,
+                        if (lang == "en") {
+                            "Reversal handler is unavailable."
+                        } else {
+                            "مسار التراجع غير متاح حالياً."
+                        }
+                    )
                 }
             }
         )
@@ -2986,10 +3081,11 @@ private fun TenantPaymentBondCard(
     legalLinkState: LegalLinkBadgeState,
     onToggleSelection: () -> Unit,
     onMarkPaymentPaid: () -> Unit,
-    onExportReceipt: (viaWhatsApp: Boolean) -> Unit
+    onExportReceipt: (viaWhatsApp: Boolean) -> Unit,
+    onRevert: (() -> Unit)? = null
 ) {
     val colors = AppColors.current
-    val canSelect = pay.statusEnum != PaymentStatus.PAID
+    val canSelect = pay.isUnpaidOpen
     val categoryLabel = classification.effectiveCategory.localizedLabel(lang)
 
     Surface(
@@ -3106,7 +3202,7 @@ private fun TenantPaymentBondCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val compactPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                if (pay.statusEnum != PaymentStatus.PAID) {
+                if (pay.isUnpaidOpen) {
                     Button(
                         onClick = onMarkPaymentPaid,
                         shape = RoundedCornerShape(10.dp),
@@ -3167,6 +3263,21 @@ private fun TenantPaymentBondCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (pay.statusEnum == PaymentStatus.PAID && onRevert != null) {
+                    IconButton(
+                        onClick = onRevert,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("tenant_payment_revert_${pay.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = tr("تراجع / استرداد السند", "Reverse / Refund Receipt"),
+                            tint = colors.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

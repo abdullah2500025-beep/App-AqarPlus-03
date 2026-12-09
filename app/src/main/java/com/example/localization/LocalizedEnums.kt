@@ -192,6 +192,7 @@ fun PaymentStatus.localizedLabel(lang: String): String = when (this) {
     PaymentStatus.PAID -> lLang(lang, arabicLabel, "Paid")
     PaymentStatus.PENDING -> lLang(lang, arabicLabel, "Pending")
     PaymentStatus.OVERDUE -> lLang(lang, arabicLabel, "Overdue")
+    PaymentStatus.REVERSED -> lLang(lang, arabicLabel, "Reversed")
 }
 
 fun PaymentMethod.localizedLabel(lang: String): String = when (this) {

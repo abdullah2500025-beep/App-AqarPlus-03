@@ -42,7 +42,8 @@ enum class InstallmentOriginType(val arabicLabel: String, val englishLabel: Stri
 enum class CollectionAllocationStatus(val arabicLabel: String, val englishLabel: String) {
     ALLOCATED("مخصص لقسط", "Allocated"),
     UNALLOCATED_HISTORICAL("تحصيل تاريخي غير مخصص", "Unallocated Historical"),
-    UNALLOCATED_REVIEW("تحصيل غير مخصص للمراجعة", "Unallocated Review")
+    UNALLOCATED_REVIEW("تحصيل غير مخصص للمراجعة", "Unallocated Review"),
+    REVERSED("تحصيل معكوس", "Reversed")
 }
 
 /**

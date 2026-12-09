@@ -85,7 +85,11 @@ enum class PaymentCategory(val arabicLabel: String) {
 enum class PaymentStatus(val arabicLabel: String) {
     PAID("مدفوع"),
     PENDING("معلق"),
-    OVERDUE("متأخر")
+    OVERDUE("متأخر"),
+    REVERSED("معكوس / مسترد");
+
+    val isUnpaidOpen: Boolean
+        get() = this == PENDING || this == OVERDUE
 }
 
 enum class PaymentMethod(val arabicLabel: String) {
@@ -834,6 +838,8 @@ data class PaymentEntity(
         get() = PaymentCategory.entries.find { it.name == category } ?: PaymentCategory.RENT
     val statusEnum: PaymentStatus
         get() = PaymentStatus.entries.find { it.name == status } ?: PaymentStatus.PAID
+    val isUnpaidOpen: Boolean
+        get() = statusEnum.isUnpaidOpen
     val methodEnum: PaymentMethod
         get() = PaymentMethod.entries.find { it.name == paymentMethod } ?: PaymentMethod.BANK_TRANSFER
 }
@@ -1947,7 +1953,11 @@ fun computeLegalLinkedDuesSummary(
     }
     val legacyPayIdsCoveredByInstallments = matchedInstallments.mapNotNull { it.legacyPaymentId }.toSet()
     val matchedPayments = if (payIdSet.isEmpty()) emptyList() else {
-        allPayments.filter { it.id in payIdSet && it.id !in legacyPayIdsCoveredByInstallments }
+        allPayments.filter {
+            it.id in payIdSet &&
+                it.id !in legacyPayIdsCoveredByInstallments &&
+                it.statusEnum != PaymentStatus.REVERSED
+        }
     }
 
     val instOriginal = matchedInstallments.sumOf { it.expectedHalalas / 100.0 }

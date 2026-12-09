@@ -19,6 +19,7 @@ import com.example.domain.receipts.DocumentFormattingContext
 import com.example.domain.receipts.DocumentLanguage
 import com.example.domain.receipts.ReceiptNumberFormatter
 import com.example.domain.reports.ReportPeriodFilter
+import com.example.domain.reports.ReportsAnalyticsEngine
 import com.example.domain.reports.ReportsAnalyticsSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -184,10 +185,17 @@ object ComprehensivePdfReportGenerator {
             val k = snapshot.kpis
             drawSectionHeader("ملخص المؤشرات التنفيذية", "Executive Portfolio & Financial KPIs")
             val kpiTiles = listOf(
-                Triple(f.label("إجمالي الإيرادات المحصلة", "Total Collected Revenue"), f.formatAmount(k.collectedTotal), Color.parseColor("#047857")),
-                Triple(f.label("صافي الدخل الفعلي", "Actual Net Income"), f.formatAmount(k.netProfit), if (k.netProfit >= 0) Color.parseColor("#065F46") else Color.parseColor("#B91C1C")),
-                Triple(f.label("المستحقات المعلقة والمتأخرة", "Pending & Overdue"), f.formatAmount(k.expectedTotal), Color.parseColor("#B45309")),
+                Triple(f.label("إجمالي النقد المحصل", "Gross Cash Collected"), f.formatAmount(k.grossCashInflowTotal), Color.parseColor("#047857")),
+                Triple(f.label("إجمالي الإيرادات التشغيلية المحصلة", "Operating Collected Revenue"), f.formatAmount(k.collectedTotal), Color.parseColor("#065F46")),
+                Triple(f.label("الإيجار المحصل", "Collected Rent"), f.formatAmount(k.rentCollectedTotal), Color.parseColor("#065F46")),
+                Triple(f.label("إيرادات تشغيلية أخرى (سعي/إلغاء/رسوم)", "Other Operating Revenue"), f.formatAmount(k.otherOperatingCollectedTotal), Color.parseColor("#0F766E")),
+                Triple(f.label("صافي الدخل التشغيلي الفعلي", "Actual Net Operating Income"), f.formatAmount(k.netProfit), if (k.netProfit >= 0) Color.parseColor("#065F46") else Color.parseColor("#B91C1C")),
+                Triple(f.label("المستحقات المؤكدة (معلق / متأخر)", "Confirmed Pending / Overdue"), f.formatAmount(k.expectedTotal), Color.parseColor("#B45309")),
                 Triple(f.label("إجمالي المصاريف والصيانة", "Total Expenses & Maint."), f.formatAmount(k.expensesTotal), Color.parseColor("#B91C1C")),
+                Triple(f.label("التأمينات المستردة (مستبعدة)", "Security Deposits (Excluded)"), f.formatAmount(k.securityDepositsCollectedTotal), Color.parseColor("#475569")),
+                Triple(f.label("دفعات مقدمة غير مخصصة (مستبعدة)", "Unallocated Advances (Excl.)"), f.formatAmount(k.advanceCollectedTotal), Color.parseColor("#475569")),
+                Triple(f.label("تحصيلات غير مخصصة", "Unallocated Collections"), f.formatAmount(k.unallocatedCollectedTotal), Color.parseColor("#64748B")),
+                Triple(f.label("التزامات قيد المراجعة (مستبعدة)", "Pending Review (Excluded)"), f.formatAmount(k.pendingReviewExpectedTotal), Color.parseColor("#64748B")),
                 Triple(f.label("معدل التحصيل", "Collection Rate"), "${f.formatPercent(k.collectionRate)} (${f.formatInt(k.paidPaymentsCount)}/${f.formatInt(k.paymentsCount)})", Color.parseColor("#065F46")),
                 Triple(f.label("معدل إشغال الوحدات", "Unit Occupancy Rate"), "${f.formatPercent(k.occupancyRate)} (${f.formatInt(k.occupiedUnits)}/${f.formatInt(k.leasableUnits)})", Color.parseColor("#0F766E")),
                 Triple(f.label("العقود النشطة / القريبة الانتهاء", "Active / Expiring Contracts"), "${f.formatInt(k.activeContractsCount)} / ${f.formatInt(k.expiringSoonContractsCount)}", Color.parseColor("#1E293B")),
@@ -290,7 +298,8 @@ object ComprehensivePdfReportGenerator {
                 cols: List<TableCol>,
                 rows: List<List<String>>,
                 emptyText: String,
-                totalsRow: List<String>? = null
+                totalsRow: List<String>? = null,
+                extraFooterRows: List<List<String>> = emptyList()
             ) {
                 val positions = mutableListOf<Float>()
                 if (isRtl) {
@@ -345,8 +354,12 @@ object ComprehensivePdfReportGenerator {
                     y += rh
                 }
 
-                if (totalsRow != null) {
-                    val tLayouts = totalsRow.mapIndexed { cIdx, txt ->
+                val allFooterRows = buildList {
+                    if (totalsRow != null) add(totalsRow)
+                    addAll(extraFooterRows)
+                }
+                allFooterRows.forEach { fRow ->
+                    val tLayouts = fRow.mapIndexed { cIdx, txt ->
                         layout(txt, bodyBoldPaint, cols[cIdx].width - 8f, isRtl, cols[cIdx].align)
                     }
                     val th = (tLayouts.maxOfOrNull { it.height } ?: 12) + 10f
@@ -367,7 +380,8 @@ object ComprehensivePdfReportGenerator {
             // -----------------------------------------------------------------
             // TABLE 1: REVENUES & RECEIPTS
             // -----------------------------------------------------------------
-            drawSectionHeader("سجل الإيرادات والسندات", "Revenues & Receipts Ledger", snapshot.filteredPayments.size)
+            val normalizedLedger = ReportsAnalyticsEngine.buildNormalizedLedgerRows(snapshot, sequenceResolution)
+            drawSectionHeader("سجل الإيرادات والسندات والتحصيلات", "Revenues, Receipts & Collections Ledger", normalizedLedger.size)
             val paymentCols = listOf(
                 TableCol(f.label("السند / القسط", "Receipt / Inst"), 86f),
                 TableCol(f.label("المستأجر", "Tenant"), 104f),
@@ -376,32 +390,47 @@ object ComprehensivePdfReportGenerator {
                 TableCol(f.label("التاريخ", "Date"), 63f, Layout.Alignment.ALIGN_CENTER),
                 TableCol(f.label("الحالة", "Status"), 44f, Layout.Alignment.ALIGN_CENTER),
                 TableCol(f.label("المبلغ", "Amount"), 64f, Layout.Alignment.ALIGN_OPPOSITE)
-            ) // sum = 539? Let's make exact 539f! Wait: PAGE_WIDTH 595 - 56 = 539f!
-            val paymentRows = snapshot.filteredPayments.map { p ->
-                val seq = sequenceResolution.sequenceForPayment(p.id)
-                val instCode = p.installmentCode.ifBlank { seq?.installmentCode().orEmpty() }
-                val recNo = ReceiptNumberFormatter.resolveDisplayReceiptNumber(
-                    p.receiptNumber, p.id, settings, f, p.paidDateMillis ?: p.dueDateMillis
-                )
+            )
+            val paymentRows = normalizedLedger.map { row ->
+                val instCode = row.installmentCode
+                val recNo = row.originalPayment?.let { p ->
+                    ReceiptNumberFormatter.resolveDisplayReceiptNumber(
+                        p.receiptNumber, p.id, settings, f, p.paidDateMillis ?: p.dueDateMillis
+                    )
+                } ?: f.localizeDigits(row.receiptNumber)
                 val recAndInst = if (instCode.isNotBlank()) "$recNo\n${f.label("قسط", "Inst")} ${f.localizeDigits(instCode)}" else recNo
-                val catAndMeth = "${f.paymentCategoryLabel(p.categoryEnum)}\n${f.paymentMethodLabel(p.methodEnum)}"
+                val catAndMeth = "${f.paymentCategoryLabel(row.category)}\n${f.paymentMethodLabel(row.paymentMethod)}"
                 listOf(
                     recAndInst,
-                    p.tenantNameSnapshot,
+                    row.tenantName,
                     catAndMeth,
-                    p.issuedByName.ifBlank { "-" },
-                    f.formatDate(p.paidDateMillis ?: p.dueDateMillis),
-                    f.paymentStatusLabel(p.statusEnum),
-                    f.formatAmount(p.amount)
+                    row.issuedByName.ifBlank { "-" },
+                    f.formatDate(row.paidDateMillis ?: row.dueDateMillis),
+                    f.label(row.statusAr, row.statusEn),
+                    f.formatAmount(row.amount)
                 )
+            }
+            val separatedFooters = if (paymentRows.isNotEmpty()) {
+                listOf(
+                    listOf(f.label("إجمالي النقد المحصل", "Gross Cash Collected"), "", "", "", "", "", f.formatAmount(k.grossCashInflowTotal)),
+                    listOf(f.label("الإيجار المحصل", "Collected Rent"), "", "", "", "", "", f.formatAmount(k.rentCollectedTotal)),
+                    listOf(f.label("إيرادات تشغيلية أخرى", "Other Operating Rev."), "", "", "", "", "", f.formatAmount(k.otherOperatingCollectedTotal)),
+                    listOf(f.label("التأمينات المستردة (مستبعدة)", "Deposits (Excluded)"), "", "", "", "", "", f.formatAmount(k.securityDepositsCollectedTotal)),
+                    listOf(f.label("دفعات مقدمة غير مخصصة", "Advances (Excluded)"), "", "", "", "", "", f.formatAmount(k.advanceCollectedTotal)),
+                    listOf(f.label("تحصيلات غير مخصصة", "Unallocated Coll."), "", "", "", "", "", f.formatAmount(k.unallocatedCollectedTotal)),
+                    listOf(f.label("المستحقات المؤكدة غير المسددة", "Confirmed Unpaid"), "", "", "", "", "", f.formatAmount(k.expectedTotal))
+                )
+            } else {
+                emptyList()
             }
             renderTable(
                 cols = paymentCols,
                 rows = paymentRows,
-                emptyText = f.label("لا توجد سندات ضمن هذه الفترة", "No receipts recorded in this period"),
+                emptyText = f.label("لا توجد سندات أو تحصيلات ضمن هذه الفترة", "No receipts or collections recorded in this period"),
                 totalsRow = if (paymentRows.isNotEmpty()) listOf(
-                    f.label("الإجمالي المحصل", "Collected Total"), "", "", "", "", "", f.formatAmount(k.collectedTotal)
-                ) else null
+                    f.label("الإيراد التشغيلي المحصل", "Operating Collected Total"), "", "", "", "", "", f.formatAmount(k.collectedTotal)
+                ) else null,
+                extraFooterRows = separatedFooters
             )
 
             // -----------------------------------------------------------------

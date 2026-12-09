@@ -100,23 +100,30 @@ object ReceiptContextResolver {
         val linkedInstallment = payment.installmentId?.let { iid ->
             scheduledInstallments.find { it.id == iid }
         }
+        val sourceParentId = if (payment.sourceSystem == "PARTIAL_RECEIPT") {
+            payment.sourceTaskId.toLongOrNull()
+        } else null
         val remainingDebt = when {
+            payment.statusEnum == PaymentStatus.REVERSED -> 0.0
             payment.installmentId != null -> payments
                 .filter {
                     it.installmentId == payment.installmentId &&
-                        it.statusEnum != PaymentStatus.PAID &&
+                        it.isUnpaidOpen &&
                         (payment.statusEnum == PaymentStatus.PAID || it.id == payment.id)
                 }
                 .sumOf { it.amount }
-            payment.statusEnum == PaymentStatus.PAID && payment.receiptNumber.isNotBlank() -> payments
-                .filter {
-                    it.tenantId == payment.tenantId &&
-                        it.categoryEnum == PaymentCategory.DEBT &&
-                        it.statusEnum != PaymentStatus.PAID &&
-                        it.notes.contains(payment.receiptNumber)
+            payment.statusEnum == PaymentStatus.PAID -> payments
+                .filter { candidate ->
+                    candidate.isUnpaidOpen && (
+                        (sourceParentId != null && candidate.id == sourceParentId) ||
+                            (payment.receiptNumber.isNotBlank() &&
+                                candidate.tenantId == payment.tenantId &&
+                                candidate.categoryEnum == PaymentCategory.DEBT &&
+                                candidate.notes.contains(payment.receiptNumber))
+                        )
                 }
                 .sumOf { it.amount }
-            payment.statusEnum != PaymentStatus.PAID -> payment.amount.coerceAtLeast(0.0)
+            payment.isUnpaidOpen -> payment.amount.coerceAtLeast(0.0)
             else -> 0.0
         }
         val employee = userAccounts
@@ -263,7 +270,7 @@ object ReceiptDocumentBuilder {
         """^(?:بنود مضافة|Added items)\s*:\s*(.+)$"""
     )
     private val partialSummaryRegex = Regex(
-        """^(?:دفع جزئي:\s*الإجمالي|Partial payment:\s*Total)\s*([0-9]+(?:[.,][0-9]+)?)\s*•\s*(?:المدفوع|Paid)\s*([0-9]+(?:[.,][0-9]+)?)\s*•\s*(?:المتبقي مديونية|Remaining debt)\s*([0-9]+(?:[.,][0-9]+)?)$"""
+        """^(?:دفع(?:ة)?\s*جزئي(?:ة)?\s*[:|]?\s*الإجمالي|Partial payment\s*[:|]?\s*Total)\s*([0-9]+(?:[.,][0-9]+)*)\s*[•|]\s*(?:المدفوع|Paid)\s*([0-9]+(?:[.,][0-9]+)*)\s*[•|]\s*(?:المتبقي على السند|المتبقي مديونية|Remaining balance|Remaining debt)\s*([0-9]+(?:[.,][0-9]+)*)$"""
     )
     private val itemWithAmountRegex = Regex("""\+?\s*([^،,()]+?)\s*\(([0-9]+(?:[.,][0-9]+)?)\)""")
 
@@ -322,7 +329,8 @@ object ReceiptDocumentBuilder {
                 }
             }
 
-            val partialMatch = partialSummaryRegex.matchEntire(trimmed)
+            val normalizedForMatch = DocumentFormattingContext.toLatinDigits(trimmed)
+            val partialMatch = partialSummaryRegex.matchEntire(normalizedForMatch)
             if (partialMatch != null) {
                 val t = parseNum(partialMatch.groupValues[1])
                 val p = parseNum(partialMatch.groupValues[2])
@@ -404,6 +412,7 @@ object ReceiptDocumentBuilder {
             PaymentStatus.PAID -> formatting.label("سند قبض مالي", "Payment Receipt")
             PaymentStatus.OVERDUE -> formatting.label("مطالبة مالية متأخرة", "Overdue Payment Notice")
             PaymentStatus.PENDING -> formatting.label("إشعار استحقاق دفعة", "Payment Due Notice")
+            PaymentStatus.REVERSED -> formatting.label("سند معكوس / مسترد", "Reversed Receipt")
         }
 
         val amount = payment.amount.coerceAtLeast(0.0)
@@ -480,13 +489,31 @@ object ReceiptDocumentBuilder {
             ""
         }
 
-        // Remaining balance for the contract installment / debt
-        val instRemaining = linkedInstallment?.let { inst ->
-            val remHalalas = (inst.expectedHalalas - inst.collectedHalalas).coerceAtLeast(0L)
-            MoneyHalala.toBigDecimalMajor(remHalalas).toDouble()
-        } ?: 0.0
-        val effectiveRemaining = maxOf(remainingBalanceAmount.coerceAtLeast(0.0), instRemaining)
-        val remainingFormatted = if (settings.receiptShowRemainingBalance && effectiveRemaining >= 0.01) {
+        val isReversed = payment.statusEnum == PaymentStatus.REVERSED
+
+        // Parse structured payment breakdown details cleanly (needed for partial summary fallback too)
+        val parsedNotes = parseStructuredPaymentNotes(payment.notes)
+
+        // Remaining balance for the contract installment / debt (never shown on a reversed receipt)
+        val instRemaining = if (isReversed) {
+            0.0
+        } else {
+            linkedInstallment?.let { inst ->
+                val remHalalas = (inst.expectedHalalas - inst.collectedHalalas).coerceAtLeast(0L)
+                MoneyHalala.toBigDecimalMajor(remHalalas).toDouble()
+            } ?: 0.0
+        }
+        val noteRemaining = if (isReversed) {
+            0.0
+        } else {
+            parsedNotes.partialRemaining?.coerceAtLeast(0.0) ?: 0.0
+        }
+        val effectiveRemaining = if (isReversed) {
+            0.0
+        } else {
+            maxOf(remainingBalanceAmount.coerceAtLeast(0.0), instRemaining, noteRemaining)
+        }
+        val remainingFormatted = if (!isReversed && settings.receiptShowRemainingBalance && effectiveRemaining >= 0.01) {
             formatting.formatAmount(effectiveRemaining)
         } else {
             ""
@@ -564,8 +591,6 @@ object ReceiptDocumentBuilder {
             ""
         }
 
-        // Parse structured payment breakdown details cleanly
-        val parsedNotes = parseStructuredPaymentNotes(payment.notes)
         val unitFallbackCell = localizedUnitNumbers.ifBlank { "—" }
 
         data class DraftLine(
@@ -653,7 +678,11 @@ object ReceiptDocumentBuilder {
                 else -> round2(minOf(line.due, remainingToAllocate))
             }
             remainingToAllocate = (remainingToAllocate - paidForLine).coerceAtLeast(0.0)
-            val remForLine = round2((line.due - paidForLine).coerceAtLeast(0.0))
+            val remForLine = if (isReversed) {
+                0.0
+            } else {
+                round2((line.due - paidForLine).coerceAtLeast(0.0))
+            }
             ReceiptLineItem(
                 unitNumber = line.unit,
                 description = line.desc,
@@ -663,12 +692,12 @@ object ReceiptDocumentBuilder {
                 remainingAmount = remForLine,
                 dueFormatted = formatting.formatAmount(line.due),
                 paidFormatted = formatting.formatAmount(paidForLine),
-                remainingFormatted = if (remForLine >= 0.01) formatting.formatAmount(remForLine) else "—"
+                remainingFormatted = if (!isReversed && remForLine >= 0.01) formatting.formatAmount(remForLine) else "—"
             )
         }
 
-        val hasTableRemainingColumn = paymentLineItems.any { it.remainingAmount >= 0.01 }
-        val totalRemainingTable = round2(paymentLineItems.sumOf { it.remainingAmount })
+        val hasTableRemainingColumn = !isReversed && paymentLineItems.any { it.remainingAmount >= 0.01 }
+        val totalRemainingTable = if (isReversed) 0.0 else round2(paymentLineItems.sumOf { it.remainingAmount })
 
         val rentSum = round2(
             paymentLineItems

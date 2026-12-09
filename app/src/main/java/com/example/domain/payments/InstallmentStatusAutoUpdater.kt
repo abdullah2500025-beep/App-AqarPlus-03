@@ -242,6 +242,7 @@ object InstallmentStatusAutoUpdater {
             var allocOther = 0L
             var unalloc = 0L
             for (tx in transactions) {
+                if (tx.allocationStatus == CollectionAllocationStatus.REVERSED || tx.amountHalalas <= 0L) continue
                 if (tx.allocationStatus == CollectionAllocationStatus.ALLOCATED && !tx.installmentKey.isNullOrBlank()) {
                     val linked = installmentByKey[tx.installmentKey]
                     if (linked != null && linked.isConfirmedActive) {
@@ -356,7 +357,7 @@ object InstallmentStatusAutoUpdater {
             inst.legacyPaymentId?.let { coveredPaymentIds += it }
 
             val linkedUnpaidPayments = distinctPayments.filter { p ->
-                p.statusEnum != PaymentStatus.PAID &&
+                p.isUnpaidOpen &&
                     (p.installmentId == inst.id || (inst.legacyPaymentId != null && p.id == inst.legacyPaymentId))
             }
             linkedUnpaidPayments.forEach { coveredPaymentIds += it.id }
@@ -429,7 +430,7 @@ object InstallmentStatusAutoUpdater {
             if (matchedUnpaidPayment == null && inst.tenantId != null) {
                 distinctPayments.firstOrNull { p ->
                     p.id !in coveredPaymentIds &&
-                        p.statusEnum != PaymentStatus.PAID &&
+                        p.isUnpaidOpen &&
                         p.tenantId == inst.tenantId &&
                         RiyadhDate.fromEpochMillis(p.dueDateMillis) == today &&
                         (p.scheduleId == inst.scheduleId || p.scheduleId == null) &&
@@ -447,11 +448,7 @@ object InstallmentStatusAutoUpdater {
                 propertyNameSnapshot = propertyName,
                 unitId = unitId,
                 unitNumberSnapshot = unitNumber,
-                category = if (resolvedStatus == InstallmentStatus.PARTIALLY_PAID) {
-                    PaymentCategory.DEBT.name
-                } else {
-                    PaymentCategory.RENT.name
-                },
+                category = PaymentCategory.RENT.name,
                 amount = remainingMajor,
                 dueDateMillis = inst.dueDateMillis,
                 paidDateMillis = null,
@@ -485,7 +482,7 @@ object InstallmentStatusAutoUpdater {
         for (payment in distinctPayments) {
             if (payment.id in coveredPaymentIds) continue
             if (payment.installmentId != null && payment.installmentId in coveredInstallmentIds) continue
-            if (payment.statusEnum == PaymentStatus.PAID ||
+            if (!payment.isUnpaidOpen ||
                 payment.status == "CANCELLED" ||
                 payment.statusEnum == PaymentStatus.OVERDUE
             ) {

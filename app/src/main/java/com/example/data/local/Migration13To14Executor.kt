@@ -27,14 +27,20 @@ internal object Migration13To14Executor {
     internal var overrideTodayForTest: RiyadhDate? = null
 
     fun installIntegrityTriggers(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP TRIGGER IF EXISTS `trg_pct_before_insert_validate_allocation`")
+        db.execSQL("DROP TRIGGER IF EXISTS `trg_pct_before_update_validate_allocation`")
+
         db.execSQL(
             """
-            CREATE TRIGGER IF NOT EXISTS `trg_pct_before_insert_validate_allocation`
+            CREATE TRIGGER `trg_pct_before_insert_validate_allocation`
             BEFORE INSERT ON `payment_collection_transactions`
             FOR EACH ROW
             BEGIN
                 SELECT RAISE(ABORT, 'Collection amountHalalas must be positive')
                 WHERE NEW.`amountHalalas` <= 0;
+
+                SELECT RAISE(ABORT, 'Cannot insert new collection already marked REVERSED')
+                WHERE NEW.`allocationStatus` = 'REVERSED';
 
                 SELECT RAISE(ABORT, 'ALLOCATED transaction requires non-null installmentId')
                 WHERE NEW.`allocationStatus` = 'ALLOCATED' AND NEW.`installmentId` IS NULL;
@@ -68,12 +74,15 @@ internal object Migration13To14Executor {
 
         db.execSQL(
             """
-            CREATE TRIGGER IF NOT EXISTS `trg_pct_before_update_validate_allocation`
+            CREATE TRIGGER `trg_pct_before_update_validate_allocation`
             BEFORE UPDATE ON `payment_collection_transactions`
             FOR EACH ROW
             BEGIN
                 SELECT RAISE(ABORT, 'Collection amountHalalas must be positive')
                 WHERE NEW.`amountHalalas` <= 0;
+
+                SELECT RAISE(ABORT, 'REVERSED collection cannot be reactivated')
+                WHERE OLD.`allocationStatus` = 'REVERSED' AND NEW.`allocationStatus` != 'REVERSED';
 
                 SELECT RAISE(ABORT, 'Collection cannot be reassigned to a different installment')
                 WHERE OLD.`installmentId` IS NOT NULL
@@ -83,7 +92,7 @@ internal object Migration13To14Executor {
                 WHERE NEW.`allocationStatus` = 'ALLOCATED' AND NEW.`installmentId` IS NULL;
 
                 SELECT RAISE(ABORT, 'UNALLOCATED transaction must have null installmentId')
-                WHERE NEW.`allocationStatus` != 'ALLOCATED' AND NEW.`installmentId` IS NOT NULL;
+                WHERE NEW.`allocationStatus` NOT IN ('ALLOCATED', 'REVERSED') AND NEW.`installmentId` IS NOT NULL;
 
                 SELECT RAISE(ABORT, 'Cannot allocate collection to non-existent or CANCELLED installment')
                 WHERE NEW.`allocationStatus` = 'ALLOCATED'

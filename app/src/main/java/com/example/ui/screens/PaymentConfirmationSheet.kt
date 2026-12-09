@@ -554,7 +554,7 @@ fun PaymentConfirmationSheet(
                                     selected = isPartial,
                                     icon = Icons.Rounded.PieChart,
                                     title = tr("جزء", "Partial"),
-                                    subtitle = tr("تحديد مبلغ ومديونية", "Custom amount & debt"),
+                                    subtitle = tr("تحديد مبلغ ومدفوع جزئي", "Custom partial amount"),
                                     onClick = {
                                         isPartial = true
                                         validationError = null
@@ -614,7 +614,7 @@ fun PaymentConfirmationSheet(
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text(
-                                                    text = tr("الفرق المتبقي (المديونية)", "Remaining Balance (Debt)"),
+                                                    text = tr("الفرق المتبقي على القسط", "Remaining Installment Balance"),
                                                     style = MaterialTheme.typography.titleSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     color = colors.amberText
@@ -629,8 +629,8 @@ fun PaymentConfirmationSheet(
                                         }
                                         Text(
                                             text = tr(
-                                                "سيُصدر الإيصال بالمبلغ المدفوع الآن، ويُدرج الفرق تلقائياً في قائمة المديونية بقسم المالية.",
-                                                "The receipt will record the paid amount now, and the remaining balance will be listed under Debts in Financials."
+                                                "سيُصدر إيصال بالمبلغ المدفوع الآن، ويبقى الفرق المتبقي على نفس السند والقسط الأصلي دون تكرار التزام.",
+                                                "A receipt will be issued for the amount paid now, and the remaining balance stays on the same original receipt and installment without duplicate debt."
                                             ),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.amberText.copy(alpha = 0.9f)

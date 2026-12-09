@@ -150,10 +150,17 @@ fun SettingsScreen(
     onFontScaleChange: (Float) -> Unit = {},
     onImportCustomFont: (Uri) -> Unit,
     onRemoveCustomFont: () -> Unit,
-    onUpdatePinSecurity: (Boolean, String) -> Unit,
+    @Suppress("UNUSED_PARAMETER")
+    onUpdatePinSecurity: (Boolean, String) -> Unit = { _, _ -> },
     onLockNow: () -> Unit,
     onLoadDemoData: () -> Unit,
     onClearAllData: () -> Unit,
+    onEnablePin: (newPin: String) -> Unit = { _ -> },
+    onChangePin: (currentPin: String, newPin: String) -> Unit = { _, _ -> },
+    onDisablePin: (currentPin: String) -> Unit = { _ -> },
+    pinSecurityError: String? = null,
+    pinLockoutRemainingMillis: Long = 0L,
+    onClearPinSecurityError: () -> Unit = {},
     onUpdateNotificationPrefs: (
         notificationsEnabled: Boolean,
         notifyRentDue: Boolean,
@@ -226,11 +233,29 @@ fun SettingsScreen(
         }
     }
 
-    var pinEnabled by remember(settings.pinEnabled) { mutableStateOf(settings.pinEnabled) }
-    var pinCode by remember(settings.pinCode) { mutableStateOf(settings.pinCode) }
+    var pendingEnablePinSetup by remember(settings.pinEnabled) { mutableStateOf(false) }
+    var currentPinInput by remember { mutableStateOf("") }
+    var newPinInput by remember(settings.pinEnabled) { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
+    var showDisablePinDialog by remember { mutableStateOf(false) }
+    var disableDialogPinInput by remember { mutableStateOf("") }
+    var disableDialogLocalError by remember { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showOrphanReviewDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings.pinEnabled) {
+        if (!settings.pinEnabled) {
+            showDisablePinDialog = false
+            disableDialogPinInput = ""
+            disableDialogLocalError = null
+            currentPinInput = ""
+            newPinInput = ""
+        } else {
+            pendingEnablePinSetup = false
+            currentPinInput = ""
+            newPinInput = ""
+        }
+    }
     var autoOptimizePref by remember(settings.autoOptimizeMediaOnImport) {
         mutableStateOf(settings.autoOptimizeMediaOnImport)
     }
@@ -1413,60 +1438,130 @@ fun SettingsScreen(
                             }
                         }
                         Switch(
-                            checked = pinEnabled,
+                            checked = settings.pinEnabled || pendingEnablePinSetup,
                             onCheckedChange = { enabled ->
-                                pinEnabled = enabled
-                                if (!enabled) {
-                                    onUpdatePinSecurity(false, "")
-                                    pinError = null
+                                onClearPinSecurityError()
+                                pinError = null
+                                if (settings.pinEnabled) {
+                                    // Never disable directly from the toggle; require current PIN confirmation.
+                                    if (!enabled) {
+                                        disableDialogPinInput = ""
+                                        disableDialogLocalError = null
+                                        showDisablePinDialog = true
+                                    }
+                                } else {
+                                    pendingEnablePinSetup = enabled
+                                    newPinInput = ""
                                 }
                             },
-                            colors = emeraldSwitchColors()
+                            colors = emeraldSwitchColors(),
+                            modifier = Modifier.testTag("settings_pin_lock_switch")
                         )
                     }
 
-                    AnimatedVisibility(visible = pinEnabled) {
+                    AnimatedVisibility(visible = settings.pinEnabled || pendingEnablePinSetup) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (settings.pinEnabled) {
+                                EmeraldTextField(
+                                    value = currentPinInput,
+                                    onValueChange = { input ->
+                                        if (input.length <= 4 && input.all { it in '0'..'9' }) {
+                                            currentPinInput = input
+                                            pinError = null
+                                            onClearPinSecurityError()
+                                        }
+                                    },
+                                    label = tr("رمز الحماية الحالي (4 أرقام)", "Current Security PIN (4 digits)"),
+                                    placeholder = "••••",
+                                    keyboardType = KeyboardType.NumberPassword,
+                                    imeAction = ImeAction.Next,
+                                    leadingIcon = Icons.Rounded.Lock,
+                                    testTag = "settings_current_pin_input"
+                                )
+                            }
                             EmeraldTextField(
-                                value = pinCode,
+                                value = newPinInput,
                                 onValueChange = { input ->
-                                    if (input.length <= 4 && input.all { it.isDigit() }) {
-                                        pinCode = input
+                                    if (input.length <= 4 && input.all { it in '0'..'9' }) {
+                                        newPinInput = input
                                         pinError = null
+                                        onClearPinSecurityError()
                                     }
                                 },
-                                label = tr("رمز الحماية (4 أرقام)", "Security PIN (4 digits)"),
+                                label = if (settings.pinEnabled) {
+                                    tr("رمز الحماية الجديد (4 أرقام)", "New Security PIN (4 digits)")
+                                } else {
+                                    tr("تعيين رمز الحماية (4 أرقام)", "Set Security PIN (4 digits)")
+                                },
                                 placeholder = "••••",
                                 keyboardType = KeyboardType.NumberPassword,
                                 imeAction = ImeAction.Done,
-                                leadingIcon = Icons.Rounded.Lock,
+                                leadingIcon = Icons.Rounded.Pin,
                                 testTag = "settings_pin_input"
                             )
-                            if (pinError != null) {
-                                Text(pinError!!, color = colors.error, style = MaterialTheme.typography.labelMedium)
+                            val displayedError = pinError ?: pinSecurityError
+                            if (pinLockoutRemainingMillis > 0L) {
+                                val remSecs = ((pinLockoutRemainingMillis + 999L) / 1000L).toInt().coerceAtLeast(1)
+                                Text(
+                                    text = tr(
+                                        "التحقق موقوف مؤقتاً لمدة $remSecs ثانية بعد عدة محاولات خاطئة.",
+                                        "Verification temporarily locked for ${remSecs}s after failed attempts."
+                                    ),
+                                    color = colors.error,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.testTag("settings_pin_lockout_text")
+                                )
+                            } else if (!displayedError.isNullOrBlank()) {
+                                Text(
+                                    text = displayedError,
+                                    color = colors.error,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.testTag("settings_pin_error_text")
+                                )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                val isCooldown = pinLockoutRemainingMillis > 0L
                                 Button(
                                     onClick = {
-                                        if (pinCode.length != 4) {
-                                            pinError = lLang(lang, "يجب أن يتكون الرمز من 4 أرقام", "PIN must be 4 digits")
+                                        if (settings.pinEnabled) {
+                                            if (!com.example.security.PinSecurityEngine.isValidPin(currentPinInput)) {
+                                                pinError = lLang(lang, "أدخل الرمز الحالي المكوّن من 4 أرقام", "Enter current 4-digit PIN")
+                                            } else if (!com.example.security.PinSecurityEngine.isValidPin(newPinInput)) {
+                                                pinError = lLang(lang, "يجب أن يتكون الرمز الجديد من 4 أرقام", "New PIN must be 4 digits")
+                                            } else {
+                                                onChangePin(currentPinInput, newPinInput)
+                                            }
                                         } else {
-                                            onUpdatePinSecurity(true, pinCode)
+                                            if (!com.example.security.PinSecurityEngine.isValidPin(newPinInput)) {
+                                                pinError = lLang(lang, "يجب أن يتكون الرمز من 4 أرقام", "PIN must be 4 digits")
+                                            } else {
+                                                onEnablePin(newPinInput)
+                                            }
                                         }
                                     },
+                                    enabled = !isCooldown,
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_save_pin_button")
                                 ) {
-                                    Text(tr("تحديث الرمز", "Update PIN"), color = colors.onPrimary)
+                                    Text(
+                                        text = if (settings.pinEnabled) tr("تحديث الرمز", "Update PIN") else tr("تفعيل الرمز", "Enable PIN"),
+                                        color = colors.onPrimary
+                                    )
                                 }
-                                OutlinedButton(
-                                    onClick = onLockNow,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, colors.primaryAccent),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(tr("قفل الآن", "Lock Now"), color = colors.primaryAccent)
+                                if (settings.pinEnabled) {
+                                    OutlinedButton(
+                                        onClick = onLockNow,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, colors.primaryAccent),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_lock_now_button")
+                                    ) {
+                                        Text(tr("قفل الآن", "Lock Now"), color = colors.primaryAccent)
+                                    }
                                 }
                             }
                         }
@@ -1812,6 +1907,109 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) { Text(tr("إلغاء", "Cancel"), color = colors.textMuted) }
+            }
+        )
+    }
+
+    if (showDisablePinDialog && settings.pinEnabled) {
+        val isCooldown = pinLockoutRemainingMillis > 0L
+        AlertDialog(
+            onDismissRequest = {
+                showDisablePinDialog = false
+                disableDialogPinInput = ""
+                disableDialogLocalError = null
+                onClearPinSecurityError()
+            },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    tr("التحقق لإيقاف قفل التطبيق", "Verify PIN to Disable Lock"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.testTag("settings_disable_pin_dialog")
+                ) {
+                    Text(
+                        tr(
+                            "أدخل رمز الحماية الحالي لإلغاء تفعيل قفل التطبيق.",
+                            "Enter your current security PIN to disable app lock."
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted
+                    )
+                    EmeraldTextField(
+                        value = disableDialogPinInput,
+                        onValueChange = { input ->
+                            if (input.length <= 4 && input.all { it in '0'..'9' }) {
+                                disableDialogPinInput = input
+                                disableDialogLocalError = null
+                                onClearPinSecurityError()
+                            }
+                        },
+                        label = tr("رمز الحماية الحالي", "Current PIN"),
+                        placeholder = "••••",
+                        keyboardType = KeyboardType.NumberPassword,
+                        imeAction = ImeAction.Done,
+                        leadingIcon = Icons.Rounded.Lock,
+                        testTag = "settings_disable_pin_current_input"
+                    )
+                    val dialogError = disableDialogLocalError ?: pinSecurityError
+                    if (isCooldown) {
+                        val remSecs = ((pinLockoutRemainingMillis + 999L) / 1000L).toInt().coerceAtLeast(1)
+                        Text(
+                            text = tr(
+                                "التحقق موقوف مؤقتاً لمدة $remSecs ثانية.",
+                                "Temporarily locked for ${remSecs}s."
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.error,
+                            modifier = Modifier.testTag("settings_disable_pin_error_text")
+                        )
+                    } else if (!dialogError.isNullOrBlank()) {
+                        Text(
+                            text = dialogError,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.error,
+                            modifier = Modifier.testTag("settings_disable_pin_error_text")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isCooldown,
+                    onClick = {
+                        if (!com.example.security.PinSecurityEngine.isValidPin(disableDialogPinInput)) {
+                            disableDialogLocalError = lLang(lang, "أدخل رمز الحماية الحالي المكوّن من 4 أرقام", "Enter current 4-digit PIN")
+                        } else {
+                            onDisablePin(disableDialogPinInput)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_confirm_disable_pin_button")
+                ) {
+                    Text(
+                        tr("إيقاف القفل", "Disable Lock"),
+                        color = if (isCooldown) colors.textMuted else colors.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showDisablePinDialog = false
+                        disableDialogPinInput = ""
+                        disableDialogLocalError = null
+                        onClearPinSecurityError()
+                    },
+                    modifier = Modifier.testTag("settings_cancel_disable_pin_button")
+                ) {
+                    Text(tr("إلغاء", "Cancel"), color = colors.textMuted)
+                }
             }
         )
     }

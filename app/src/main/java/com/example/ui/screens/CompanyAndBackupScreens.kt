@@ -222,13 +222,10 @@ fun CompanyInfoScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             val logoContext = androidx.compose.ui.platform.LocalContext.current
-                            val logoModel = remember(settings.logoPath) {
-                                com.example.storage.FileOptimizationEngine.resolveDisplayImageModel(
-                                    logoContext,
-                                    settings.logoPath,
-                                    preferThumbnail = false
-                                )
-                            }
+                            val logoModel = com.example.ui.components.rememberDisplayImageModel(
+                                path = settings.logoPath,
+                                preferThumbnail = false
+                            )
                             if (logoModel != null) {
                                 AsyncImage(
                                     model = coil.request.ImageRequest.Builder(logoContext)
@@ -939,8 +936,8 @@ fun BackupScreen(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Text(tr("النسخ الاحتياطي على جوجل درايف", "Google Drive Backup"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                            Text(tr("رفع ملف النسخة الاحتياطية مباشرة إلى حسابك في Google Drive", "Upload the backup file directly to your Google Drive account"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
+                            Text(tr("مشاركة النسخة عبر جوجل درايف", "Share Backup to Google Drive"), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                            Text(tr("تصدير ملف النسخة الاحتياطية ومشاركته عبر تطبيقات المشاركة أو Google Drive", "Export and share the backup file via Share Sheet or Google Drive"), style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                         }
                     }
 
@@ -969,7 +966,7 @@ fun BackupScreen(
                     ) {
                         Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = colors.onSecondary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(tr("رفع وحفظ في جوجل درايف", "Upload & Save to Google Drive"), color = colors.onSecondary, fontWeight = FontWeight.Bold)
+                        Text(tr("مشاركة النسخة عبر جوجل درايف / التطبيقات", "Share Backup to Google Drive / Apps"), color = colors.onSecondary, fontWeight = FontWeight.Bold)
                     }
 
                     OutlinedButton(

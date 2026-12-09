@@ -1,7 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.app.Application
 import android.content.Intent
+import android.content.IntentSender
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -60,6 +62,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
@@ -83,8 +86,12 @@ import com.example.notifications.NotificationDeepLinkRequest
 import com.example.notifications.NotificationDeepLinkResolver
 import com.example.notifications.NotificationIntentExtras
 import com.example.notifications.NotificationPermissionHelper
+import com.example.security.AppSessionGuard
+import com.example.ui.DatabaseRecoveryViewModel
+import com.example.ui.DatabaseStartupState
 import com.example.ui.ExportedFileInfo
 import com.example.ui.MainViewModel
+import com.example.ui.ThemeAppearanceState
 import com.example.ui.components.BadgedTopBarIconButton
 import com.example.ui.components.DashboardAlertsDrawerSheet
 import com.example.ui.components.EmeraldBottomBar
@@ -105,6 +112,7 @@ import com.example.ui.screens.CommunicationTemplatesScreen
 import com.example.ui.screens.CompanyInfoScreen
 import com.example.ui.screens.ContractsArchiveScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DatabaseRecoveryScreen
 import com.example.ui.screens.DraftsScreen
 import com.example.ui.screens.ExpectedCollectionsScreen
 import com.example.ui.screens.ExpenseFormSheet
@@ -157,6 +165,36 @@ class MainActivity : ComponentActivity() {
                     pendingNotificationRequest = null
                 }
             )
+        }
+    }
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        AppSessionGuard.markExternalFlowStarting()
+        try {
+            @Suppress("DEPRECATION")
+            super.startActivityForResult(intent, requestCode, options)
+        } catch (t: Throwable) {
+            AppSessionGuard.cancelPendingExternalFlow()
+            throw t
+        }
+    }
+
+    override fun startIntentSenderForResult(
+        intent: IntentSender,
+        requestCode: Int,
+        fillInIntent: Intent?,
+        flagsMask: Int,
+        flagsValues: Int,
+        extraFlags: Int,
+        options: Bundle?
+    ) {
+        AppSessionGuard.markExternalFlowStarting()
+        try {
+            @Suppress("DEPRECATION")
+            super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options)
+        } catch (t: Throwable) {
+            AppSessionGuard.cancelPendingExternalFlow()
+            throw t
         }
     }
 
@@ -216,7 +254,92 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun EmeraldEstateRoot(
-    viewModel: MainViewModel = viewModel(),
+    viewModel: MainViewModel? = null,
+    pendingNotificationRoute: String? = null,
+    pendingNotificationDedupKey: String? = null,
+    pendingNotificationRequest: NotificationDeepLinkRequest? = null,
+    pendingNotificationEventId: Long = 0L,
+    minimumSplashMs: Long = 0L,
+    onConsumeNotificationRoute: () -> Unit = {}
+) {
+    if (viewModel != null) {
+        EmeraldEstateThemedApp(
+            viewModel = viewModel,
+            pendingNotificationRoute = pendingNotificationRoute,
+            pendingNotificationDedupKey = pendingNotificationDedupKey,
+            pendingNotificationRequest = pendingNotificationRequest,
+            pendingNotificationEventId = pendingNotificationEventId,
+            minimumSplashMs = minimumSplashMs,
+            onConsumeNotificationRoute = onConsumeNotificationRoute
+        )
+        return
+    }
+
+    val app = LocalContext.current.applicationContext as? Application
+    val androidVmFactory = remember(app) {
+        app?.let { ViewModelProvider.AndroidViewModelFactory(it) }
+    }
+    val recoveryViewModel: DatabaseRecoveryViewModel = viewModel(factory = androidVmFactory)
+    val startupState by recoveryViewModel.startupState.collectAsStateWithLifecycle()
+
+    when (val currentState = startupState) {
+        is DatabaseStartupState.Ready -> {
+            val mainViewModel: MainViewModel = viewModel(factory = androidVmFactory)
+            EmeraldEstateThemedApp(
+                viewModel = mainViewModel,
+                pendingNotificationRoute = pendingNotificationRoute,
+                pendingNotificationDedupKey = pendingNotificationDedupKey,
+                pendingNotificationRequest = pendingNotificationRequest,
+                pendingNotificationEventId = pendingNotificationEventId,
+                minimumSplashMs = minimumSplashMs,
+                onConsumeNotificationRoute = onConsumeNotificationRoute
+            )
+        }
+        is DatabaseStartupState.Checking -> {
+            val appearance by recoveryViewModel.themeAppearanceState.collectAsStateWithLifecycle()
+            ReadOnlyThemeWrapper(appearance = appearance) {
+                LaunchSplashScreen(isDark = AppColors.current.isDark)
+            }
+        }
+        is DatabaseStartupState.Failed -> {
+            val appearance by recoveryViewModel.themeAppearanceState.collectAsStateWithLifecycle()
+            ReadOnlyThemeWrapper(appearance = appearance) {
+                DatabaseRecoveryScreen(
+                    recoveryViewModel = recoveryViewModel,
+                    failureState = currentState
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadOnlyThemeWrapper(
+    appearance: ThemeAppearanceState,
+    content: @Composable () -> Unit
+) {
+    val systemDark = isSystemInDarkTheme()
+    val themePreset = AppThemePreset.fromKey(appearance.themeKey)
+    val themeMode = if (!appearance.isLoaded) {
+        if (systemDark) ThemeMode.DARK else ThemeMode.LIGHT
+    } else {
+        ThemeMode.fromKey(appearance.themeMode)
+    }
+    ThemeProvider(
+        themeMode = themeMode,
+        useDynamicColor = appearance.useDynamicColor,
+        themePreset = themePreset,
+        languageCode = appearance.languageCode,
+        appFontKey = appearance.appFontKey,
+        customFontPath = appearance.customFontPath,
+        fontScale = appearance.fontScale,
+        content = content
+    )
+}
+
+@Composable
+private fun EmeraldEstateThemedApp(
+    viewModel: MainViewModel,
     pendingNotificationRoute: String? = null,
     pendingNotificationDedupKey: String? = null,
     pendingNotificationRequest: NotificationDeepLinkRequest? = null,
@@ -293,6 +416,7 @@ private fun EmeraldEstateApp(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !NotificationPermissionHelper.hasPostNotificationPermission(context)
         ) {
+            AppSessionGuard.markExternalFlowStarting()
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else if (!NotificationPermissionHelper.areSystemNotificationsEnabled(context)) {
             context.startActivity(NotificationPermissionHelper.buildAppNotificationSettingsIntent(context))
@@ -379,7 +503,12 @@ private fun EmeraldEstateApp(
             onVerifyPin = viewModel::verifyPin,
             onUnlockWithoutPin = viewModel::unlockWithoutPin,
             onSwitchUser = viewModel::switchActiveUser,
-            onCompleteOnboarding = viewModel::completeOnboarding
+            onCompleteOnboarding = viewModel::completeOnboarding,
+            securityLoadError = uiState.securityLoadError,
+            securityLoadErrorMessage = uiState.securityLoadErrorMessage,
+            pinCredentialState = uiState.pinCredentialState,
+            pinLockoutRemainingMillis = uiState.pinLockoutRemainingMillis,
+            onRetrySecurityLoad = viewModel::retrySecurityLoad
         )
         return
     }
@@ -691,14 +820,14 @@ private fun EmeraldEstateApp(
                 if (dy < -0.5f) {
                     if (bottomBarScrollAccumulator > 0f) bottomBarScrollAccumulator = 0f
                     bottomBarScrollAccumulator += dy
-                    if (bottomBarScrollAccumulator <= -8f && !isBottomBarCompact) {
+                    if (bottomBarScrollAccumulator <= -24f && !isBottomBarCompact) {
                         isBottomBarCompact = true
                         bottomBarScrollAccumulator = 0f
                     }
                 } else if (dy > 0.5f) {
                     if (bottomBarScrollAccumulator < 0f) bottomBarScrollAccumulator = 0f
                     bottomBarScrollAccumulator += dy
-                    if (bottomBarScrollAccumulator >= 8f && isBottomBarCompact) {
+                    if (bottomBarScrollAccumulator >= 24f && isBottomBarCompact) {
                         isBottomBarCompact = false
                         bottomBarScrollAccumulator = 0f
                     }
@@ -1026,7 +1155,6 @@ private fun EmeraldEstateApp(
                                                 showExpenseForm = true
                                             },
                                             onMarkPaid = { payment -> pendingPaymentsForConfirmation = listOf(payment) },
-                                            onDeletePayment = viewModel::deletePayment,
                                             onMarkExpensePaid = viewModel::markExpensePaid,
                                             onDeleteExpense = viewModel::deleteExpense,
                                             onExportPdf = { viaWa -> viewModel.exportComprehensivePdf(viaWhatsApp = viaWa) },
@@ -1049,6 +1177,12 @@ private fun EmeraldEstateApp(
                                             },
                                             onRevertPayment = { payment, reason, onComplete ->
                                                 viewModel.revertPayment(payment, reason, onComplete)
+                                            },
+                                            onAllocateUnallocatedCollection = { txId, instId ->
+                                                viewModel.allocateUnallocatedCollectionToInstallment(txId, instId)
+                                            },
+                                            onCancelUnpaidClaim = { payment, reason, onComplete ->
+                                                viewModel.cancelUnpaidClaim(payment, reason, onComplete)
                                             }
                                         )
                                     }
@@ -1248,6 +1382,10 @@ private fun EmeraldEstateApp(
                                         },
                                         onOpenContactExportTemplates = {
                                             navigateSubScreen(NavRoutes.COMMUNICATION_TEMPLATES)
+                                        },
+                                        onDeleteTenantWithResult = viewModel::deleteTenantWithResult,
+                                        onRevertPayment = { payment, reason, onComplete ->
+                                            viewModel.revertPayment(payment, reason, onComplete)
                                         }
                                     )
                                 }
@@ -1295,7 +1433,10 @@ private fun EmeraldEstateApp(
                                         },
                                         onBack = ::safePopBackStack,
                                         onChangeUnitStatus = viewModel::updateUnitStatus,
-                                        isRouteActive = entryActive
+                                        isRouteActive = entryActive,
+                                        onRevertPayment = { payment, reason, onComplete ->
+                                            viewModel.revertPayment(payment, reason, onComplete)
+                                        }
                                     )
                                 }
                             }
@@ -1333,7 +1474,14 @@ private fun EmeraldEstateApp(
                                             onFontScaleChange = viewModel::updateFontScale,
                                             onImportCustomFont = viewModel::importCustomFontUri,
                                             onRemoveCustomFont = viewModel::removeCustomFont,
-                                            onUpdatePinSecurity = viewModel::updatePinSecurity,
+                                            onEnablePin = { newPin -> viewModel.enablePinSecurity(newPin) },
+                                            onChangePin = { currentPin, newPin ->
+                                                viewModel.changePinSecurity(currentPin, newPin)
+                                            },
+                                            onDisablePin = { currentPin -> viewModel.disablePinSecurity(currentPin) },
+                                            pinSecurityError = uiState.pinOperationError,
+                                            pinLockoutRemainingMillis = uiState.pinLockoutRemainingMillis,
+                                            onClearPinSecurityError = viewModel::clearPinOperationError,
                                             onLockNow = viewModel::lockApp,
                                             onLoadDemoData = viewModel::loadDemoData,
                                             onClearAllData = viewModel::clearAllData,
@@ -1461,7 +1609,8 @@ private fun EmeraldEstateApp(
                                             },
                                             onRenewContract = viewModel::renewTenantContract,
                                             onTerminateContract = viewModel::terminateContractWithPenalty,
-                                            isRouteActive = entryActive
+                                            isRouteActive = entryActive,
+                                            onTerminateContractWithReason = viewModel::terminateContractWithPenalty
                                         )
                                     }
                                 }
@@ -1960,7 +2109,7 @@ private fun EmeraldEstateApp(
             uiState.payments
                 .filter {
                     it.installmentId == iid &&
-                        it.statusEnum != PaymentStatus.PAID &&
+                        it.isUnpaidOpen &&
                         it.id !in pendingIds
                 }
                 .sumOf { it.amount }

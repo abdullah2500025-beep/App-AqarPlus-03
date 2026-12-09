@@ -25,6 +25,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,9 +35,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +50,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.domain.receipts.QrCodeMatrix
 import com.example.domain.receipts.ReceiptDocumentData
 import com.example.domain.receipts.ReceiptSectionBlock
@@ -112,17 +119,44 @@ private fun ReceiptLogoThumbnail(
     tintBg: Color,
     tintFg: Color
 ) {
-    val bitmap = remember(logoPath) {
-        if (logoPath.isNotBlank()) {
-            val bytes = com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(File(logoPath))
-            if (bytes != null && bytes.isNotEmpty()) {
-                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()?.asImageBitmap()
-            } else null
-        } else null
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val targetPx = with(density) { (sizeDp * 2).roundToPx().coerceAtLeast(96) }
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = logoPath,
+        key2 = targetPx,
+        key3 = context
+    ) {
+        value = if (logoPath.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val model = com.example.storage.FileOptimizationEngine.resolveDisplayImageModel(
+                        context = context,
+                        path = logoPath,
+                        preferThumbnail = true
+                    )
+                    when (model) {
+                        is File -> decodeSampledBitmapFile(model, targetPx)?.asImageBitmap()
+                        else -> {
+                            val bytes = com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(File(logoPath))
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                decodeSampledBitmapBytes(bytes, targetPx)?.asImageBitmap()
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                }.getOrNull()
+            }
+        }
     }
-    if (bitmap != null) {
+    val currentBitmap = bitmap
+    if (currentBitmap != null) {
         Image(
-            bitmap = bitmap,
+            bitmap = currentBitmap,
             contentDescription = monogram,
             modifier = Modifier
                 .size(sizeDp)
@@ -1407,4 +1441,34 @@ private fun ReceiptBreakdownTableSection(
         }
     }
 }
+
+private fun decodeSampledBitmapFile(file: File, targetMaxPx: Int): android.graphics.Bitmap? {
+    if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val sample = computePowerOfTwoSampleSize(bounds.outWidth, bounds.outHeight, targetMaxPx)
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeFile(file.absolutePath, opts)
+}
+
+private fun decodeSampledBitmapBytes(bytes: ByteArray, targetMaxPx: Int): android.graphics.Bitmap? {
+    if (bytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val sample = computePowerOfTwoSampleSize(bounds.outWidth, bounds.outHeight, targetMaxPx)
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
+
+private fun computePowerOfTwoSampleSize(width: Int, height: Int, targetMaxPx: Int): Int {
+    val safeTarget = targetMaxPx.coerceAtLeast(32)
+    var sample = 1
+    while ((width / sample) > safeTarget * 2 && (height / sample) > safeTarget * 2) {
+        sample *= 2
+    }
+    return sample
+}
+
 

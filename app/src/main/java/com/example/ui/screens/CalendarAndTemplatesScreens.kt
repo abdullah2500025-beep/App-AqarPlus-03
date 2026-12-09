@@ -144,7 +144,7 @@ fun CalendarTasksScreen(
         val now = System.currentTimeMillis()
         val ninetyDays = 90L * 86_400_000L
 
-        uiState.payments.filter { it.statusEnum != PaymentStatus.PAID }.forEach { pay ->
+        uiState.payments.filter { it.isUnpaidOpen }.forEach { pay ->
             list.add(
                 AutoCalendarEvent(
                     id = "pay_${pay.id}",
@@ -174,7 +174,7 @@ fun CalendarTasksScreen(
 
     val taskDayKeys = remember(uiState.tasks) { uiState.tasks.map { dayKeyOf(it.dueDateMillis) }.toSet() }
     val paymentDayKeys = remember(uiState.payments) {
-        uiState.payments.filter { it.statusEnum != PaymentStatus.PAID }.map { dayKeyOf(it.dueDateMillis) }.toSet()
+        uiState.payments.filter { it.isUnpaidOpen }.map { dayKeyOf(it.dueDateMillis) }.toSet()
     }
     val leaseDayKeys = remember(uiState.tenants) {
         uiState.tenants.filter { it.isActive }.map { dayKeyOf(it.leaseEndMillis) }.toSet()

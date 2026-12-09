@@ -28,7 +28,9 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -46,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
@@ -65,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.CompanySettings
 import com.example.data.local.UserAccountEntity
+import com.example.security.PinCredentialState
+import com.example.security.PinSecurityEngine
 import com.example.ui.components.EmeraldTextField
 import com.example.ui.components.StatusPill
 import com.example.ui.components.emeraldSwitchColors
@@ -84,7 +89,16 @@ fun AuthScreen(
     onVerifyPin: (String) -> Unit,
     onUnlockWithoutPin: () -> Unit = {},
     onSwitchUser: (UserAccountEntity) -> Unit = {},
-    onCompleteOnboarding: (ownerName: String, officeName: String, pinEnabled: Boolean, pinCode: String, loadDemo: Boolean) -> Unit
+    onCompleteOnboarding: (ownerName: String, officeName: String, pinEnabled: Boolean, pinCode: String, loadDemo: Boolean) -> Unit,
+    securityLoadError: Boolean = false,
+    securityLoadErrorMessage: String? = null,
+    pinCredentialState: PinCredentialState = when {
+        settings.hasPinConfigured || PinSecurityEngine.isValidPin(settings.pinCode) -> PinCredentialState.HASHED_VALID
+        settings.pinEnabled -> PinCredentialState.CORRUPT_OR_MISSING
+        else -> PinCredentialState.NONE
+    },
+    pinLockoutRemainingMillis: Long = 0L,
+    onRetrySecurityLoad: () -> Unit = {}
 ) {
     val colors = AppColors.current
     Box(
@@ -95,16 +109,29 @@ fun AuthScreen(
         contentAlignment = Alignment.Center
     ) {
         when {
+            securityLoadError -> {
+                SecurityLoadErrorContent(
+                    errorMessage = securityLoadErrorMessage,
+                    onRetry = onRetrySecurityLoad
+                )
+            }
             !settings.hasCompletedOnboarding -> {
                 OnboardingSetupContent(
                     defaultOfficeName = settings.officeName,
                     onCompleteOnboarding = onCompleteOnboarding
                 )
             }
+            settings.pinEnabled && pinCredentialState == PinCredentialState.CORRUPT_OR_MISSING -> {
+                PinCorruptBlockedContent(
+                    officeName = settings.officeName,
+                    onRetry = onRetrySecurityLoad
+                )
+            }
             settings.pinEnabled -> {
                 PinUnlockContent(
                     settings = settings,
                     pinError = pinError,
+                    pinLockoutRemainingMillis = pinLockoutRemainingMillis,
                     onClearPinError = onClearPinError,
                     onVerifyPin = onVerifyPin
                 )
@@ -117,6 +144,159 @@ fun AuthScreen(
                     onEnterApp = onUnlockWithoutPin
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SecurityLoadErrorContent(
+    errorMessage: String?,
+    onRetry: () -> Unit
+) {
+    val colors = AppColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 440.dp)
+            .padding(24.dp)
+            .testTag("auth_security_load_error"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = colors.errorContainer,
+            modifier = Modifier.size(64.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = tr("تعذر تحميل إعدادات الحماية", "Security Settings Load Failure"),
+                    tint = colors.error,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+        }
+        Text(
+            text = tr("تعذر التحقق من إعدادات الحماية", "Unable to Verify Security Settings"),
+            style = MaterialTheme.typography.headlineMedium,
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = tr(
+                "لأسباب أمنية، تم إبقاء التطبيق مقفلاً دون تعديل أو حذف أي بيانات. تأكد من سلامة مساحة التخزين ثم أعد المحاولة.",
+                "For your security, the app remains locked without modifying or wiping any data. Please verify device storage and retry."
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textMuted,
+            textAlign = TextAlign.Center
+        )
+        if (!errorMessage.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+        Button(
+            onClick = onRetry,
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("auth_security_retry_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = null,
+                tint = colors.onPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = tr("إعادة فحص الحماية", "Retry Security Check"),
+                color = colors.onPrimary,
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+    }
+}
+
+@Composable
+private fun PinCorruptBlockedContent(
+    officeName: String,
+    onRetry: () -> Unit
+) {
+    val colors = AppColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 440.dp)
+            .padding(24.dp)
+            .testTag("auth_pin_corrupt_blocked"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = colors.errorContainer,
+            modifier = Modifier.size(64.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = tr("رمز الحماية مفقود أو تالف", "PIN Credential Missing or Corrupted"),
+                    tint = colors.error,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        }
+        Text(
+            text = officeName.ifBlank { "Aqar Plus | عقار بلس" },
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = tr("قفل الحماية مفعّل لكن بيانات الرمز مفقودة أو تالفة", "PIN Lock Enabled — Credential Missing or Corrupted"),
+            style = MaterialTheme.typography.headlineMedium,
+            color = colors.error,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = tr(
+                "تم رفض الدخول التلقائي لحماية بياناتك المالية والعقارية، ولم يتم حذف أو تعديل أي سجل.",
+                "Automatic entry was denied to protect your financial and property records. No data was modified or deleted."
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textMuted,
+            textAlign = TextAlign.Center
+        )
+        OutlinedButton(
+            onClick = onRetry,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, colors.primaryAccent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .testTag("auth_pin_corrupt_retry_button")
+        ) {
+            Text(
+                text = tr("إعادة التحقق", "Re-check Storage"),
+                color = colors.primaryAccent,
+                style = MaterialTheme.typography.titleMedium
+            )
         }
     }
 }
@@ -410,7 +590,7 @@ private fun OnboardingSetupContent(
                         EmeraldTextField(
                             value = pinCode,
                             onValueChange = { input ->
-                                if (input.length <= 4 && input.all { it.isDigit() }) {
+                                if (input.length <= 4 && input.all { it in '0'..'9' }) {
                                     pinCode = input
                                     pinError = null
                                 }
@@ -439,8 +619,8 @@ private fun OnboardingSetupContent(
 
         Button(
             onClick = {
-                if (enablePin && pinCode.length != 4) {
-                    pinError = lLang(lang, "يرجى إدخال رمز مكون من 4 أرقام", "Please enter a 4-digit PIN")
+                if (enablePin && !PinSecurityEngine.isValidPin(pinCode)) {
+                    pinError = lLang(lang, "يرجى إدخال رمز مكون من 4 أرقام إنجليزية", "Please enter a valid 4-digit PIN")
                 } else {
                     onCompleteOnboarding(
                         ownerName.ifBlank { lLang(lang, "المالك", "Owner") },
@@ -467,8 +647,8 @@ private fun OnboardingSetupContent(
 
         OutlinedButton(
             onClick = {
-                if (enablePin && pinCode.length != 4) {
-                    pinError = lLang(lang, "يرجى إدخال رمز مكون من 4 أرقام", "Please enter a 4-digit PIN")
+                if (enablePin && !PinSecurityEngine.isValidPin(pinCode)) {
+                    pinError = lLang(lang, "يرجى إدخال رمز مكون من 4 أرقام إنجليزية", "Please enter a valid 4-digit PIN")
                 } else {
                     onCompleteOnboarding(
                         ownerName.ifBlank { lLang(lang, "المالك", "Owner") },
@@ -499,13 +679,16 @@ private fun OnboardingSetupContent(
 private fun PinUnlockContent(
     settings: CompanySettings,
     pinError: String?,
+    pinLockoutRemainingMillis: Long,
     onClearPinError: () -> Unit,
     onVerifyPin: (String) -> Unit
 ) {
     val colors = AppColors.current
     var enteredPin by remember { mutableStateOf("") }
+    val isLockedOut = pinLockoutRemainingMillis > 0L
 
     fun appendDigit(digit: String) {
+        if (isLockedOut) return
         if (enteredPin.length < 4) {
             onClearPinError()
             val next = enteredPin + digit
@@ -577,12 +760,34 @@ private fun PinUnlockContent(
             }
         }
 
-        if (!pinError.isNullOrBlank()) {
+        if (isLockedOut) {
+            val remainingSecs = ((pinLockoutRemainingMillis + 999L) / 1000L).toInt().coerceAtLeast(1)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.errorContainer,
+                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pin_lockout_banner")
+            ) {
+                Text(
+                    text = tr(
+                        "تم إيقاف المحاولات مؤقتاً. انتظر $remainingSecs ثانية.",
+                        "Too many failed attempts. Try again in ${remainingSecs}s."
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.error,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
+        } else if (!pinError.isNullOrBlank()) {
             Text(
                 text = pinError,
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.error,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("pin_error_text")
             )
         }
 
@@ -595,7 +800,9 @@ private fun PinUnlockContent(
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.testTag("pin_keypad_container")
+                modifier = Modifier
+                    .alpha(if (isLockedOut) 0.45f else 1f)
+                    .testTag("pin_keypad_container")
             ) {
                 rows.forEach { row ->
                     Row(
@@ -612,7 +819,7 @@ private fun PinUnlockContent(
                                     modifier = Modifier
                                         .size(72.dp)
                                         .clip(CircleShape)
-                                        .clickable {
+                                        .clickable(enabled = !isLockedOut) {
                                             if (enteredPin.isNotEmpty()) {
                                                 enteredPin = enteredPin.dropLast(1)
                                             }
@@ -634,7 +841,7 @@ private fun PinUnlockContent(
                                     modifier = Modifier
                                         .size(72.dp)
                                         .clip(CircleShape)
-                                        .clickable { appendDigit(key) }
+                                        .clickable(enabled = !isLockedOut) { appendDigit(key) }
                                         .testTag("pin_key_$key")
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {

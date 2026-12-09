@@ -83,7 +83,9 @@ data class BackupArchiveExportResult(
     val deduplicatedSavedBytes: Long = 0L,
     val originalPayloadBytes: Long = 0L,
     val compressedArchiveBytes: Long = 0L,
-    val isEncrypted: Boolean = false
+    val isEncrypted: Boolean = false,
+    val missingFileNames: List<String> = emptyList(),
+    val unreadableFileNames: List<String> = emptyList()
 )
 
 data class BackupSizeEstimate(
@@ -189,8 +191,22 @@ object BackupManager {
     private const val SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
 
     fun inspectJson(jsonText: String): BackupRestoreInspection {
+        if (jsonText.length > MAX_BACKUP_JSON_BYTES) {
+            throw SecurityException("Backup JSON exceeds maximum allowed size")
+        }
         val root = JSONObject(jsonText)
+        if (!root.has("schemaVersion") && !root.has("properties") && !root.has("tenants") && !root.has("settings")) {
+            throw IllegalStateException("Invalid backup JSON: missing required core schema fields")
+        }
         val version = root.optInt("schemaVersion", 1)
+        if (version < 1) {
+            throw IllegalStateException("Invalid backup schemaVersion: $version")
+        }
+        if (version > CURRENT_SCHEMA_VERSION) {
+            throw IllegalStateException(
+                "Unsupported newer backup schemaVersion: $version (max supported: $CURRENT_SCHEMA_VERSION)"
+            )
+        }
         val propArr = root.optJSONArray("properties")
         val tenantArr = root.optJSONArray("tenants")
         val payArr = root.optJSONArray("payments")
@@ -912,6 +928,9 @@ object BackupManager {
     }
 
     fun decodeFromJson(jsonText: String): BackupSnapshot {
+        if (jsonText.length > MAX_BACKUP_JSON_BYTES) {
+            throw SecurityException("Backup JSON exceeds maximum allowed size")
+        }
         val root = JSONObject(jsonText)
         if (!root.has("schemaVersion") && !root.has("properties") && !root.has("tenants") && !root.has("settings")) {
             throw IllegalStateException("Invalid backup JSON: missing required core schema fields")
@@ -919,6 +938,11 @@ object BackupManager {
         val parsedSchemaVersion = root.optInt("schemaVersion", 1)
         if (parsedSchemaVersion < 1) {
             throw IllegalStateException("Invalid backup schemaVersion: $parsedSchemaVersion")
+        }
+        if (parsedSchemaVersion > CURRENT_SCHEMA_VERSION) {
+            throw IllegalStateException(
+                "Unsupported newer backup schemaVersion: $parsedSchemaVersion (max supported: $CURRENT_SCHEMA_VERSION)"
+            )
         }
         val settingsObj = root.optJSONObject("settings") ?: JSONObject()
         val settings = CompanySettings(
@@ -1761,6 +1785,27 @@ object BackupManager {
     private const val ARCHIVE_FILES_DIR = "files/"
     private const val ARCHIVE_PATH_PREFIX = "aqar_backup_files/"
 
+    internal const val MAX_BACKUP_JSON_BYTES = 64L * 1024L * 1024L
+    internal const val MAX_MANIFEST_JSON_BYTES = 16L * 1024L * 1024L
+    internal const val MAX_ZIP_ENTRIES = 10_000
+    internal const val MAX_ZIP_SINGLE_ENTRY_BYTES = 256L * 1024L * 1024L
+    internal const val MAX_ZIP_TOTAL_DECOMPRESSED_BYTES = 1024L * 1024L * 1024L
+    internal const val MAX_ZIP_COMPRESSION_RATIO = 500L
+    private const val MAX_SPLIT_PARTS = 5_000
+    private const val MIN_REQUIRED_FREE_SPACE_BUFFER = 2L * 1024L * 1024L
+
+    @androidx.annotation.VisibleForTesting
+    internal var freeSpaceOverrideBytesForTest: Long? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var maxSingleEntryBytesOverrideForTest: Long? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var maxTotalDecompressedBytesOverrideForTest: Long? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var maxZipCompressionRatioOverrideForTest: Long? = null
+
     private val ENCRYPTED_MAGIC = byteArrayOf(
         'A'.code.toByte(), 'Q'.code.toByte(), 'A'.code.toByte(), 'R'.code.toByte(),
         'E'.code.toByte(), 'N'.code.toByte(), 'C'.code.toByte(), '1'.code.toByte()
@@ -1816,13 +1861,15 @@ object BackupManager {
         val sizeBytes: Long,
         val crc32: Long,
         val useStored: Boolean,
-        val decryptedBytes: ByteArray? = null
+        val isLocallyEncrypted: Boolean
     )
 
     private data class PreparedPackPlan(
         val rewrittenSnapshot: BackupSnapshot,
         val packedEntries: List<PackedFileEntry>,
         val missingFilesCount: Int,
+        val missingFileNames: List<String>,
+        val unreadableFileNames: List<String>,
         val referencedFilesCount: Int,
         val deduplicatedFilesCount: Int,
         val deduplicatedSavedBytes: Long,
@@ -1838,13 +1885,6 @@ object BackupManager {
             norm.contains("/thumbnails/") ||
             norm.contains("/image_cache/") ||
             norm.contains("/restore_staging/")
-    }
-
-    private fun computeSha256CrcAndSizeFromBytes(bytes: ByteArray): Triple<String, Long, Long> {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        val crc = CRC32().apply { update(bytes) }
-        val sha = digest.joinToString("") { "%02x".format(it) }
-        return Triple(sha, crc.value, bytes.size.toLong())
     }
 
     private fun computeSha256CrcAndSize(file: File): Triple<String, Long, Long> {
@@ -1876,6 +1916,8 @@ object BackupManager {
         val tokenBySha256 = linkedMapOf<String, String>()
         val packedEntries = mutableListOf<PackedFileEntry>()
         var missingFilesCount = 0
+        val missingFileNames = mutableListOf<String>()
+        val unreadableFileNames = mutableListOf<String>()
         var referencedFilesCount = 0
         var deduplicatedFilesCount = 0
         var deduplicatedSavedBytes = 0L
@@ -1917,39 +1959,56 @@ object BackupManager {
             )
         }
 
-        fun resolveLocalFile(rawPath: String): File? {
+        fun resolveLocalFile(rawPath: String): Pair<File?, Boolean> {
             val trimmed = rawPath.trim()
-            if (trimmed.isBlank()) return null
+            if (trimmed.isBlank()) return null to false
             if (trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true) ||
                 trimmed.startsWith("content://", ignoreCase = true) ||
                 trimmed.startsWith(ARCHIVE_PATH_PREFIX)
             ) {
-                return null
+                return null to false
             }
             val candidate = if (trimmed.startsWith("file://", ignoreCase = true)) {
                 Uri.parse(trimmed).path?.let { File(it) } ?: File(trimmed)
             } else {
                 File(trimmed)
             }
-            if (isExcludedCacheOrThumbPath(candidate)) return null
+            if (isExcludedCacheOrThumbPath(candidate)) return null to false
+            if (candidate.exists() && candidate.isFile && !candidate.canRead()) {
+                return candidate to true
+            }
             return if (candidate.exists() && candidate.isFile && candidate.canRead() && candidate.length() > 0L) {
-                candidate
+                candidate to false
             } else {
-                null
+                null to false
             }
         }
 
         fun packPath(rawPath: String, category: String): String {
             val trimmed = rawPath.trim()
             if (trimmed.isBlank()) return rawPath
-            val file = resolveLocalFile(trimmed)
+            val (file, existsButUnreadable) = resolveLocalFile(trimmed)
+            if (existsButUnreadable && file != null) {
+                unreadableFileNames.add(file.name)
+                if (strictDecryptEncryptedFiles) {
+                    throw IllegalStateException("Unreadable attachment file cannot be backed up: ${file.name}")
+                }
+                missingFilesCount++
+                return rawPath
+            }
             if (file == null) {
                 if (!trimmed.startsWith("http://", ignoreCase = true) &&
                     !trimmed.startsWith("https://", ignoreCase = true) &&
                     !trimmed.startsWith(ARCHIVE_PATH_PREFIX)
                 ) {
+                    val fName = if (trimmed.startsWith("content://", ignoreCase = true)) {
+                        trimmed.substringAfterLast('/').ifBlank { trimmed }
+                    } else {
+                        File(trimmed).name.ifBlank { trimmed }
+                    }
                     missingFilesCount++
+                    if (missingFileNames.size < 20) missingFileNames.add(fName)
                 }
                 return rawPath
             }
@@ -1977,20 +2036,21 @@ object BackupManager {
             }
 
             val isLocalEncrypted = com.example.storage.LocalFileCryptoEngine.isEncryptedFile(file)
-            val portableBytes = if (isLocalEncrypted) {
-                val plain = com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(file)
-                if (plain == null && strictDecryptEncryptedFiles) {
-                    throw IllegalStateException("Unable to decrypt local file for portable backup: ${file.name}")
+            val digestResult = com.example.storage.LocalFileCryptoEngine.computePlaintextDigestForBackup(file)
+            if (digestResult == null) {
+                if (strictDecryptEncryptedFiles) {
+                    val msg = if (isLocalEncrypted) {
+                        "Unable to decrypt local file for portable backup: ${file.name}"
+                    } else {
+                        "Corrupted or unreadable attachment file: ${file.name}"
+                    }
+                    throw IllegalStateException(msg)
                 }
-                plain
-            } else {
-                null
+                missingFilesCount++
+                if (missingFileNames.size < 20) missingFileNames.add(file.name)
+                return rawPath
             }
-            val (sha256, crc32, sizeBytes) = if (portableBytes != null) {
-                computeSha256CrcAndSizeFromBytes(portableBytes)
-            } else {
-                computeSha256CrcAndSize(file)
-            }
+            val (sha256, crc32, sizeBytes) = digestResult
             rawMediaBytes += sizeBytes
             tokenBySha256[sha256]?.let { dedupToken ->
                 tokenByCanonicalPath[canonicalKey] = dedupToken
@@ -2034,7 +2094,7 @@ object BackupManager {
                     sizeBytes = sizeBytes,
                     crc32 = crc32,
                     useStored = isPreCompressedFile(file),
-                    decryptedBytes = portableBytes
+                    isLocallyEncrypted = isLocalEncrypted
                 )
             )
             if (onProgress != null && totalCandidateFiles > 0) {
@@ -2059,6 +2119,8 @@ object BackupManager {
             rewrittenSnapshot = rewrittenSnapshot,
             packedEntries = packedEntries,
             missingFilesCount = missingFilesCount,
+            missingFileNames = missingFileNames,
+            unreadableFileNames = unreadableFileNames,
             referencedFilesCount = referencedFilesCount,
             deduplicatedFilesCount = deduplicatedFilesCount,
             deduplicatedSavedBytes = deduplicatedSavedBytes,
@@ -2132,6 +2194,9 @@ object BackupManager {
                 )
             }
             BackupEnvelopeType.PLAIN_JSON -> {
+                if (file.length() > MAX_BACKUP_JSON_BYTES) {
+                    throw SecurityException("Backup JSON file exceeds maximum allowed size")
+                }
                 val jsonText = file.readText(Charsets.UTF_8)
                 BackupArchiveInspection(
                     isZipArchive = false,
@@ -2248,6 +2313,8 @@ object BackupManager {
         require(maxPartBytes >= 4L * 1024L) { "Part size threshold must be at least 4KB" }
         outputDir.mkdirs()
         val stagingArchive = File.createTempFile("aqar_split_src_", ".tmp", outputDir)
+        val partFiles = mutableListOf<File>()
+        val manifestFile = File(outputDir, "${baseFileName}.parts_manifest.json")
         try {
             val exportRes = FileOutputStream(stagingArchive).buffered(IO_BUFFER_SIZE).use { out ->
                 if (!passphrase.isNullOrBlank()) {
@@ -2258,7 +2325,11 @@ object BackupManager {
             }
             val totalSha = computeFileSha256(stagingArchive)
             val totalSize = stagingArchive.length()
-            val partFiles = mutableListOf<File>()
+            val expectedParts = ((totalSize + maxPartBytes - 1L) / maxPartBytes).coerceAtLeast(1L)
+            if (expectedParts > MAX_SPLIT_PARTS) {
+                throw IllegalStateException("Split backup exceeds maximum part count limit ($MAX_SPLIT_PARTS)")
+            }
+            ensureEnoughUsableSpace(outputDir, totalSize + MIN_REQUIRED_FREE_SPACE_BUFFER)
             val partsInfo = mutableListOf<BackupSplitPartInfo>()
             val buffer = ByteArray(IO_BUFFER_SIZE)
 
@@ -2313,7 +2384,6 @@ object BackupManager {
                     }
                 })
             }
-            val manifestFile = File(outputDir, "${baseFileName}.parts_manifest.json")
             manifestFile.writeText(manifestJson.toString(2), Charsets.UTF_8)
 
             return BackupSplitResult(
@@ -2324,6 +2394,10 @@ object BackupManager {
                 totalArchiveSha256 = totalSha,
                 exportResult = exportRes.copy(compressedArchiveBytes = totalSize)
             )
+        } catch (t: Throwable) {
+            partFiles.forEach { runCatching { it.delete() } }
+            runCatching { manifestFile.delete() }
+            throw t
         } finally {
             stagingArchive.delete()
         }
@@ -2333,60 +2407,105 @@ object BackupManager {
         manifestFile: File,
         destArchiveFile: File
     ): File {
+        if (!manifestFile.exists() || !manifestFile.isFile || manifestFile.length() > MAX_MANIFEST_JSON_BYTES) {
+            throw IllegalStateException("Invalid or oversized split backup manifest")
+        }
         val root = JSONObject(manifestFile.readText(Charsets.UTF_8))
         if (!root.optBoolean("aqarSplitManifest", false)) {
             throw IllegalStateException("Not a valid AqarPlus split backup manifest")
         }
         val expectedTotalBytes = root.getLong("totalBytes")
+        val maxTotal = maxTotalDecompressedBytesOverrideForTest ?: MAX_ZIP_TOTAL_DECOMPRESSED_BYTES
+        if (expectedTotalBytes <= 0L || expectedTotalBytes > maxTotal) {
+            throw SecurityException("Split backup declared size is out of safe bounds: $expectedTotalBytes")
+        }
         val expectedTotalSha = root.getString("totalSha256")
         val partsArr = root.getJSONArray("parts")
+        if (partsArr.length() <= 0 || partsArr.length() > MAX_SPLIT_PARTS) {
+            throw SecurityException("Invalid split backup part count: ${partsArr.length()}")
+        }
+        val declaredPartCount = if (root.has("partCount")) root.getInt("partCount") else partsArr.length()
+        if (declaredPartCount != partsArr.length()) {
+            throw IllegalStateException("Split manifest partCount mismatch")
+        }
+
+        val destParent = destArchiveFile.parentFile ?: throw IllegalStateException("Missing reassembly destination directory")
+        destParent.mkdirs()
+        ensureEnoughUsableSpace(destParent, expectedTotalBytes + MIN_REQUIRED_FREE_SPACE_BUFFER)
+
         val baseDir = manifestFile.parentFile ?: throw IllegalStateException("Missing split manifest parent dir")
         val baseDirCanonical = runCatching { baseDir.canonicalPath }.getOrDefault(baseDir.absolutePath)
+        val seenPartNames = hashSetOf<String>()
+        val seenPartNumbers = hashSetOf<Int>()
         val totalDigest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(IO_BUFFER_SIZE)
         var totalWritten = 0L
 
-        BufferedOutputStream(FileOutputStream(destArchiveFile), IO_BUFFER_SIZE).use { destOut ->
-            for (i in 0 until partsArr.length()) {
-                val item = partsArr.getJSONObject(i)
-                val partName = item.getString("fileName")
-                val expectedSize = item.getLong("sizeBytes")
-                val expectedSha = item.getString("sha256")
-                val partFile = File(baseDir, partName)
-                val partCanonical = runCatching { partFile.canonicalPath }.getOrDefault("")
-                if (!partCanonical.startsWith("$baseDirCanonical${File.separator}") || !partFile.exists()) {
-                    throw IllegalStateException("Missing split backup part: $partName")
-                }
-                if (partFile.length() != expectedSize) {
-                    throw IllegalStateException("Split backup part size mismatch: $partName")
-                }
-                val partDigest = MessageDigest.getInstance("SHA-256")
-                BufferedInputStream(FileInputStream(partFile), IO_BUFFER_SIZE).use { partIn ->
-                    while (true) {
-                        val read = partIn.read(buffer)
-                        if (read <= 0) break
-                        partDigest.update(buffer, 0, read)
-                        totalDigest.update(buffer, 0, read)
-                        destOut.write(buffer, 0, read)
-                        totalWritten += read
+        try {
+            BufferedOutputStream(FileOutputStream(destArchiveFile), IO_BUFFER_SIZE).use { destOut ->
+                for (i in 0 until partsArr.length()) {
+                    val item = partsArr.getJSONObject(i)
+                    val partNum = item.optInt("partNumber", i + 1)
+                    if (!seenPartNumbers.add(partNum)) {
+                        throw SecurityException("Duplicate split backup partNumber: $partNum")
+                    }
+                    val partName = item.getString("fileName")
+                    if (partName.isBlank() ||
+                        partName.contains('\u0000') ||
+                        partName.contains('/') ||
+                        partName.contains('\\') ||
+                        partName.contains("..") ||
+                        !seenPartNames.add(partName)
+                    ) {
+                        throw SecurityException("Unsafe or duplicate split backup part name: $partName")
+                    }
+                    val expectedSize = item.getLong("sizeBytes")
+                    if (expectedSize <= 0L || totalWritten + expectedSize > expectedTotalBytes) {
+                        throw SecurityException("Invalid split backup part size for: $partName")
+                    }
+                    val expectedSha = item.getString("sha256")
+                    val partFile = File(baseDir, partName)
+                    val partCanonical = runCatching { partFile.canonicalPath }.getOrDefault("")
+                    if (!partCanonical.startsWith("$baseDirCanonical${File.separator}") || !partFile.exists()) {
+                        throw IllegalStateException("Missing split backup part: $partName")
+                    }
+                    if (partFile.length() != expectedSize) {
+                        throw IllegalStateException("Split backup part size mismatch: $partName")
+                    }
+                    val partDigest = MessageDigest.getInstance("SHA-256")
+                    BufferedInputStream(FileInputStream(partFile), IO_BUFFER_SIZE).use { partIn ->
+                        var partRead = 0L
+                        while (true) {
+                            val read = partIn.read(buffer)
+                            if (read <= 0) break
+                            partRead += read
+                            if (partRead > expectedSize) {
+                                throw IllegalStateException("Split backup part size overflow: $partName")
+                            }
+                            partDigest.update(buffer, 0, read)
+                            totalDigest.update(buffer, 0, read)
+                            destOut.write(buffer, 0, read)
+                            totalWritten += read
+                        }
+                    }
+                    val actualPartSha = partDigest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualPartSha.equals(expectedSha, ignoreCase = true)) {
+                        throw IllegalStateException("Corrupted split backup part checksum: $partName")
                     }
                 }
-                val actualPartSha = partDigest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualPartSha.equals(expectedSha, ignoreCase = true)) {
-                    throw IllegalStateException("Corrupted split backup part checksum: $partName")
-                }
             }
+            if (totalWritten != expectedTotalBytes) {
+                throw IllegalStateException("Reassembled archive size mismatch")
+            }
+            val actualTotalSha = totalDigest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualTotalSha.equals(expectedTotalSha, ignoreCase = true)) {
+                throw IllegalStateException("Reassembled archive checksum mismatch")
+            }
+            return destArchiveFile
+        } catch (t: Throwable) {
+            runCatching { destArchiveFile.delete() }
+            throw t
         }
-        if (totalWritten != expectedTotalBytes) {
-            destArchiveFile.delete()
-            throw IllegalStateException("Reassembled archive size mismatch")
-        }
-        val actualTotalSha = totalDigest.digest().joinToString("") { "%02x".format(it) }
-        if (!actualTotalSha.equals(expectedTotalSha, ignoreCase = true)) {
-            destArchiveFile.delete()
-            throw IllegalStateException("Reassembled archive checksum mismatch")
-        }
-        return destArchiveFile
     }
 
     private fun writeBackupArchiveInternal(
@@ -2519,17 +2638,15 @@ object BackupManager {
                     }
                     zip.putNextEntry(deflatedEntry)
                 }
-                val plainBytes = entry.decryptedBytes
                 var bytesSinceReport = 0L
-                if (plainBytes != null) {
-                    var offset = 0
-                    while (offset < plainBytes.size) {
-                        val len = minOf(IO_BUFFER_SIZE, plainBytes.size - offset)
-                        zip.write(plainBytes, offset, len)
-                        offset += len
-                        processedPayloadBytes += len
-                        bytesSinceReport += len
-                        if (bytesSinceReport >= 64L * 1024L && offset < plainBytes.size) {
+                val streamedOk = if (entry.isLocallyEncrypted) {
+                    com.example.storage.LocalFileCryptoEngine.copyDecryptedFileToStream(
+                        sourceFile = entry.sourceFile,
+                        outputStream = zip
+                    ) { chunkLen ->
+                        processedPayloadBytes += chunkLen
+                        bytesSinceReport += chunkLen
+                        if (bytesSinceReport >= 64L * 1024L) {
                             bytesSinceReport = 0L
                             val byteRatio = (processedPayloadBytes.toFloat() / totalPayloadBytes.toFloat()).coerceIn(0f, 1f)
                             emitProgress(
@@ -2566,6 +2683,10 @@ object BackupManager {
                             }
                         }
                     }
+                    true
+                }
+                if (!streamedOk) {
+                    throw IllegalStateException("Failed to stream attachment into backup archive: ${entry.sourceFile.name}")
                 }
                 zip.closeEntry()
                 manifestFiles.put(
@@ -2634,7 +2755,9 @@ object BackupManager {
             deduplicatedSavedBytes = plan.deduplicatedSavedBytes,
             originalPayloadBytes = originalPayloadBytes,
             compressedArchiveBytes = countingOut.bytesWritten,
-            isEncrypted = isEncrypted
+            isEncrypted = isEncrypted,
+            missingFileNames = plan.missingFileNames,
+            unreadableFileNames = plan.unreadableFileNames
         )
     }
 
@@ -2643,6 +2766,183 @@ object BackupManager {
         val spec = PBEKeySpec(passphrase, salt, ENC_PBKDF2_ITERATIONS, 256)
         val secret = factory.generateSecret(spec)
         return SecretKeySpec(secret.encoded, "AES")
+    }
+
+    private fun validateZipEntryName(rawName: String, allowDirectory: Boolean): String {
+        if (rawName.contains('\u0000')) {
+            throw SecurityException("Unsafe zip entry containing NUL byte: $rawName")
+        }
+        val segments = rawName.split('/', '\\')
+        if (segments.any { it == ".." || it == "." || it.contains(':') }) {
+            throw SecurityException("Unsafe zip path traversal attempt: $rawName")
+        }
+        val normalized = rawName.replace('\\', '/').trimStart('/')
+        if (normalized.isBlank()) {
+            throw SecurityException("Empty zip entry path")
+        }
+        if (allowDirectory) {
+            return normalized
+        }
+        val isAllowedFile = normalized == BACKUP_JSON_ENTRY ||
+            normalized == BACKUP_MANIFEST_ENTRY ||
+            (normalized.startsWith(ARCHIVE_FILES_DIR) && normalized.removePrefix(ARCHIVE_FILES_DIR).isNotBlank())
+        if (!isAllowedFile) {
+            throw SecurityException("Unexpected ZIP entry outside allowed archive layout: $normalized")
+        }
+        return normalized
+    }
+
+    private fun ensureEnoughUsableSpace(dir: File, requiredBytes: Long) {
+        if (requiredBytes <= 0L) return
+        val override = freeSpaceOverrideBytesForTest
+        val available = if (override != null) {
+            override
+        } else {
+            var probe: File? = dir
+            while (probe != null && !probe.exists()) {
+                probe = probe.parentFile
+            }
+            probe?.usableSpace ?: 0L
+        }
+        if (override != null && available < requiredBytes) {
+            throw IllegalStateException("No space left (ENOSPC): required $requiredBytes bytes, available $available bytes")
+        }
+        if (available > 0L && available < requiredBytes) {
+            throw IllegalStateException("No space left (ENOSPC): required $requiredBytes bytes, available $available bytes")
+        }
+    }
+
+    private fun verifyWrittenZipEntries(
+        zipFile: File,
+        expectManifestFileCount: Int? = null
+    ) {
+        val seenEntries = hashSetOf<String>()
+        val shaByZipEntry = linkedMapOf<String, String>()
+        val sizeByZipEntry = linkedMapOf<String, Long>()
+        var jsonText: String? = null
+        var manifestText: String? = null
+        var entryCount = 0
+        var totalDecompressedBytes = 0L
+        val maxSingle = maxSingleEntryBytesOverrideForTest ?: MAX_ZIP_SINGLE_ENTRY_BYTES
+        val maxTotal = maxTotalDecompressedBytesOverrideForTest ?: MAX_ZIP_TOTAL_DECOMPRESSED_BYTES
+        val countingIn = CountingInputStream(BufferedInputStream(FileInputStream(zipFile), IO_BUFFER_SIZE))
+        val buffer = ByteArray(IO_BUFFER_SIZE)
+
+        ZipInputStream(countingIn).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entryCount++
+                if (entryCount > MAX_ZIP_ENTRIES) {
+                    throw SecurityException("ZIP entry limit exceeded ($MAX_ZIP_ENTRIES)")
+                }
+                if (entry.isDirectory) {
+                    validateZipEntryName(entry.name, allowDirectory = true)
+                    zip.closeEntry()
+                    continue
+                }
+                val entryName = validateZipEntryName(entry.name, allowDirectory = false)
+                if (!seenEntries.add(entryName)) {
+                    throw SecurityException("Duplicate ZIP entry rejected: $entryName")
+                }
+                if (entry.size > maxSingle) {
+                    throw SecurityException("ZIP entry exceeds maximum size: $entryName")
+                }
+                when (entryName) {
+                    BACKUP_JSON_ENTRY -> {
+                        val txt = readUtf8EntryWithLimit(zip, MAX_BACKUP_JSON_BYTES, BACKUP_JSON_ENTRY)
+                        totalDecompressedBytes += txt.toByteArray(Charsets.UTF_8).size
+                        jsonText = txt
+                    }
+                    BACKUP_MANIFEST_ENTRY -> {
+                        val txt = readUtf8EntryWithLimit(zip, MAX_MANIFEST_JSON_BYTES, BACKUP_MANIFEST_ENTRY)
+                        totalDecompressedBytes += txt.toByteArray(Charsets.UTF_8).size
+                        manifestText = txt
+                    }
+                    else -> {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var entryBytes = 0L
+                        while (true) {
+                            val read = zip.read(buffer)
+                            if (read <= 0) break
+                            entryBytes += read
+                            totalDecompressedBytes += read
+                            if (entryBytes > maxSingle || totalDecompressedBytes > maxTotal) {
+                                throw SecurityException("ZIP decompressed size limit exceeded during verification")
+                            }
+                            digest.update(buffer, 0, read)
+                        }
+                        shaByZipEntry[entryName] = digest.digest().joinToString("") { "%02x".format(it) }
+                        sizeByZipEntry[entryName] = entryBytes
+                    }
+                }
+                zip.closeEntry()
+            }
+        }
+        val rawJson = jsonText ?: throw IllegalStateException("Archive missing $BACKUP_JSON_ENTRY")
+        decodeFromJson(rawJson)
+        val rawManifest = manifestText ?: throw IllegalStateException("Archive missing $BACKUP_MANIFEST_ENTRY")
+        val manifestObj = JSONObject(rawManifest)
+        val filesArr = manifestObj.optJSONArray("files") ?: JSONArray()
+        if (expectManifestFileCount != null && filesArr.length() != expectManifestFileCount) {
+            throw IllegalStateException("Backup archive attachment count mismatch")
+        }
+        if (manifestObj.has("fileCount") && manifestObj.getInt("fileCount") != filesArr.length()) {
+            throw IllegalStateException("Manifest fileCount mismatch")
+        }
+        val expectedEntries = hashSetOf<String>()
+        for (i in 0 until filesArr.length()) {
+            val item = filesArr.getJSONObject(i)
+            val zipEntry = validateZipEntryName(item.optString("zipEntry", ""), allowDirectory = false)
+            if (!expectedEntries.add(zipEntry)) {
+                throw IllegalStateException("Duplicate entry in manifest: $zipEntry")
+            }
+            val expectedSha = item.optString("sha256", "")
+            val actualSha = shaByZipEntry[zipEntry]
+                ?: throw IllegalStateException("Missing file entry in written backup: $zipEntry")
+            if (expectedSha.isBlank() || !expectedSha.equals(actualSha, ignoreCase = true)) {
+                throw IllegalStateException("Checksum mismatch in written backup: $zipEntry")
+            }
+            if (item.has("sizeBytes")) {
+                val expectedSize = item.optLong("sizeBytes", -1L)
+                val actualSize = sizeByZipEntry[zipEntry] ?: -1L
+                if (expectedSize >= 0L && actualSize != expectedSize) {
+                    throw IllegalStateException("File size mismatch in written backup: $zipEntry")
+                }
+            }
+        }
+        if (expectedEntries.size != shaByZipEntry.size) {
+            throw IllegalStateException("Backup archive contains unmanifested entries")
+        }
+    }
+
+    /**
+     * Full post-creation archive integrity verification (used before confirming backup success).
+     */
+    fun verifyWrittenBackupArchive(
+        archiveFile: File,
+        passphrase: String? = null,
+        expectManifestFileCount: Int? = null
+    ) {
+        if (!archiveFile.exists() || !archiveFile.isFile || archiveFile.length() <= 0L) {
+            throw IllegalStateException("Written backup archive is missing or empty")
+        }
+        when (inspectBackupEnvelope(archiveFile)) {
+            BackupEnvelopeType.ENCRYPTED_AQARENC1 -> {
+                if (passphrase.isNullOrBlank()) throw BackupPassphraseRequiredException()
+                val parentDir = archiveFile.parentFile ?: throw IllegalStateException("Missing parent directory")
+                val tempZip = File.createTempFile("aqar_verify_", ".zip", parentDir)
+                try {
+                    decryptEnvelopeToZipFile(archiveFile, tempZip, passphrase)
+                    verifyWrittenZipEntries(tempZip, expectManifestFileCount)
+                } finally {
+                    tempZip.delete()
+                }
+            }
+            BackupEnvelopeType.ZIP_ARCHIVE -> {
+                verifyWrittenZipEntries(archiveFile, expectManifestFileCount)
+            }
+            else -> throw IllegalStateException("Written backup file header verification failed")
+        }
     }
 
     private fun decryptEnvelopeToZipFile(
@@ -2656,6 +2956,15 @@ object BackupManager {
         if (encryptedTotalBytes <= ENCRYPTED_MAGIC.size + ENC_SALT_BYTES + ENC_IV_BYTES + 16L) {
             throw BackupInvalidPassphraseOrCorruptException("Encrypted backup file is truncated")
         }
+        val destParent = destZipFile.parentFile
+        if (destParent != null) {
+            destParent.mkdirs()
+            ensureEnoughUsableSpace(destParent, encryptedTotalBytes + MIN_REQUIRED_FREE_SPACE_BUFFER)
+        }
+        val tmpZipStage = File(
+            destParent ?: encryptedFile.parentFile,
+            ".${destZipFile.name}.${System.nanoTime()}.dec_tmp"
+        )
         try {
             BufferedInputStream(FileInputStream(encryptedFile), IO_BUFFER_SIZE).use { rawIn ->
                 val magic = ByteArray(ENCRYPTED_MAGIC.size)
@@ -2676,32 +2985,46 @@ object BackupManager {
                 }
                 val buffer = ByteArray(IO_BUFFER_SIZE)
                 var bytesSinceReport = 0L
-                CipherInputStream(countingRawIn, cipher).use { cipherIn ->
-                    BufferedOutputStream(FileOutputStream(destZipFile), IO_BUFFER_SIZE).use { out ->
-                        while (true) {
-                            val read = cipherIn.read(buffer)
-                            if (read <= 0) break
-                            out.write(buffer, 0, read)
-                            bytesSinceReport += read
-                            if (onBytesProgress != null && bytesSinceReport >= 64L * 1024L) {
-                                bytesSinceReport = 0L
-                                onBytesProgress(countingRawIn.bytesRead.coerceAtMost(cipherBodyTotal), cipherBodyTotal)
-                            }
+                BufferedOutputStream(FileOutputStream(tmpZipStage), IO_BUFFER_SIZE).use { out ->
+                    while (true) {
+                        val read = countingRawIn.read(buffer)
+                        if (read <= 0) break
+                        val dec = cipher.update(buffer, 0, read)
+                        if (dec != null && dec.isNotEmpty()) {
+                            out.write(dec)
+                        }
+                        bytesSinceReport += read
+                        if (onBytesProgress != null && bytesSinceReport >= 64L * 1024L) {
+                            bytesSinceReport = 0L
+                            onBytesProgress(countingRawIn.bytesRead.coerceAtMost(cipherBodyTotal), cipherBodyTotal)
                         }
                     }
+                    // Verify AES-GCM 128-bit authentication tag before publishing decrypted archive
+                    val tail = cipher.doFinal()
+                    if (tail != null && tail.isNotEmpty()) {
+                        out.write(tail)
+                    }
+                    out.flush()
                 }
                 onBytesProgress?.invoke(cipherBodyTotal, cipherBodyTotal)
+            }
+            if (destZipFile.exists()) destZipFile.delete()
+            if (!tmpZipStage.renameTo(destZipFile)) {
+                throw IllegalStateException("Failed to finalize decrypted archive staging file")
             }
             if (!isZipArchiveFile(destZipFile)) {
                 throw BackupInvalidPassphraseOrCorruptException("Decrypted payload is not a valid archive")
             }
         } catch (e: BackupPassphraseRequiredException) {
+            tmpZipStage.delete()
             destZipFile.delete()
             throw e
         } catch (e: BackupInvalidPassphraseOrCorruptException) {
+            tmpZipStage.delete()
             destZipFile.delete()
             throw e
         } catch (t: Throwable) {
+            tmpZipStage.delete()
             destZipFile.delete()
             throw BackupInvalidPassphraseOrCorruptException(t.localizedMessage ?: "Incorrect passphrase or corrupted archive")
         }
@@ -2752,6 +3075,9 @@ object BackupManager {
 
         val envelope = inspectBackupEnvelope(file)
         if (envelope == BackupEnvelopeType.PLAIN_JSON) {
+            if (file.length() > MAX_BACKUP_JSON_BYTES) {
+                throw SecurityException("Backup JSON file exceeds maximum allowed size")
+            }
             emitProgress(
                 fraction = 0.50f,
                 processedCount = 0,
@@ -2785,6 +3111,8 @@ object BackupManager {
         var tempDecryptedZip: File? = null
 
         try {
+            ensureEnoughUsableSpace(restoreBatchDir, minOf(totalArchiveFileBytes, MIN_REQUIRED_FREE_SPACE_BUFFER))
+
             val zipSourceFile: File = when (envelope) {
                 BackupEnvelopeType.ENCRYPTED_AQARENC1 -> {
                     val decZip = File(restoreBatchDir, "_decrypted_stage.zip")
@@ -2819,6 +3147,7 @@ object BackupManager {
                         stageEn = "Reassembling split backup parts..."
                     )
                     val merged = File(restoreBatchDir, "_reassembled_stage.bak")
+                    tempDecryptedZip = merged
                     reassembleSplitBackupParts(file, merged)
                     if (isEncryptedBackupFile(merged)) {
                         val decZip = File(restoreBatchDir, "_decrypted_stage.zip")
@@ -2843,7 +3172,6 @@ object BackupManager {
                         merged.delete()
                         decZip
                     } else {
-                        tempDecryptedZip = merged
                         merged
                     }
                 }
@@ -2859,73 +3187,122 @@ object BackupManager {
             var manifestText: String? = null
             val restoredByZipEntry = linkedMapOf<String, File>()
             val shaByZipEntry = linkedMapOf<String, String>()
+            val seenEntryNames = hashSetOf<String>()
             val buffer = ByteArray(IO_BUFFER_SIZE)
             var extractedEntriesCount = 0
+            var totalZipEntriesSeen = 0
+            var totalDecompressedBytes = 0L
+            val maxSingleEntry = maxSingleEntryBytesOverrideForTest ?: MAX_ZIP_SINGLE_ENTRY_BYTES
+            val maxTotalDecompressed = maxTotalDecompressedBytesOverrideForTest ?: MAX_ZIP_TOTAL_DECOMPRESSED_BYTES
 
             ZipInputStream(countingZipIn).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
+                    totalZipEntriesSeen++
+                    if (totalZipEntriesSeen > MAX_ZIP_ENTRIES) {
+                        throw SecurityException("ZIP archive exceeds maximum entry limit ($MAX_ZIP_ENTRIES)")
+                    }
                     if (entry.isDirectory) {
+                        validateZipEntryName(entry.name, allowDirectory = true)
                         zip.closeEntry()
                         continue
                     }
-                    val entryName = entry.name.replace('\\', '/').trimStart('/')
+                    val entryName = validateZipEntryName(entry.name, allowDirectory = false)
+                    if (!seenEntryNames.add(entryName)) {
+                        throw SecurityException("Duplicate ZIP entry rejected: $entryName")
+                    }
+                    if (entry.size > maxSingleEntry) {
+                        throw SecurityException("ZIP entry exceeds maximum allowed size: $entryName")
+                    }
+                    if (entry.size > 0L) {
+                        ensureEnoughUsableSpace(restoreBatchDir, entry.size + MIN_REQUIRED_FREE_SPACE_BUFFER)
+                    }
+
                     when (entryName) {
                         BACKUP_JSON_ENTRY -> {
-                            jsonText = readSmallUtf8Entry(zip)
+                            val txt = readUtf8EntryWithLimit(zip, MAX_BACKUP_JSON_BYTES, BACKUP_JSON_ENTRY)
+                            totalDecompressedBytes += txt.toByteArray(Charsets.UTF_8).size
+                            if (totalDecompressedBytes > maxTotalDecompressed) {
+                                throw SecurityException("ZIP total decompressed size limit exceeded")
+                            }
+                            jsonText = txt
                         }
                         BACKUP_MANIFEST_ENTRY -> {
-                            manifestText = readSmallUtf8Entry(zip)
+                            val txt = readUtf8EntryWithLimit(zip, MAX_MANIFEST_JSON_BYTES, BACKUP_MANIFEST_ENTRY)
+                            totalDecompressedBytes += txt.toByteArray(Charsets.UTF_8).size
+                            if (totalDecompressedBytes > maxTotalDecompressed) {
+                                throw SecurityException("ZIP total decompressed size limit exceeded")
+                            }
+                            manifestText = txt
                         }
                         else -> {
-                            if (entryName.startsWith(ARCHIVE_FILES_DIR)) {
-                                val relPath = entryName.removePrefix(ARCHIVE_FILES_DIR)
-                                if (relPath.isNotBlank() && !relPath.contains("..")) {
-                                    val destFile = File(restoreBatchDir, relPath)
-                                    val destCanonical = runCatching { destFile.canonicalPath }.getOrDefault("")
-                                    if (!destCanonical.startsWith("$restoreDirCanonical${File.separator}")) {
-                                        throw SecurityException("Unsafe zip path traversal attempt: $entryName")
+                            val relPath = entryName.removePrefix(ARCHIVE_FILES_DIR)
+                            val destFile = File(restoreBatchDir, relPath)
+                            val destCanonical = runCatching { destFile.canonicalPath }.getOrDefault("")
+                            if (!destCanonical.startsWith("$restoreDirCanonical${File.separator}")) {
+                                throw SecurityException("Unsafe zip path traversal attempt: $entryName")
+                            }
+                            destFile.parentFile?.mkdirs()
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            var bytesSinceReport = 0L
+                            var entryDecompressedBytes = 0L
+                            BufferedOutputStream(destFile.outputStream(), IO_BUFFER_SIZE).use { out ->
+                                while (true) {
+                                    val read = zip.read(buffer)
+                                    if (read <= 0) break
+                                    entryDecompressedBytes += read
+                                    totalDecompressedBytes += read
+                                    if (entryDecompressedBytes > maxSingleEntry) {
+                                        throw SecurityException("ZIP entry exceeds maximum allowed uncompressed size: $entryName")
                                     }
-                                    destFile.parentFile?.mkdirs()
-                                    val digest = MessageDigest.getInstance("SHA-256")
-                                    var bytesSinceReport = 0L
-                                    BufferedOutputStream(destFile.outputStream(), IO_BUFFER_SIZE).use { out ->
-                                        while (true) {
-                                            val read = zip.read(buffer)
-                                            if (read <= 0) break
-                                            digest.update(buffer, 0, read)
-                                            out.write(buffer, 0, read)
-                                            bytesSinceReport += read
-                                            if (bytesSinceReport >= 64L * 1024L) {
-                                                bytesSinceReport = 0L
-                                                val zipRatio = (countingZipIn.bytesRead.toFloat() / zipSourceBytes.toFloat()).coerceIn(0f, 1f)
-                                                emitProgress(
-                                                    fraction = extractionStartFrac + zipRatio * (extractionEndFrac - extractionStartFrac),
-                                                    processedCount = extractedEntriesCount,
-                                                    totalCount = maxOf(extractedEntriesCount, 1),
-                                                    processedBytes = countingZipIn.bytesRead.coerceAtMost(zipSourceBytes),
-                                                    totalBytes = zipSourceBytes,
-                                                    stageAr = "جاري فك الضغط واستخراج المرفقات...",
-                                                    stageEn = "Extracting records & attachments..."
-                                                )
-                                            }
+                                    if (totalDecompressedBytes > maxTotalDecompressed) {
+                                        throw SecurityException("ZIP archive exceeds maximum total uncompressed size")
+                                    }
+                                    val maxRatio = maxZipCompressionRatioOverrideForTest ?: MAX_ZIP_COMPRESSION_RATIO
+                                    val ratioCheckThreshold = if (maxZipCompressionRatioOverrideForTest != null) {
+                                        256L * 1024L
+                                    } else {
+                                        8L * 1024L * 1024L
+                                    }
+                                    if (entryDecompressedBytes > ratioCheckThreshold ||
+                                        totalDecompressedBytes > ratioCheckThreshold * 2L
+                                    ) {
+                                        val compressedConsumed = maxOf(countingZipIn.bytesRead, 4096L)
+                                        if (totalDecompressedBytes > compressedConsumed * maxRatio) {
+                                            throw SecurityException("Suspicious compression ratio detected (possible ZIP bomb)")
                                         }
                                     }
-                                    restoredByZipEntry[entryName] = destFile
-                                    shaByZipEntry[entryName] = digest.digest().joinToString("") { "%02x".format(it) }
-                                    extractedEntriesCount++
-                                    val zipRatio = (countingZipIn.bytesRead.toFloat() / zipSourceBytes.toFloat()).coerceIn(0f, 1f)
-                                    emitProgress(
-                                        fraction = extractionStartFrac + zipRatio * (extractionEndFrac - extractionStartFrac),
-                                        processedCount = extractedEntriesCount,
-                                        totalCount = extractedEntriesCount,
-                                        processedBytes = countingZipIn.bytesRead.coerceAtMost(zipSourceBytes),
-                                        totalBytes = zipSourceBytes,
-                                        stageAr = "جاري فك الضغط واستخراج المرفقات...",
-                                        stageEn = "Extracting records & attachments..."
-                                    )
+                                    digest.update(buffer, 0, read)
+                                    out.write(buffer, 0, read)
+                                    bytesSinceReport += read
+                                    if (bytesSinceReport >= 64L * 1024L) {
+                                        bytesSinceReport = 0L
+                                        val zipRatio = (countingZipIn.bytesRead.toFloat() / zipSourceBytes.toFloat()).coerceIn(0f, 1f)
+                                        emitProgress(
+                                            fraction = extractionStartFrac + zipRatio * (extractionEndFrac - extractionStartFrac),
+                                            processedCount = extractedEntriesCount,
+                                            totalCount = maxOf(extractedEntriesCount, 1),
+                                            processedBytes = countingZipIn.bytesRead.coerceAtMost(zipSourceBytes),
+                                            totalBytes = zipSourceBytes,
+                                            stageAr = "جاري فك الضغط واستخراج المرفقات...",
+                                            stageEn = "Extracting records & attachments..."
+                                        )
+                                    }
                                 }
                             }
+                            restoredByZipEntry[entryName] = destFile
+                            shaByZipEntry[entryName] = digest.digest().joinToString("") { "%02x".format(it) }
+                            extractedEntriesCount++
+                            val zipRatio = (countingZipIn.bytesRead.toFloat() / zipSourceBytes.toFloat()).coerceIn(0f, 1f)
+                            emitProgress(
+                                fraction = extractionStartFrac + zipRatio * (extractionEndFrac - extractionStartFrac),
+                                processedCount = extractedEntriesCount,
+                                totalCount = extractedEntriesCount,
+                                processedBytes = countingZipIn.bytesRead.coerceAtMost(zipSourceBytes),
+                                totalBytes = zipSourceBytes,
+                                stageAr = "جاري فك الضغط واستخراج المرفقات...",
+                                stageEn = "Extracting records & attachments..."
+                            )
                         }
                     }
                     zip.closeEntry()
@@ -2941,17 +3318,36 @@ object BackupManager {
                 val manifestObj = JSONObject(manifestText!!)
                 val filesArr = manifestObj.optJSONArray("files") ?: JSONArray()
                 val manifestCount = filesArr.length()
+                if (manifestObj.has("fileCount") && manifestObj.getInt("fileCount") != manifestCount) {
+                    throw IllegalStateException("Manifest file count mismatch")
+                }
+                val manifestZipEntries = hashSetOf<String>()
+                val manifestTokens = hashSetOf<String>()
                 for (i in 0 until manifestCount) {
                     val item = filesArr.getJSONObject(i)
                     val token = item.optString("token", "")
-                    val zipEntry = item.optString("zipEntry", "").replace('\\', '/').trimStart('/')
+                    val rawZipEntry = item.optString("zipEntry", "")
+                    val zipEntry = validateZipEntryName(rawZipEntry, allowDirectory = false)
+                    if (!manifestZipEntries.add(zipEntry)) {
+                        throw SecurityException("Duplicate zipEntry in manifest.json: $zipEntry")
+                    }
+                    if (token.isNotBlank() && !manifestTokens.add(token)) {
+                        throw SecurityException("Duplicate token in manifest.json: $token")
+                    }
                     val expectedSha = item.optString("sha256", "")
+                    if (expectedSha.isBlank()) {
+                        throw IllegalStateException("Manifest entry missing SHA-256 checksum: $zipEntry")
+                    }
                     val restoredFile = restoredByZipEntry[zipEntry]
                         ?: throw IllegalStateException("Backup archive missing file entry: $zipEntry")
-                    if (expectedSha.isNotBlank()) {
-                        val actualSha = shaByZipEntry[zipEntry].orEmpty()
-                        if (!expectedSha.equals(actualSha, ignoreCase = true)) {
-                            throw IllegalStateException("Checksum mismatch for restored file: $zipEntry")
+                    val actualSha = shaByZipEntry[zipEntry].orEmpty()
+                    if (!expectedSha.equals(actualSha, ignoreCase = true)) {
+                        throw IllegalStateException("Checksum mismatch for restored file: $zipEntry")
+                    }
+                    if (item.has("sizeBytes")) {
+                        val expectedSize = item.optLong("sizeBytes", -1L)
+                        if (expectedSize >= 0L && restoredFile.length() != expectedSize) {
+                            throw IllegalStateException("File size mismatch for restored file: $zipEntry")
                         }
                     }
                     if (token.isNotBlank()) {
@@ -2967,6 +3363,11 @@ object BackupManager {
                         stageAr = "جاري التحقق من سلامة الملفات وبصمات SHA-256...",
                         stageEn = "Verifying restored files & SHA-256 checksums..."
                     )
+                }
+                if (manifestZipEntries.size != restoredByZipEntry.size ||
+                    restoredByZipEntry.keys.any { it !in manifestZipEntries }
+                ) {
+                    throw SecurityException("Archive contains unmanifested files outside manifest.json")
                 }
             } else {
                 restoredByZipEntry.forEach { (zipEntry, restoredFile) ->
@@ -2993,13 +3394,13 @@ object BackupManager {
                         throw IllegalStateException("Restored file is missing or unreadable: $zipEntry")
                     }
                     if (com.example.storage.LocalFileCryptoEngine.isEncryptedFile(restoredFile)) {
-                        com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(restoredFile)
-                            ?: throw IllegalStateException("Restored encrypted file failed verification: $zipEntry")
+                        if (!com.example.storage.LocalFileCryptoEngine.verifyEncryptedFile(restoredFile)) {
+                            throw IllegalStateException("Restored encrypted file failed verification: $zipEntry")
+                        }
                     } else {
-                        val rawPlain = restoredFile.readBytes()
-                        val encrypted = com.example.storage.LocalFileCryptoEngine.encryptAndWriteAtomically(
+                        val encrypted = com.example.storage.LocalFileCryptoEngine.encryptFileAtomically(
+                            sourceFile = restoredFile,
                             targetFile = restoredFile,
-                            plaintext = rawPlain,
                             compressBeforeEncrypt = true
                         )
                         if (!encrypted || !com.example.storage.LocalFileCryptoEngine.isEncryptedFile(restoredFile)) {
@@ -3045,27 +3446,49 @@ object BackupManager {
     }
 
     private fun extractBackupJsonFromZip(file: File): String? {
+        var foundJson: String? = null
+        var entriesSeen = 0
+        val seenEntries = hashSetOf<String>()
         ZipInputStream(BufferedInputStream(FileInputStream(file), IO_BUFFER_SIZE)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                val name = entry.name.replace('\\', '/').trimStart('/')
-                if (!entry.isDirectory && name == BACKUP_JSON_ENTRY) {
-                    val text = readSmallUtf8Entry(zip)
+                entriesSeen++
+                if (entriesSeen > MAX_ZIP_ENTRIES) {
+                    throw SecurityException("ZIP entry limit exceeded during inspection")
+                }
+                if (entry.isDirectory) {
+                    validateZipEntryName(entry.name, allowDirectory = true)
                     zip.closeEntry()
-                    return text
+                    continue
+                }
+                val name = validateZipEntryName(entry.name, allowDirectory = false)
+                if (!seenEntries.add(name)) {
+                    throw SecurityException("Duplicate ZIP entry rejected: $name")
+                }
+                if (name == BACKUP_JSON_ENTRY) {
+                    foundJson = readUtf8EntryWithLimit(zip, MAX_BACKUP_JSON_BYTES, BACKUP_JSON_ENTRY)
                 }
                 zip.closeEntry()
             }
         }
-        return null
+        return foundJson
     }
 
-    private fun readSmallUtf8Entry(input: InputStream): String {
+    private fun readUtf8EntryWithLimit(
+        input: InputStream,
+        maxBytes: Long,
+        entryLabel: String
+    ): String {
         val baos = ByteArrayOutputStream()
         val buf = ByteArray(8 * 1024)
+        var total = 0L
         while (true) {
             val read = input.read(buf)
             if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw SecurityException("ZIP entry '$entryLabel' exceeds maximum allowed size ($maxBytes bytes)")
+            }
             baos.write(buf, 0, read)
         }
         return baos.toString(Charsets.UTF_8.name())
@@ -3164,5 +3587,80 @@ object BackupManager {
                 )
             }
         )
+    }
+
+    fun verifyRestoredSnapshotAttachments(
+        snapshot: BackupSnapshot,
+        expectedBatchDir: File? = null
+    ) {
+        val collectedPaths = linkedSetOf<String>()
+        rewriteSnapshotPaths(snapshot) { rawPath, _ ->
+            val trimmed = rawPath.trim()
+            if (trimmed.isNotBlank()) {
+                collectedPaths.add(trimmed)
+            }
+            rawPath
+        }
+
+        val expectedAbs = expectedBatchDir?.absolutePath?.trimEnd(File.separatorChar)
+        val expectedCanonical = expectedBatchDir
+            ?.let { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+            ?.trimEnd(File.separatorChar)
+
+        for (path in collectedPaths) {
+            if (path.startsWith(ARCHIVE_PATH_PREFIX)) {
+                throw IllegalStateException("Unresolved backup archive attachment token: $path")
+            }
+            val insideBatch = expectedBatchDir != null && (
+                path.startsWith("$expectedAbs${File.separator}") ||
+                    (expectedCanonical != null && path.startsWith("$expectedCanonical${File.separator}"))
+                )
+            if (insideBatch) {
+                val f = File(path)
+                if (!f.exists() || !f.isFile || !f.canRead() || f.length() <= 0L) {
+                    throw IllegalStateException("Restored backup attachment is missing or unreadable: ${f.name}")
+                }
+                if (com.example.storage.LocalFileCryptoEngine.isEncryptedFile(f)) {
+                    com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(f)
+                        ?: throw IllegalStateException("Restored encrypted backup attachment failed verification: ${f.name}")
+                }
+            }
+        }
+
+        if (expectedBatchDir != null && expectedBatchDir.exists()) {
+            expectedBatchDir.walkTopDown()
+                .filter { it.isFile }
+                .forEach { extracted ->
+                    if (!extracted.canRead() || extracted.length() <= 0L) {
+                        throw IllegalStateException("Extracted backup attachment is empty or unreadable: ${extracted.name}")
+                    }
+                    if (com.example.storage.LocalFileCryptoEngine.isEncryptedFile(extracted)) {
+                        com.example.storage.LocalFileCryptoEngine.readDecryptedOrPlaintextBytes(extracted)
+                            ?: throw IllegalStateException("Extracted encrypted backup attachment failed verification: ${extracted.name}")
+                    }
+                }
+        }
+    }
+
+    fun rebaseSnapshotBatchDirectory(
+        snapshot: BackupSnapshot,
+        fromBatchDir: File,
+        toBatchDir: File
+    ): BackupSnapshot {
+        val fromAbs = fromBatchDir.absolutePath.trimEnd(File.separatorChar)
+        val fromCanonical = runCatching { fromBatchDir.canonicalPath }
+            .getOrDefault(fromAbs)
+            .trimEnd(File.separatorChar)
+        val toAbs = toBatchDir.absolutePath.trimEnd(File.separatorChar)
+        return rewriteSnapshotPaths(snapshot) { rawPath, _ ->
+            val trimmed = rawPath.trim()
+            when {
+                trimmed.startsWith("$fromAbs${File.separator}") ->
+                    "$toAbs${trimmed.removePrefix(fromAbs)}"
+                trimmed.startsWith("$fromCanonical${File.separator}") ->
+                    "$toAbs${trimmed.removePrefix(fromCanonical)}"
+                else -> rawPath
+            }
+        }
     }
 }

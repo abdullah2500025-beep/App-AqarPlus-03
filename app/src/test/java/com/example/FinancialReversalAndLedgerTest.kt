@@ -17,6 +17,7 @@ import com.example.data.local.SettingsDataStore
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.CollectionAllocationStatus
 import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.OverpaymentHandlingPolicy
 import com.example.domain.payments.PaymentSequenceResolver
@@ -128,17 +129,27 @@ class FinancialReversalAndLedgerTest {
             assertTrue(rev.wasPaid)
             assertFalse(rev.alreadyProcessed)
             assertFalse(rev.deletedUnpaid)
+            assertNotNull(rev.reopenedClaimId)
             assertEquals(1, rev.reversedTransactionsCount)
             assertEquals(1, rev.updatedInstallmentsCount)
 
-            val revertedRow = db.paymentDao().getPaymentsForTenantOnce(tenantId).first { it.id == confirmed.paidReceipt.id }
-            assertFalse(revertedRow.statusEnum == PaymentStatus.PAID)
+            val allPaymentsAfter = db.paymentDao().getPaymentsForTenantOnce(tenantId)
+            val revertedRow = allPaymentsAfter.first { it.id == confirmed.paidReceipt.id }
+            assertEquals(PaymentStatus.REVERSED, revertedRow.statusEnum)
             assertNull(revertedRow.paidDateMillis)
             assertTrue(revertedRow.notes.contains("شيك مرتجع"))
-            assertEquals(0, db.paymentCollectionDao().getAllCollectionsOnce().size)
+
+            val reopenedRow = allPaymentsAfter.first { it.id == rev.reopenedClaimId }
+            assertTrue(reopenedRow.isUnpaidOpen)
+            assertEquals(firstRent.amount, reopenedRow.amount, 0.01)
+
+            val allTxsAfter = db.paymentCollectionDao().getAllCollectionsOnce()
+            assertEquals(1, allTxsAfter.size)
+            assertEquals(CollectionAllocationStatus.REVERSED.name, allTxsAfter.single().allocationStatus)
 
             val instAfter = db.scheduledInstallmentDao().getByIdOnce(instBefore.id)!!
             assertEquals(0L, instAfter.collectedHalalas)
+            assertEquals(reopenedRow.id, instAfter.legacyPaymentId)
             assertFalse(instAfter.status == InstallmentStatus.PAID.name)
 
             val audits = db.contractScheduleAuditDao().getAllAuditLogsOnce()
@@ -168,7 +179,7 @@ class FinancialReversalAndLedgerTest {
     }
 
     @Test
-    fun `reversing partial payment cleans unpaid child DEBT and restores full original amount`() {
+    fun `reversing partial payment preserves REVERSED receipt and restores full open parent without creating DEBT`() {
         runBlocking {
             val tenantId = seedTenantWithRentAndFee(rent = 2500.0, brokerageFee = 0.0, cycle = PaymentCycle.SEMI_ANNUALLY)
             val firstRent = db.paymentDao().getPaymentsForTenantOnce(tenantId).first { it.categoryEnum == PaymentCategory.RENT }
@@ -182,10 +193,12 @@ class FinancialReversalAndLedgerTest {
                 userNotes = "دفعة أولى",
                 languageCode = "ar"
             )
-            val childDebt = confirmed.createdDebt
-            assertNotNull("Partial payment should create child DEBT receipt", childDebt)
+            assertNull("Partial payment must NOT create duplicate DEBT receipt", confirmed.createdDebt)
             assertEquals(1000.0, confirmed.paidReceipt.amount, 0.01)
-            assertEquals(1500.0, childDebt!!.amount, 0.01)
+
+            val openParentMid = db.paymentDao().getPaymentsForTenantOnce(tenantId).first { it.id == firstRent.id }
+            assertEquals(1500.0, openParentMid.amount, 0.01)
+            assertTrue(openParentMid.isUnpaidOpen)
 
             val rev = repository.revertPaymentTransaction(
                 payment = confirmed.paidReceipt,
@@ -193,22 +206,24 @@ class FinancialReversalAndLedgerTest {
                 languageCode = "ar"
             )
             assertTrue(rev.wasPaid)
-            assertEquals(childDebt.id, rev.cleanedRemainderDebtId)
+            assertEquals(firstRent.id, rev.reopenedClaimId)
 
             val allPayments = db.paymentDao().getPaymentsForTenantOnce(tenantId)
-            assertFalse("Unpaid child DEBT must be deleted on parent reversal", allPayments.any { it.id == childDebt.id })
-            val restoredParent = allPayments.first { it.id == confirmed.paidReceipt.id }
+            val reversedPartial = allPayments.first { it.id == confirmed.paidReceipt.id }
+            assertEquals(PaymentStatus.REVERSED, reversedPartial.statusEnum)
+            assertNull(reversedPartial.paidDateMillis)
+            val restoredParent = allPayments.first { it.id == firstRent.id }
             assertEquals(2500.0, restoredParent.amount, 0.01)
-            assertFalse(restoredParent.statusEnum == PaymentStatus.PAID)
-            assertFalse(restoredParent.notes.contains("دفع جزئي:"))
+            assertTrue(restoredParent.isUnpaidOpen)
 
             val inst = db.scheduledInstallmentDao().getByIdOnce(firstRent.installmentId!!)!!
             assertEquals(0L, inst.collectedHalalas)
+            assertEquals(restoredParent.id, inst.legacyPaymentId)
         }
     }
 
     @Test
-    fun `reversing partial payment preserves child DEBT if child DEBT was already paid separately`() {
+    fun `reversing first partial collection after second partial completed installment preserves second PAID and opens claim for first`() {
         runBlocking {
             val tenantId = seedTenantWithRentAndFee(rent = 2500.0, brokerageFee = 0.0, cycle = PaymentCycle.SEMI_ANNUALLY)
             val firstRent = db.paymentDao().getPaymentsForTenantOnce(tenantId).first { it.categoryEnum == PaymentCategory.RENT }
@@ -222,31 +237,38 @@ class FinancialReversalAndLedgerTest {
                 userNotes = "",
                 languageCode = "en"
             )
-            val childDebt = partialRes.createdDebt!!
+            val openRemainder = db.paymentDao().getPaymentsForTenantOnce(tenantId).first { it.id == firstRent.id }
+            assertEquals(1500.0, openRemainder.amount, 0.01)
 
-            val debtPaidRes = repository.confirmPaymentsUnified(
-                sourcePayments = listOf(childDebt),
+            val secondPaidRes = repository.confirmPaymentsUnified(
+                sourcePayments = listOf(openRemainder),
                 extraItems = emptyList(),
                 isPartial = false,
-                paidAmount = childDebt.amount,
+                paidAmount = openRemainder.amount,
                 paymentMethod = PaymentMethod.BANK_TRANSFER,
                 userNotes = "",
                 languageCode = "en"
             )
-            assertEquals(PaymentStatus.PAID, debtPaidRes.paidReceipt.statusEnum)
+            assertEquals(PaymentStatus.PAID, secondPaidRes.paidReceipt.statusEnum)
 
             val rev = repository.revertPaymentTransaction(partialRes.paidReceipt, "Refund initial cash", "en")
             assertTrue(rev.wasPaid)
-            assertNull("Paid child DEBT must NOT be deleted when parent is reversed", rev.cleanedRemainderDebtId)
+            assertNotNull(rev.reopenedClaimId)
 
             val allPayments = db.paymentDao().getPaymentsForTenantOnce(tenantId)
-            val remainingPaidDebt = allPayments.find { it.id == debtPaidRes.paidReceipt.id }!!
-            assertEquals(PaymentStatus.PAID, remainingPaidDebt.statusEnum)
-            assertEquals(1500.0, remainingPaidDebt.amount, 0.01)
+            val firstReversed = allPayments.first { it.id == partialRes.paidReceipt.id }
+            assertEquals(PaymentStatus.REVERSED, firstReversed.statusEnum)
+            val remainingSecondPaid = allPayments.first { it.id == secondPaidRes.paidReceipt.id }
+            assertEquals(PaymentStatus.PAID, remainingSecondPaid.statusEnum)
+            assertEquals(1500.0, remainingSecondPaid.amount, 0.01)
+            val reopenedClaim = allPayments.first { it.id == rev.reopenedClaimId }
+            assertTrue(reopenedClaim.isUnpaidOpen)
+            assertEquals(1000.0, reopenedClaim.amount, 0.01)
 
             val inst = db.scheduledInstallmentDao().getByIdOnce(firstRent.installmentId!!)!!
             assertEquals(150_000L, inst.collectedHalalas)
             assertEquals(InstallmentStatus.PARTIALLY_PAID.name, inst.status)
+            assertEquals(reopenedClaim.id, inst.legacyPaymentId)
         }
     }
 
@@ -312,13 +334,20 @@ class FinancialReversalAndLedgerTest {
 
             val stillExists = db.paymentDao().getPaymentsForTenantOnce(tenantId).find { it.id == stalePaidSnapshot.id }
             assertNotNull("Reverted receipt must NOT be deleted on duplicate reversal attempt", stillExists)
-            assertFalse(stillExists!!.statusEnum == PaymentStatus.PAID)
+            assertEquals(PaymentStatus.REVERSED, stillExists!!.statusEnum)
 
-            // Explicit cancellation of an already unpaid snapshot CAN cancel/delete it
-            val cancelRes = repository.revertPaymentTransaction(stillExists, "إلغاء نهائي", "ar")
-            assertTrue(cancelRes.deletedUnpaid)
-            assertFalse(cancelRes.alreadyProcessed)
-            assertNull(db.paymentDao().getPaymentsForTenantOnce(tenantId).find { it.id == stalePaidSnapshot.id })
+            // Calling revertPaymentTransaction on an unpaid reopened claim MUST reject, not delete
+            val reopenedClaim = db.paymentDao().getPaymentsForTenantOnce(tenantId).first { it.id == firstRev.reopenedClaimId }
+            val rejectedUnpaid = repository.revertPaymentTransaction(reopenedClaim, "محاولة عكس غير مدفوع", "ar")
+            assertTrue(rejectedUnpaid.rejectedUnpaidReversal)
+            assertFalse(rejectedUnpaid.deletedUnpaid)
+            assertNotNull(db.paymentDao().getPaymentsForTenantOnce(tenantId).find { it.id == reopenedClaim.id })
+
+            // Explicit cancelUnpaidClaim cancels the unpaid claim and linked uncollected installment
+            val cancelRes = repository.cancelUnpaidClaim(reopenedClaim, "إلغاء نهائي", "ar")
+            assertTrue(cancelRes.cancelled)
+            assertFalse(cancelRes.rejected)
+            assertNull(db.paymentDao().getPaymentsForTenantOnce(tenantId).find { it.id == reopenedClaim.id })
         }
     }
 
@@ -372,7 +401,9 @@ class FinancialReversalAndLedgerTest {
 
             val rev = repository.revertPaymentTransaction(afterFirstPay, "رجوع إرثي", "ar")
             assertTrue(rev.wasPaid)
-            assertEquals(0, db.paymentCollectionDao().getByLegacyPaymentIdOnce(rent.id).size)
+            val legacyTxs = db.paymentCollectionDao().getByLegacyPaymentIdOnce(rent.id)
+            assertEquals(1, legacyTxs.size)
+            assertEquals(com.example.domain.payments.CollectionAllocationStatus.REVERSED.name, legacyTxs.single().allocationStatus)
 
             // Overpayment rejection & duplicate txKey guard on recordInstallmentCollection
             val overpay = repository.recordInstallmentCollection(

@@ -125,6 +125,11 @@ fun PaymentReversalSheet(
         "يرجى إدخال سبب التراجع قبل التأكيد.",
         "Please enter a reversal reason before confirming."
     )
+    val paidOnlyError = tr(
+        "التراجع المحاسبي متاح فقط للإيصالات المدفوعة. لإلغاء مطالبة غير مسددة استخدم إجراء إلغاء المطالبة.",
+        "Accounting reversal is only allowed for paid receipts. Use Cancel Claim for unpaid obligations."
+    )
+    val isPaidReceipt = payment.statusEnum == PaymentStatus.PAID
 
     LaunchedEffect(payment.id) {
         PaymentReversalFeedbackBus.failures.collect { signal ->
@@ -202,19 +207,16 @@ fun PaymentReversalSheet(
                                     color = colors.textPrimary
                                 )
                                 Text(
-                                    text = if (payment.statusEnum == PaymentStatus.PAID) {
+                                    text = if (isPaidReceipt) {
                                         tr(
                                             "سيتم التراجع عن التحصيل وعكس أثره المالي والمحاسبي مع حفظ سجل المراجعة.",
                                             "This will reverse the collection and its ledger impact while preserving the audit trail."
                                         )
                                     } else {
-                                        tr(
-                                            "سيتم إلغاء السند المجدول مع توثيق السبب في سجل التدقيق.",
-                                            "This will cancel the scheduled receipt and record the reason in the audit log."
-                                        )
+                                        paidOnlyError
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textMuted
+                                    color = if (isPaidReceipt) colors.textMuted else colors.error
                                 )
                             }
                         }
@@ -275,10 +277,14 @@ fun PaymentReversalSheet(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = tr(
-                                        "إدخال سبب التراجع إلزامي لتوثيق العملية.",
-                                        "Entering a reversal reason is required for audit documentation."
-                                    ),
+                                    text = if (isPaidReceipt) {
+                                        tr(
+                                            "إدخال سبب التراجع إلزامي لتوثيق العملية.",
+                                            "Entering a reversal reason is required for audit documentation."
+                                        )
+                                    } else {
+                                        paidOnlyError
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.error
                                 )
@@ -398,6 +404,10 @@ fun PaymentReversalSheet(
                             Button(
                                 onClick = {
                                     if (isSubmitting) return@Button
+                                    if (!isPaidReceipt) {
+                                        validationError = paidOnlyError
+                                        return@Button
+                                    }
                                     val trimmedReason = reason.trim()
                                     if (trimmedReason.isBlank()) {
                                         validationError = blankReasonError

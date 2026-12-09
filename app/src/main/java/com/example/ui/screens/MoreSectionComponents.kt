@@ -129,14 +129,10 @@ internal fun MoreIdentityBannerCard(
                     border = BorderStroke(1.dp, colors.onHero.copy(alpha = 0.25f)),
                     modifier = Modifier.size(56.dp, 50.dp)
                 ) {
-                    val logoContext = androidx.compose.ui.platform.LocalContext.current
-                    val logoModel = remember(settings.logoPath) {
-                        com.example.storage.FileOptimizationEngine.resolveDisplayImageModel(
-                            logoContext,
-                            settings.logoPath,
-                            preferThumbnail = false
-                        )
-                    }
+                    val logoModel = com.example.ui.components.rememberDisplayImageModel(
+                        path = settings.logoPath,
+                        preferThumbnail = false
+                    )
                     if (logoModel != null) {
                         AsyncImage(
                             model = logoModel,

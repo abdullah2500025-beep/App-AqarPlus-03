@@ -248,9 +248,10 @@ class BondClassificationAndCountingTest {
         // Tab badge shows 12 contract payments, NOT 14
         composeRule.onNodeWithTag("tenant_section_PAYMENTS")
             .performScrollTo()
-            .assertTextContains("(12)", substring = true)
             .performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tenant_section_PAYMENTS")
+            .assertTextContains("(12)", substring = true)
 
         // Schedule card is collapsible directly above "المبالغ الإضافية" and starts collapsed
         composeRule.onAllNodes(hasScrollToIndexAction()).onFirst()

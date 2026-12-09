@@ -78,9 +78,10 @@ object ContractScheduleLifecycleEngine {
             val isFullyPaid = item.status == InstallmentStatus.PAID
             val isPartiallyPaid = item.status == InstallmentStatus.PARTIALLY_PAID || item.collectedHalalas > 0L
             val isCancelled = item.status == InstallmentStatus.CANCELLED
+            val isPendingReview = item.approvalState == InstallmentApprovalState.PENDING_REVIEW
             val isBeforeEffectiveBoundary = item.dueDate < effectiveFromDate
 
-            if (!isRentItem || isFullyPaid || isPartiallyPaid || isCancelled || isBeforeEffectiveBoundary) {
+            if (!isRentItem || isFullyPaid || isPartiallyPaid || isCancelled || isPendingReview || isBeforeEffectiveBoundary) {
                 preservedInstallments.add(item)
             } else {
                 replacedUncollectedKeys.add(item.installmentKey)
@@ -160,7 +161,10 @@ object ContractScheduleLifecycleEngine {
         )
 
         val totalActiveExpected = combined
-            .filter { it.status != InstallmentStatus.CANCELLED }
+            .filter {
+                it.status != InstallmentStatus.CANCELLED &&
+                    it.approvalState == InstallmentApprovalState.CONFIRMED
+            }
             .sumOf { it.expectedHalalas }
 
         val updatedSchedule = existingSchedule.copy(
@@ -294,7 +298,10 @@ object ContractScheduleLifecycleEngine {
         }
 
         val activeExpected = updatedInstallments
-            .filter { it.status != InstallmentStatus.CANCELLED }
+            .filter {
+                it.status != InstallmentStatus.CANCELLED &&
+                    it.approvalState == InstallmentApprovalState.CONFIRMED
+            }
             .sumOf { it.expectedHalalas }
 
         val updatedSchedule = existingSchedule.copy(

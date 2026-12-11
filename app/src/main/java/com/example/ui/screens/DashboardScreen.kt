@@ -124,6 +124,7 @@ import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.BalanceResolutionResult
 import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.localization.formatUnitDisplayNumber
 import com.example.localization.localizedLabel
@@ -199,9 +200,9 @@ fun DashboardScreen(
         animationSpec = tween(durationMillis = 500),
         label = "occupancy_progress"
     )
-    val attentionPayments = remember(uiState.payments) {
+    val attentionPayments = remember(uiState.payments, uiState.balanceResolution) {
         uiState.payments
-            .filter { it.isUnpaidOpen }
+            .filter { uiState.isCollectibleOpenClaim(it) }
             .take(4)
     }
 
@@ -253,6 +254,7 @@ fun DashboardScreen(
                 payments = uiState.payments,
                 collections = uiState.paymentCollectionTransactions,
                 installments = uiState.scheduledInstallments,
+                balanceResolution = uiState.balanceResolution,
                 currency = currency,
                 isEn = isEn,
                 colors = colors,
@@ -888,7 +890,7 @@ fun DashboardScreen(
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = Formatters.formatAmount(payment.amount, currency),
+                                text = Formatters.formatAmount(uiState.resolvedClaimAmount(payment), currency),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.textPrimary
@@ -1304,6 +1306,7 @@ internal fun HeroFinancialOverviewCard(
     payments: List<PaymentEntity>,
     collections: List<PaymentCollectionTransactionEntity> = emptyList(),
     installments: List<ScheduledInstallmentEntity> = emptyList(),
+    balanceResolution: BalanceResolutionResult? = null,
     currency: String,
     isEn: Boolean,
     colors: AppPalette,
@@ -1345,6 +1348,7 @@ internal fun HeroFinancialOverviewCard(
         payments,
         collections,
         installments,
+        balanceResolution,
         selectedPeriod,
         isEn,
         timeRefreshSnapshot.sequence,
@@ -1372,7 +1376,8 @@ internal fun HeroFinancialOverviewCard(
             collections = collections,
             nowMillis = effectiveNowMillis,
             timeZone = timeZone,
-            installments = installments
+            installments = installments,
+            balanceResolution = balanceResolution
         )
 
         val effectiveStats = if (hasRealRecords) {

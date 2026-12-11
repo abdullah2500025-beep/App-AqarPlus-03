@@ -210,9 +210,9 @@ fun UnitDetailScreen(
     val unitExpenses = remember(uiState.expenses, unit.id) {
         uiState.expenses.filter { it.unitId == unit.id }
     }
-    val unitPayments = remember(uiState.payments, unit.id) {
+    val unitPayments = remember(uiState.payments, uiState.balanceResolution, unit.id) {
         uiState.payments
-            .filter { it.unitId == unit.id }
+            .filter { it.unitId == unit.id && (!it.isUnpaidOpen || uiState.isCollectibleOpenClaim(it)) }
             .sortedWith(compareBy({ it.dueDateMillis }, { it.createdAt }, { it.id }))
     }
     val unitRoles = remember(uiState.personUnitRoles, unit.id) {
@@ -1385,10 +1385,10 @@ fun UnitDetailScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(Formatters.formatAmount(pay.amount, currency), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
+                                Text(Formatters.formatAmount(uiState.resolvedClaimAmount(pay), currency), style = MaterialTheme.typography.labelLarge, color = colors.primaryAccent)
                                 PaymentStatusPill(pay.status, pay.statusEnum.localizedLabel(lang))
                             }
-                            if (pay.isUnpaidOpen) {
+                            if (uiState.isCollectibleOpenClaim(pay)) {
                                 IconButton(onClick = { onMarkPaymentPaid(pay) }) {
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = tr("تحصيل", "Collect"), tint = colors.primaryAccent)
                                 }

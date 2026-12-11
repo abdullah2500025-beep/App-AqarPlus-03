@@ -460,6 +460,28 @@ interface NotificationLogDao {
     @Query("UPDATE notification_logs SET isDismissed = 1, isRead = 1 WHERE id = :id")
     suspend fun dismissLog(id: Long)
 
+    @Query("DELETE FROM notification_logs WHERE dedupKey = :dedupKey")
+    suspend fun deleteByDedupKey(dedupKey: String)
+
+    @Query(
+        "UPDATE notification_logs " +
+            "SET title = :title, body = :body, targetRoute = :targetRoute, targetEntityId = :targetEntityId, " +
+            "triggerAtMillis = :triggerAtMillis, deliveredAtMillis = :deliveredAt, systemDelivered = 0 " +
+            "WHERE dedupKey = :dedupKey"
+    )
+    suspend fun updateContentAndResetDelivery(
+        dedupKey: String,
+        title: String,
+        body: String,
+        targetRoute: String,
+        targetEntityId: Long?,
+        triggerAtMillis: Long,
+        deliveredAt: Long
+    ): Int
+
+    @Query("UPDATE notification_logs SET systemDelivered = 0 WHERE dedupKey = :dedupKey AND systemDelivered = 1")
+    suspend fun resetSystemDeliveredByDedupKey(dedupKey: String): Int
+
     @Query("SELECT notificationId FROM notification_logs WHERE dedupKey LIKE :prefix || '%'")
     suspend fun getNotificationIdsByPrefix(prefix: String): List<Int>
 

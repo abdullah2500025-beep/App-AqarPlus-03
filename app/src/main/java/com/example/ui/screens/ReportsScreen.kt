@@ -513,6 +513,12 @@ fun ReportsScreen(
                             if (kpis.unallocatedCollectedTotal > 0.004) {
                                 ReportRow(tr("تحصيلات غير مخصصة للمراجعة", "Unallocated Collections"), Formatters.formatAmount(kpis.unallocatedCollectedTotal, currency), colors.amberText)
                             }
+                            if (kpis.eligibleUnallocatedCreditTotal > 0.004) {
+                                ReportRow(tr("رصيد فائض مؤهل للترحيل (FIFO)", "Eligible Credit for Carryover"), Formatters.formatAmount(kpis.eligibleUnallocatedCreditTotal, currency), colors.primaryAccent)
+                            }
+                            if (kpis.manualReviewUnallocatedCreditTotal > 0.004) {
+                                ReportRow(tr("رصيد فائض قيد المراجعة اليدوية", "Credit Pending Manual Review"), Formatters.formatAmount(kpis.manualReviewUnallocatedCreditTotal, currency), colors.amberText)
+                            }
                             if (kpis.pendingReviewExpectedTotal > 0.004) {
                                 ReportRow(tr("التزامات بانتظار الاعتماد (مراجعة)", "Pending Review Obligations"), Formatters.formatAmount(kpis.pendingReviewExpectedTotal, currency), colors.amberText)
                             }

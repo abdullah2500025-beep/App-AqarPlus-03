@@ -157,7 +157,8 @@ fun PaymentConfirmationSheet(
     activeEmployeeName: String = "",
     onShareReceiptWithOptions: ((PaymentEntity, ReceiptTemplateType, DocumentLanguage, Boolean) -> Unit)? = null,
     onDownloadReceiptWithOptions: ((PaymentEntity, ReceiptTemplateType, DocumentLanguage, Boolean) -> Unit)? = null,
-    confirmErrorEvent: Pair<Long, String>? = null
+    confirmErrorEvent: Pair<Long, String>? = null,
+    resolvedRemainingByPaymentId: Map<Long, Double> = emptyMap()
 ) {
     if (payments.isEmpty()) return
     val colors = AppColors.current
@@ -165,8 +166,12 @@ fun PaymentConfirmationSheet(
     val context = LocalContext.current
 
     val primary = payments.first()
-    val baseTotal = remember(payments) {
-        round(payments.sumOf { it.amount.coerceAtLeast(0.0) } * 100.0) / 100.0
+    val baseTotal = remember(payments, resolvedRemainingByPaymentId) {
+        round(
+            payments.sumOf { p ->
+                (resolvedRemainingByPaymentId[p.id] ?: p.amount).coerceAtLeast(0.0)
+            } * 100.0
+        ) / 100.0
     }
     val extraItems = remember { mutableStateListOf<ExtraPaymentLineItem>() }
     val extrasTotal = round(extraItems.sumOf { it.amount } * 100.0) / 100.0
@@ -307,8 +312,9 @@ fun PaymentConfirmationSheet(
                                             modifier = Modifier.weight(1f)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
+                                        val displayAmount = resolvedRemainingByPaymentId[p.id] ?: p.amount
                                         Text(
-                                            text = Formatters.formatAmount(p.amount, currency),
+                                            text = Formatters.formatAmount(displayAmount, currency),
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.textPrimary

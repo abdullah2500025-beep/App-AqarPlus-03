@@ -4,8 +4,10 @@ import com.example.data.local.CompanySettings
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.ExpenseStatus
+import com.example.data.local.LegalActionEntity
 import com.example.data.local.NotificationCategory
 import com.example.data.local.PaymentCategory
+import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
@@ -14,6 +16,8 @@ import com.example.data.local.TaskEventEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
+import com.example.domain.payments.BalanceResolutionResult
+import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.domain.payments.RiyadhDate
 import com.example.localization.localizedLabel
 import com.example.ui.components.NavRoutes
@@ -199,7 +203,11 @@ object NotificationPlanner {
         expenses: List<ExpenseEntity>,
         tasks: List<TaskEventEntity>,
         settings: CompanySettings,
-        nowMillis: Long
+        nowMillis: Long,
+        scheduledInstallments: List<ScheduledInstallmentEntity> = emptyList(),
+        collectionTransactions: List<PaymentCollectionTransactionEntity> = emptyList(),
+        legalActions: List<LegalActionEntity> = emptyList(),
+        balanceResolution: BalanceResolutionResult? = null
     ): NotificationPlan {
         if (!settings.notificationsEnabled) {
             return NotificationPlan(emptyList(), emptyList())
@@ -220,9 +228,19 @@ object NotificationPlanner {
         // 1. Rent & Payment Dues (Upcoming, Due Today, Overdue)
         if (settings.notifyRentDue) {
             val leadDays = settings.rentReminderDaysBefore.coerceIn(0, 14)
+            val resolvedBalances = balanceResolution ?: PaymentClaimBalanceResolver.resolve(
+                installments = scheduledInstallments,
+                payments = payments,
+                transactions = collectionTransactions,
+                legalActions = legalActions
+            )
             payments.asSequence()
-                .filter { it.isUnpaidOpen }
+                .filter { resolvedBalances.isCollectibleOpenClaim(it) }
                 .forEach { payment ->
+                    val effectiveAmount = resolvedBalances.resolvedDisplayAmount(payment)
+                    if (effectiveAmount <= 0.004) {
+                        return@forEach
+                    }
                     val dueDate = RiyadhDate.fromEpochMillis(payment.dueDateMillis)
                     val linkedTenant = payment.tenantId?.let { tenantById[it] }
                     if (linkedTenant != null &&
@@ -245,7 +263,7 @@ object NotificationPlanner {
                         if (isEn) " • Unit $it" else " • وحدة $it"
                     } ?: ""
                     val propTag = payment.propertyNameSnapshot.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
-                    val formattedAmount = Formatters.formatAmount(payment.amount, currency)
+                    val formattedAmount = Formatters.formatAmount(effectiveAmount, currency)
                     val formattedDueDate = Formatters.formatDate(payment.dueDateMillis)
                     val categoryLabel = payment.categoryEnum.localizedLabel(lang)
                     val paymentTenantId = payment.tenantId?.takeIf { it > 0L }

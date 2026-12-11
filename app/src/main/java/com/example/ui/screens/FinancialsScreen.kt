@@ -108,6 +108,7 @@ import com.example.domain.payments.CollectionAllocationStatus
 import com.example.domain.payments.InstallmentApprovalState
 import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.MoneyHalala
+import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.ui.MainUiState
 import com.example.ui.components.CompactExpandableNavChip
 import com.example.ui.components.EmeraldDatePickerDialog
@@ -144,6 +145,42 @@ import com.example.ui.theme.AppColors
 import com.example.utils.Formatters
 import androidx.compose.material.icons.rounded.Image
 import java.io.File
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+
+internal data class CancelClaimFeedbackSignal(
+    val eventId: Long,
+    val paymentId: Long,
+    val cancelled: Boolean,
+    val message: String
+)
+
+internal object CancelClaimFeedbackBus {
+    private val _events = MutableSharedFlow<CancelClaimFeedbackSignal>(extraBufferCapacity = 16)
+    val events = _events.asSharedFlow()
+
+    fun emitSuccess(paymentId: Long) {
+        _events.tryEmit(
+            CancelClaimFeedbackSignal(
+                eventId = System.nanoTime(),
+                paymentId = paymentId,
+                cancelled = true,
+                message = ""
+            )
+        )
+    }
+
+    fun emitFailure(paymentId: Long, message: String) {
+        _events.tryEmit(
+            CancelClaimFeedbackSignal(
+                eventId = System.nanoTime(),
+                paymentId = paymentId,
+                cancelled = false,
+                message = message
+            )
+        )
+    }
+}
 
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -212,10 +249,10 @@ fun FinancialsScreen(
         }
     }
 
-    LaunchedEffect(uiState.payments) {
+    LaunchedEffect(uiState.payments, uiState.balanceResolution) {
         val validUnpaidIds = uiState.payments
             .asSequence()
-            .filter { it.isUnpaidOpen }
+            .filter { uiState.isCollectibleOpenClaim(it) }
             .map { it.id }
             .toHashSet()
         if (selectedPaymentIds.any { it !in validUnpaidIds }) {
@@ -247,15 +284,15 @@ fun FinancialsScreen(
     val debtPaymentsAll = remember(uiState.payments) {
         uiState.payments.filter { it.categoryEnum == PaymentCategory.DEBT }
     }
-    val unpaidDebts = remember(debtPaymentsAll) {
-        debtPaymentsAll.filter { it.isUnpaidOpen }
+    val unpaidDebts = remember(debtPaymentsAll, uiState.balanceResolution) {
+        debtPaymentsAll.filter { uiState.isCollectibleOpenClaim(it) }
     }
     val paidDebts = remember(debtPaymentsAll) {
         debtPaymentsAll.filter { it.statusEnum == PaymentStatus.PAID }
     }
-    val expectedPendingPayments = remember(uiState.payments) {
+    val expectedPendingPayments = remember(uiState.payments, uiState.balanceResolution) {
         uiState.payments
-            .filter { it.isUnpaidOpen }
+            .filter { uiState.isCollectibleOpenClaim(it) }
             .sortedBy { it.dueDateMillis }
     }
     val unallocatedCollections = remember(uiState.paymentCollectionTransactions) {
@@ -280,11 +317,13 @@ fun FinancialsScreen(
         }
     }
 
-    val receiptSectionBase = remember(uiState.payments, categoryFilter) {
+    val receiptSectionBase = remember(uiState.payments, categoryFilter, uiState.balanceResolution) {
         uiState.payments.filter { p ->
-            categoryFilter == PaymentCategory.DEBT ||
+            val allowDebtVisibility = categoryFilter == PaymentCategory.DEBT ||
                 p.categoryEnum != PaymentCategory.DEBT ||
                 p.statusEnum == PaymentStatus.PAID
+            val allowOpenClaimVisibility = !p.isUnpaidOpen || uiState.isCollectibleOpenClaim(p)
+            allowDebtVisibility && allowOpenClaimVisibility
         }
     }
 
@@ -297,13 +336,13 @@ fun FinancialsScreen(
     }
 
     val selectedIdSet = remember(selectedPaymentIds) { selectedPaymentIds.toHashSet() }
-    val selectedPayments = remember(uiState.payments, selectedIdSet) {
-        uiState.payments.filter { it.id in selectedIdSet && it.isUnpaidOpen }
+    val selectedPayments = remember(uiState.payments, selectedIdSet, uiState.balanceResolution) {
+        uiState.payments.filter { it.id in selectedIdSet && uiState.isCollectibleOpenClaim(it) }
     }
     val isSelectionMode = selectedPayments.isNotEmpty()
 
     fun togglePaymentSelection(payment: PaymentEntity) {
-        if (!payment.isUnpaidOpen) return
+        if (!uiState.isCollectibleOpenClaim(payment)) return
         selectedPaymentIds = if (payment.id in selectedIdSet) {
             selectedPaymentIds.filter { it != payment.id }
         } else if (selectedSection in setOf(0, 2, 3)) {
@@ -583,7 +622,7 @@ fun FinancialsScreen(
                     )
                 }
             } else {
-                if (filteredPayments.any { it.isUnpaidOpen } && !isSelectionMode) {
+                if (filteredPayments.any { uiState.isCollectibleOpenClaim(it) } && !isSelectionMode) {
                     item {
                         Text(
                             text = tr("تلميح: اضغط مطولاً على السندات غير المدفوعة لتحديد مجموعة ودفعها معاً", "Tip: Long-press unpaid receipts to select a batch and pay together"),
@@ -608,6 +647,8 @@ fun FinancialsScreen(
                     PaymentItemCard(
                         payment = payment,
                         currency = currency,
+                        displayAmount = uiState.resolvedClaimAmount(payment),
+                        canCollect = uiState.isCollectibleOpenClaim(payment),
                         installmentCode = instCode,
                         legalLinkState = legalLookup.stateForPayment(payment.id),
                         isSelectionMode = isSelectionMode,
@@ -664,7 +705,9 @@ fun FinancialsScreen(
         } else if (selectedSection == 2) {
             // Section 2: Debts List (قائمة المديونية)
             item {
-                val totalUnpaidDebt = remember(unpaidDebts) { unpaidDebts.sumOf { it.amount } }
+                val totalUnpaidDebt = remember(unpaidDebts, uiState.balanceResolution) {
+                    unpaidDebts.sumOf { uiState.resolvedClaimAmount(it) }
+                }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.amberBackground,
@@ -746,6 +789,8 @@ fun FinancialsScreen(
                         PaymentItemCard(
                             payment = debt,
                             currency = currency,
+                            displayAmount = uiState.resolvedClaimAmount(debt),
+                            canCollect = uiState.isCollectibleOpenClaim(debt),
                             installmentCode = instCode,
                             legalLinkState = legalLookup.stateForPayment(debt.id),
                             isSelectionMode = isSelectionMode,
@@ -782,6 +827,8 @@ fun FinancialsScreen(
                         PaymentItemCard(
                             payment = debt,
                             currency = currency,
+                            displayAmount = uiState.resolvedClaimAmount(debt),
+                            canCollect = uiState.isCollectibleOpenClaim(debt),
                             installmentCode = instCode,
                             legalLinkState = legalLookup.stateForPayment(debt.id),
                             isSelectionMode = isSelectionMode,
@@ -903,6 +950,8 @@ fun FinancialsScreen(
                     PaymentItemCard(
                         payment = payment,
                         currency = currency,
+                        displayAmount = uiState.resolvedClaimAmount(payment),
+                        canCollect = uiState.isCollectibleOpenClaim(payment),
                         installmentCode = instCode,
                         legalLinkState = legalLookup.stateForPayment(payment.id),
                         isSelectionMode = isSelectionMode,
@@ -1119,7 +1168,9 @@ fun FinancialsScreen(
             .align(Alignment.BottomCenter)
             .padding(start = 16.dp, end = 16.dp, bottom = 12.dp + bottomClearance)
     ) {
-        val selectedTotal = remember(selectedPayments) { selectedPayments.sumOf { it.amount } }
+        val selectedTotal = remember(selectedPayments, uiState.balanceResolution) {
+            selectedPayments.sumOf { uiState.resolvedClaimAmount(it) }
+        }
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = colors.surface,
@@ -1158,7 +1209,7 @@ fun FinancialsScreen(
                 val visibleUnpaid = when (selectedSection) {
                     2 -> unpaidDebts
                     3 -> expectedPendingPayments
-                    else -> filteredPayments.filter { it.isUnpaidOpen }
+                    else -> filteredPayments.filter { uiState.isCollectibleOpenClaim(it) }
                 }
                 if (visibleUnpaid.size > selectedPayments.size) {
                     IconButton(
@@ -1205,7 +1256,9 @@ fun FinancialsScreen(
             scheduledInstallments = uiState.scheduledInstallments,
             sequenceResolution = uiState.paymentSequenceResolution,
             userAccounts = uiState.userAccounts,
-            ownerName = uiState.settings.ownerName
+            ownerName = uiState.settings.ownerName,
+            paymentCollections = uiState.paymentCollectionTransactions,
+            balanceResolution = uiState.balanceResolution
         )
         ReceiptPreviewSheet(
             payment = payment,
@@ -1265,6 +1318,24 @@ fun FinancialsScreen(
         var isSubmittingCancel by remember(targetClaim.id) { mutableStateOf(false) }
         val blankErr = tr("يرجى إدخال سبب إلغاء المطالبة.", "Please enter a cancellation reason.")
         val unavailableErr = tr("إجراء الإلغاء غير متاح حالياً.", "Cancellation handler unavailable.")
+        val genericCancelErr = tr(
+            "تعذر إلغاء المطالبة. يرجى التحقق من حالة المطالبة والمحاولة مرة أخرى.",
+            "Could not cancel claim. Please check the claim status and try again."
+        )
+
+        LaunchedEffect(targetClaim.id) {
+            CancelClaimFeedbackBus.events.collect { signal ->
+                if (signal.paymentId == targetClaim.id) {
+                    isSubmittingCancel = false
+                    if (signal.cancelled) {
+                        pendingCancelClaimPayment = null
+                    } else {
+                        cancelError = signal.message.ifBlank { genericCancelErr }
+                    }
+                }
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { if (!isSubmittingCancel) pendingCancelClaimPayment = null },
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1339,21 +1410,39 @@ fun FinancialsScreen(
                             cancelError = unavailableErr
                             return@Button
                         }
+                        cancelError = null
                         isSubmittingCancel = true
-                        handler(targetClaim, trimmed) {
+                        try {
+                            handler(targetClaim, trimmed) {
+                                isSubmittingCancel = false
+                                pendingCancelClaimPayment = null
+                            }
+                        } catch (t: Throwable) {
                             isSubmittingCancel = false
-                            pendingCancelClaimPayment = null
+                            cancelError = t.message?.takeIf { it.isNotBlank() } ?: genericCancelErr
                         }
                     },
+                    enabled = !isSubmittingCancel,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.error),
                     modifier = Modifier.testTag("cancel_unpaid_claim_confirm_button")
                 ) {
-                    Text(tr("تأكيد الإلغاء", "Confirm Cancel"), color = colors.onError)
+                    if (isSubmittingCancel) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .testTag("cancel_unpaid_claim_loading"),
+                            strokeWidth = 2.dp,
+                            color = colors.onError
+                        )
+                    } else {
+                        Text(tr("تأكيد الإلغاء", "Confirm Cancel"), color = colors.onError)
+                    }
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { if (!isSubmittingCancel) pendingCancelClaimPayment = null },
+                    enabled = !isSubmittingCancel,
                     modifier = Modifier.testTag("cancel_unpaid_claim_dismiss_button")
                 ) {
                     Text(tr("تراجع", "Back"), color = colors.textMuted)
@@ -1375,19 +1464,43 @@ fun FinancialsScreen(
     }
 
     allocateTargetCollection?.let { targetTx ->
-        val candidateInstallments = remember(uiState.scheduledInstallments, targetTx.tenantId) {
-            val confirmedOpen = uiState.scheduledInstallments.filter { inst ->
-                inst.status != InstallmentStatus.CANCELLED.name &&
-                    inst.approvalState == InstallmentApprovalState.CONFIRMED.name &&
-                    inst.expectedHalalas > inst.collectedHalalas
+        val effectiveBalanceResolution = remember(
+            uiState.balanceResolution,
+            uiState.scheduledInstallments,
+            uiState.payments,
+            uiState.paymentCollectionTransactions
+        ) {
+            uiState.balanceResolution ?: PaymentClaimBalanceResolver.resolve(
+                installments = uiState.scheduledInstallments,
+                payments = uiState.payments,
+                transactions = uiState.paymentCollectionTransactions
+            )
+        }
+        val candidateInstallments = remember(
+            uiState.scheduledInstallments,
+            effectiveBalanceResolution,
+            targetTx.tenantId
+        ) {
+            val confirmedOpen = uiState.scheduledInstallments.mapNotNull { inst ->
+                val ib = effectiveBalanceResolution.installmentBalanceFor(inst.id)
+                val isCancelled = ib?.isCancelled ?: (inst.status == InstallmentStatus.CANCELLED.name)
+                val isPendingReview = ib?.isPendingReview
+                    ?: (inst.approvalState != InstallmentApprovalState.CONFIRMED.name)
+                val remainingHalalas = ib?.remainingHalalas
+                    ?: (inst.expectedHalalas - inst.collectedHalalas).coerceAtLeast(0L)
+                if (!isCancelled && !isPendingReview && remainingHalalas > 0L) {
+                    inst to remainingHalalas
+                } else {
+                    null
+                }
             }
             val matchingTenant = if (targetTx.tenantId != null) {
-                confirmedOpen.filter { it.tenantId == targetTx.tenantId }
+                confirmedOpen.filter { it.first.tenantId == targetTx.tenantId }
             } else {
                 emptyList()
             }
             (if (matchingTenant.isNotEmpty()) matchingTenant else confirmedOpen)
-                .sortedBy { it.dueDateMillis }
+                .sortedBy { it.first.dueDateMillis }
         }
         AlertDialog(
             onDismissRequest = { allocateTargetCollection = null },
@@ -1424,18 +1537,26 @@ fun FinancialsScreen(
                             color = colors.error
                         )
                     } else {
-                        candidateInstallments.take(12).forEach { inst ->
-                            val remainingAmt = MoneyHalala.toDisplayDouble((inst.expectedHalalas - inst.collectedHalalas).coerceAtLeast(0L))
+                        candidateInstallments.take(12).forEach { (inst, remainingHalalas) ->
+                            val remainingAmt = MoneyHalala.toDisplayDouble(remainingHalalas)
+                            val exceedsRemaining = targetTx.amountHalalas > remainingHalalas &&
+                                !targetTx.isApprovedOverpaymentAdjustment
+                            val canAllocate = !exceedsRemaining
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = colors.canvasBg,
-                                border = BorderStroke(1.dp, colors.border),
+                                color = if (canAllocate) colors.canvasBg else colors.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (canAllocate) colors.border else colors.error.copy(alpha = 0.4f)
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        onAllocateUnallocatedCollection?.invoke(targetTx.id, inst.id)
-                                        allocateTargetCollection = null
+                                    .clickable(enabled = canAllocate) {
+                                        if (canAllocate) {
+                                            onAllocateUnallocatedCollection?.invoke(targetTx.id, inst.id)
+                                            allocateTargetCollection = null
+                                        }
                                     }
                                     .testTag("allocate_target_installment_${inst.id}")
                             ) {
@@ -1451,19 +1572,29 @@ fun FinancialsScreen(
                                             text = inst.title.ifBlank { inst.installmentKey },
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = colors.textPrimary
+                                            color = if (canAllocate) colors.textPrimary else colors.textMuted
                                         )
                                         Text(
                                             text = "${inst.tenantNameSnapshot} • ${Formatters.formatDate(inst.dueDateMillis)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.textMuted
                                         )
+                                        if (exceedsRemaining) {
+                                            Text(
+                                                text = tr(
+                                                    "مبلغ السند يتجاوز المتبقي من القسط",
+                                                    "Voucher exceeds remaining installment balance"
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.error
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = Formatters.formatAmount(remainingAmt, currency),
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
-                                        color = colors.primaryAccent
+                                        color = if (canAllocate) colors.primaryAccent else colors.error
                                     )
                                 }
                             }
@@ -1597,6 +1728,8 @@ private fun ExpenseItemCard(
 private fun PaymentItemCard(
     payment: PaymentEntity,
     currency: String,
+    displayAmount: Double = payment.amount,
+    canCollect: Boolean = payment.isUnpaidOpen,
     installmentCode: String = "",
     legalLinkState: LegalLinkBadgeState = LegalLinkBadgeState.NONE,
     isSelectionMode: Boolean = false,
@@ -1610,7 +1743,7 @@ private fun PaymentItemCard(
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
-    val canSelect = payment.isUnpaidOpen
+    val canSelect = canCollect
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = if (isSelected) colors.primaryAccent.copy(alpha = 0.08f) else colors.surface,
@@ -1700,7 +1833,7 @@ private fun PaymentItemCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = Formatters.formatAmount(payment.amount, currency),
+                        text = Formatters.formatAmount(displayAmount, currency),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = if (payment.categoryEnum == PaymentCategory.DEBT && canSelect) colors.error else colors.textPrimary

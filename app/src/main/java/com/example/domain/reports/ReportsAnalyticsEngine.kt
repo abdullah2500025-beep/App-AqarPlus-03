@@ -19,12 +19,15 @@ import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
 import com.example.data.local.buildActiveTenantByUnitMap
 import com.example.data.local.toDomain
+import com.example.domain.payments.BalanceResolutionResult
+import com.example.domain.payments.ClaimObligationGroup
 import com.example.domain.payments.CollectionAllocationStatus
 import com.example.domain.payments.InstallmentApprovalState
 import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.InstallmentStatusAutoUpdater
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.PaymentBondClassifier
+import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.domain.payments.PaymentSequenceResolution
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.receipts.DocumentFormattingContext
@@ -270,7 +273,9 @@ data class AnalyticsKpis(
     val maintenanceUnitsCount: Int = 0,
     val notEligibleUnits: Int = 0,
     val activeContractsCount: Int = 0,
-    val expiringSoonContractsCount: Int = 0
+    val expiringSoonContractsCount: Int = 0,
+    val eligibleUnallocatedCreditTotal: Double = 0.0,
+    val manualReviewUnallocatedCreditTotal: Double = 0.0
 ) {
     val totalUnits: Int get() = totalUnitsCount
     val occupiedUnits: Int get() = occupiedUnitsCount
@@ -928,10 +933,16 @@ object ReportsAnalyticsEngine {
     }
 
     internal fun extractLinkedPaymentIdFromKey(transactionKey: String): Long? {
+        val trimmed = transactionKey.trim()
+        val unwrapped = if (trimmed.startsWith("CARRY:") || trimmed.startsWith("REM:")) {
+            trimmed.substringAfter(':').substringBefore(':')
+        } else {
+            trimmed
+        }
         return when {
-            transactionKey.startsWith("LEGACY_TX_") -> transactionKey.removePrefix("LEGACY_TX_").toLongOrNull()
-            transactionKey.startsWith("UNIFIED_TX_") -> {
-                transactionKey.removePrefix("UNIFIED_TX_").substringBefore('_').toLongOrNull()
+            unwrapped.startsWith("LEGACY_TX_") -> unwrapped.removePrefix("LEGACY_TX_").toLongOrNull()
+            unwrapped.startsWith("UNIFIED_TX_") -> {
+                unwrapped.removePrefix("UNIFIED_TX_").substringBefore('_').toLongOrNull()
             }
             else -> null
         }
@@ -1047,6 +1058,13 @@ object ReportsAnalyticsEngine {
         val instById = distinctInstallments.associateBy { it.id }
         val instByKey = distinctInstallments.associateBy { it.installmentKey }
 
+        val balanceResolution = PaymentClaimBalanceResolver.resolve(
+            installments = distinctInstallments,
+            payments = dedupPaymentsAll,
+            transactions = dedupCollectionsAll,
+            legalActions = legalActions
+        )
+
         val collectionIndex = buildCollectionReconciliationIndex(
             dedupPaymentsAll = dedupPaymentsAll,
             dedupCollectionsAll = dedupCollectionsAll,
@@ -1055,20 +1073,6 @@ object ReportsAnalyticsEngine {
         )
         val unlinkedCollectionsAll = collectionIndex.effectiveUnlinkedCollections
         val reallocatedHalalasByPaymentId = collectionIndex.reallocatedLegacyHalalasByPaymentId
-
-        // Unlinked ALLOCATED halalas per installmentId (includes direct V14 collections & reallocated historical collections)
-        val unlinkedAllocatedByInstIdAll = unlinkedCollectionsAll
-            .asSequence()
-            .filter { tx ->
-                val linkedInst = tx.installmentId?.let { instById[it] } ?: tx.installmentKey?.let { instByKey[it] }
-                tx.allocationStatus == CollectionAllocationStatus.ALLOCATED.name &&
-                    tx.installmentId != null &&
-                    (linkedInst == null ||
-                        (linkedInst.status != InstallmentStatus.CANCELLED.name &&
-                            linkedInst.approvalState != InstallmentApprovalState.PENDING_REVIEW.name))
-            }
-            .groupBy { it.installmentId!! }
-            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
 
         val filteredPayments = dedupPaymentsAll.filter { p ->
             val refMillis = p.paidDateMillis ?: p.dueDateMillis
@@ -1110,36 +1114,33 @@ object ReportsAnalyticsEngine {
         val unallocatedList = cashFlow.unallocatedList
         val collectionCategoryById = cashFlow.collectionCategoryById
 
-        // Normalize unpaid payments: deduct any direct unlinked ALLOCATED collection recorded against the same linked installment
-        // so direct V14 collections do NOT conflict or inflate (collected + unpaid > expected).
-        val remainingDirectByInstId = unlinkedAllocatedByInstIdAll.toMutableMap()
-        val unpaidPaymentsNormalized = filteredPayments
-            .filter { it.isUnpaidOpen }
-            .mapNotNull { p ->
-                val linkedInst = p.installmentId?.let { instById[it] }
-                    ?: distinctInstallments.firstOrNull { it.legacyPaymentId == p.id }
-                // Skip unapproved PENDING_REVIEW backed payments from confirmed receivables; track them under pendingReviewExpectedTotal instead
-                if (linkedInst != null && linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name) {
-                    return@mapNotNull null
-                }
-                val directCollectedOnInst = linkedInst?.let { remainingDirectByInstId[it.id] ?: 0L } ?: 0L
-                val remainingAmt = if (linkedInst != null && directCollectedOnInst > 0L) {
-                    val directAmt = MoneyHalala.toDisplayDouble(directCollectedOnInst)
-                    val deducted = minOf(p.amount.coerceAtLeast(0.0), directAmt)
-                    val deductedHalalas = MoneyHalala.toHalalas(deducted)
-                    remainingDirectByInstId[linkedInst.id] = (directCollectedOnInst - deductedHalalas).coerceAtLeast(0L)
-                    (p.amount - deducted).coerceAtLeast(0.0)
-                } else {
-                    p.amount.coerceAtLeast(0.0)
-                }
-                if (remainingAmt <= 0.004) return@mapNotNull null
-                NormalizedUnpaidPayment(
-                    payment = p,
-                    effectiveAmount = round(remainingAmt * 100.0) / 100.0,
-                    effectiveCategory = resolveBaseCategoryForPayment(p, instById),
-                    isOverdue = p.isEffectivelyOverdue()
-                )
+        // Unified open receivables: sourced directly from PaymentClaimBalanceResolver to show exact remaining balances
+        // after partial collections & FIFO carryovers while suppressing PAID, CANCELLED, PENDING_REVIEW, and conflict duplicates.
+        val unpaidPaymentsNormalized = balanceResolution.claimBalances.mapNotNull { cb ->
+            val p = cb.payment
+            val refMillis = p.paidDateMillis ?: p.dueDateMillis
+            if (!filter.contains(refMillis, range)) return@mapNotNull null
+            if (!p.isUnpaidOpen || p.statusEnum == PaymentStatus.REVERSED) return@mapNotNull null
+            if (!cb.isCanonical || cb.isDisplayOnlyConflict) return@mapNotNull null
+            if (cb.obligationGroup == ClaimObligationGroup.REVERSED_OR_CANCELLED) return@mapNotNull null
+            val linkedInst = cb.linkedInstallmentId?.let { instById[it] }
+                ?: distinctInstallments.firstOrNull { it.legacyPaymentId == p.id }
+            if (linkedInst != null && (linkedInst.status == InstallmentStatus.CANCELLED.name ||
+                    linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name)
+            ) {
+                return@mapNotNull null
             }
+            val remainingHalalas = cb.effectiveRemainingHalalas
+            if (remainingHalalas <= 0L) return@mapNotNull null
+            val remainingAmt = MoneyHalala.toDisplayDouble(remainingHalalas)
+            if (remainingAmt <= 0.004) return@mapNotNull null
+            NormalizedUnpaidPayment(
+                payment = p,
+                effectiveAmount = round(remainingAmt * 100.0) / 100.0,
+                effectiveCategory = resolveBaseCategoryForPayment(p, instById),
+                isOverdue = p.isEffectivelyOverdue()
+            )
+        }
 
         val operatingUnpaid = unpaidPaymentsNormalized.filter { isOperatingRevenueCategory(it.effectiveCategory) }
         val securityDepositPending = unpaidPaymentsNormalized
@@ -1261,7 +1262,13 @@ object ReportsAnalyticsEngine {
             maintenanceUnitsCount = maintenanceUnits,
             notEligibleUnits = notEligibleUnits,
             activeContractsCount = activeTenants.size,
-            expiringSoonContractsCount = expiringSoonContracts
+            expiringSoonContractsCount = expiringSoonContracts,
+            eligibleUnallocatedCreditTotal = MoneyHalala.toDisplayDouble(
+                balanceResolution.portfolioSummary.eligibleUnallocatedCreditHalalas
+            ),
+            manualReviewUnallocatedCreditTotal = MoneyHalala.toDisplayDouble(
+                balanceResolution.portfolioSummary.manualReviewUnallocatedCreditHalalas
+            )
         )
 
         val propertyPerformances = properties.map { prop ->
@@ -1377,18 +1384,26 @@ object ReportsAnalyticsEngine {
                 it.status != InstallmentStatus.CANCELLED.name &&
                     it.approvalState != InstallmentApprovalState.PENDING_REVIEW.name
             }
-            val resolvedStatuses = list.map { inst ->
-                InstallmentStatusAutoUpdater.resolveStatus(inst.toDomain(), todayRiyadh)
+            val resolvedBalancesForPlan = list.map { inst ->
+                val ib = if (inst.id > 0L) balanceResolution.installmentBalanceFor(inst.id) else null
+                val expectedH = ib?.expectedHalalas ?: inst.expectedHalalas
+                val collectedH = ib?.effectiveCollectedHalalas ?: inst.collectedHalalas
+                val remainingH = ib?.remainingHalalas ?: (expectedH - collectedH).coerceAtLeast(0L)
+                val status = InstallmentStatusAutoUpdater.resolveStatus(
+                    inst.toDomain().copy(expectedHalalas = expectedH, collectedHalalas = collectedH),
+                    todayRiyadh
+                )
+                Triple(status, expectedH to collectedH, remainingH)
             }
-            val paidCount = resolvedStatuses.count { it == InstallmentStatus.PAID }
-            val partialCount = resolvedStatuses.count { it == InstallmentStatus.PARTIALLY_PAID }
-            val overdueCount = resolvedStatuses.count { it == InstallmentStatus.OVERDUE }
-            val scheduledOrDueCount = resolvedStatuses.count {
-                it == InstallmentStatus.SCHEDULED || it == InstallmentStatus.DUE
+            val paidCount = resolvedBalancesForPlan.count { it.first == InstallmentStatus.PAID }
+            val partialCount = resolvedBalancesForPlan.count { it.first == InstallmentStatus.PARTIALLY_PAID }
+            val overdueCount = resolvedBalancesForPlan.count { it.first == InstallmentStatus.OVERDUE }
+            val scheduledOrDueCount = resolvedBalancesForPlan.count {
+                it.first == InstallmentStatus.SCHEDULED || it.first == InstallmentStatus.DUE
             }
-            val expected = list.sumOf { it.expectedHalalas } / 100.0
-            val collected = list.sumOf { it.collectedHalalas } / 100.0
-            val remaining = list.sumOf { (it.expectedHalalas - it.collectedHalalas).coerceAtLeast(0L) } / 100.0
+            val expected = resolvedBalancesForPlan.sumOf { it.second.first } / 100.0
+            val collected = resolvedBalancesForPlan.sumOf { it.second.second } / 100.0
+            val remaining = resolvedBalancesForPlan.sumOf { it.third } / 100.0
             val ratio = if (list.isNotEmpty()) paidCount.toDouble() / list.size.toDouble() else 0.0
             val tenant = schedule.tenantId?.let { tenantById[it] }
             InstallmentPlanSummary(
@@ -1421,8 +1436,14 @@ object ReportsAnalyticsEngine {
             val tOverdue = tUnpaidList.filter { it.isOverdue }.sumOf { it.effectiveAmount }
             val tPending = tUnpaidList.filter { !it.isOverdue }.sumOf { it.effectiveAmount }
             val tUnpaid = tPending + tOverdue
-            val paidInstCount = tInst.count {
-                InstallmentStatusAutoUpdater.resolveStatus(it.toDomain(), todayRiyadh) == InstallmentStatus.PAID
+            val paidInstCount = tInst.count { inst ->
+                val ib = if (inst.id > 0L) balanceResolution.installmentBalanceFor(inst.id) else null
+                val expectedH = ib?.expectedHalalas ?: inst.expectedHalalas
+                val collectedH = ib?.effectiveCollectedHalalas ?: inst.collectedHalalas
+                InstallmentStatusAutoUpdater.resolveStatus(
+                    inst.toDomain().copy(expectedHalalas = expectedH, collectedHalalas = collectedH),
+                    todayRiyadh
+                ) == InstallmentStatus.PAID
             }
             TenantBalanceRow(
                 tenant = tenant,

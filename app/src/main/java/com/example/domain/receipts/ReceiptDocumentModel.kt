@@ -3,6 +3,7 @@ package com.example.domain.receipts
 import com.example.data.local.CompanySettings
 import com.example.data.local.ExtraPaymentLineItem
 import com.example.data.local.PaymentCategory
+import com.example.data.local.PaymentCollectionTransactionEntity
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
@@ -10,8 +11,10 @@ import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UserAccountEntity
+import com.example.domain.payments.BalanceResolutionResult
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.PaymentBondClassifier
+import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.domain.payments.PaymentSequenceInfo
 import com.example.domain.payments.PaymentSequenceResolution
 import java.util.Calendar
@@ -81,8 +84,19 @@ object ReceiptContextResolver {
         scheduledInstallments: List<ScheduledInstallmentEntity>,
         sequenceResolution: PaymentSequenceResolution,
         userAccounts: List<UserAccountEntity>,
-        ownerName: String
+        ownerName: String,
+        paymentCollections: List<PaymentCollectionTransactionEntity> = emptyList(),
+        balanceResolution: BalanceResolutionResult? = null
     ): ResolvedReceiptContext {
+        val resolvedBalances = balanceResolution ?: if (paymentCollections.isNotEmpty() || scheduledInstallments.isNotEmpty()) {
+            PaymentClaimBalanceResolver.resolve(
+                installments = scheduledInstallments,
+                payments = payments,
+                transactions = paymentCollections
+            )
+        } else {
+            null
+        }
         val tenant = payment.tenantId?.let { tid -> tenants.find { it.id == tid } }
         val property = payment.propertyId?.let { pid -> properties.find { it.id == pid } }
         val unit = payment.unitId?.let { uid -> units.find { it.id == uid } }
@@ -105,6 +119,33 @@ object ReceiptContextResolver {
         } else null
         val remainingDebt = when {
             payment.statusEnum == PaymentStatus.REVERSED -> 0.0
+            resolvedBalances != null && payment.installmentId != null -> {
+                val ib = resolvedBalances.installmentBalanceFor(payment.installmentId)
+                if (ib != null && !ib.isCancelled && !ib.isPendingReview) {
+                    MoneyHalala.toDisplayDouble(ib.remainingHalalas.coerceAtLeast(0L))
+                } else 0.0
+            }
+            resolvedBalances != null && payment.isUnpaidOpen -> {
+                resolvedBalances.resolvedDisplayAmount(payment)
+            }
+            resolvedBalances != null && payment.statusEnum == PaymentStatus.PAID -> {
+                val parentCb = sourceParentId?.let { resolvedBalances.claimBalanceFor(it) }
+                if (parentCb != null) {
+                    MoneyHalala.toDisplayDouble(parentCb.effectiveRemainingHalalas.coerceAtLeast(0L))
+                } else {
+                    payments
+                        .filter { candidate ->
+                            resolvedBalances.isCollectibleOpenClaim(candidate) && (
+                                (sourceParentId != null && candidate.id == sourceParentId) ||
+                                    (payment.receiptNumber.isNotBlank() &&
+                                        candidate.tenantId == payment.tenantId &&
+                                        candidate.categoryEnum == PaymentCategory.DEBT &&
+                                        candidate.notes.contains(payment.receiptNumber))
+                                )
+                        }
+                        .sumOf { resolvedBalances.resolvedDisplayAmount(it) }
+                }
+            }
             payment.installmentId != null -> payments
                 .filter {
                     it.installmentId == payment.installmentId &&

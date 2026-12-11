@@ -468,15 +468,23 @@ class ProductionStabilityFixesRobolectricTest {
         assertNull(preservedTx.unitId)
         assertTrue(prefixes.contains("pay_due_${unpaidPayId}_"))
 
-        // Reversing/deleting a paid payment via legacy deletePayment safely preserves REVERSED audit records and recomputes installment collected amount
+        // Reversing/deleting a paid payment via legacy deletePayment routes to unified reversal: preserves REVERSED audit records, recomputes installment collected amount, and reopens a clean unpaid claim
         repository.deletePayment(preservedPaidPay!!)
         val reversedPay = db.paymentDao().getAllPaymentsOnce().find { it.id == paidPayId }
         assertEquals(PaymentStatus.REVERSED, reversedPay?.statusEnum)
+        assertNull(reversedPay?.paidDateMillis)
         val reversedTx = db.paymentCollectionDao().getAllCollectionsOnce().single()
         assertEquals(com.example.domain.payments.CollectionAllocationStatus.REVERSED.name, reversedTx.allocationStatus)
         val recomputedInst = db.scheduledInstallmentDao().getByIdOnce(paidInstId)!!
         assertEquals(0L, recomputedInst.collectedHalalas)
-        assertNull(recomputedInst.legacyPaymentId)
+        val reopenedClaimId = recomputedInst.legacyPaymentId
+        assertNotNull(reopenedClaimId)
+        assertTrue(reopenedClaimId != paidPayId)
+        val reopenedClaim = db.paymentDao().getAllPaymentsOnce().find { it.id == reopenedClaimId }
+        assertNotNull(reopenedClaim)
+        assertTrue(reopenedClaim!!.isUnpaidOpen)
+        assertEquals(2500.0, reopenedClaim.amount, 0.01)
+        assertTrue(db.contractScheduleAuditDao().getAllAuditLogsOnce().any { it.actionType == "REVERSE_PAYMENT_COLLECTION" })
     }
 
     @Test

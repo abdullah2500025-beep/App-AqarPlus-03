@@ -64,12 +64,15 @@ import com.example.data.local.UnitSaveResult
 import com.example.data.local.UnitStatus
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.toDomain
+import com.example.domain.payments.BalanceResolutionResult
+import com.example.domain.payments.ClaimObligationGroup
 import com.example.domain.payments.CollectionAllocationStatus
 import com.example.domain.payments.InstallmentApprovalState
 import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.InstallmentStatusAutoUpdater
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.OverpaymentHandlingPolicy
+import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.domain.payments.PaymentSequenceInfo
 import com.example.domain.payments.PaymentSequenceResolution
 import com.example.domain.payments.PaymentSequenceResolver
@@ -108,6 +111,7 @@ import com.example.security.PinSecurityEngine
 import com.example.security.PinVerifyOutcome
 import com.example.data.local.SecuritySettingsLoadResult
 import com.example.utils.ReportExporter
+import com.example.ui.screens.CancelClaimFeedbackBus
 import com.example.ui.screens.PaymentReversalFeedbackBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -199,7 +203,9 @@ data class HeroPortfolioSummary(
     val advanceCollected: Double = 0.0,
     val otherFeesCollected: Double = 0.0,
     val unallocatedCollected: Double = 0.0,
-    val pendingReviewExpected: Double = 0.0
+    val pendingReviewExpected: Double = 0.0,
+    val securityDepositsPending: Double = 0.0,
+    val advancePending: Double = 0.0
 )
 
 object HeroDashboardStatsCalculator {
@@ -327,7 +333,8 @@ object HeroDashboardStatsCalculator {
         collections: List<PaymentCollectionTransactionEntity> = emptyList(),
         nowMillis: Long = System.currentTimeMillis(),
         timeZone: TimeZone = TimeZone.getDefault(),
-        installments: List<ScheduledInstallmentEntity> = emptyList()
+        installments: List<ScheduledInstallmentEntity> = emptyList(),
+        balanceResolution: BalanceResolutionResult? = null
     ): HeroPeriodStats {
         val dedupPayments = deduplicatePayments(payments)
         val dedupCollections = deduplicateCollections(collections)
@@ -336,6 +343,11 @@ object HeroDashboardStatsCalculator {
         }
         val instById = distinctInstallments.associateBy { it.id }
         val instByKey = distinctInstallments.associateBy { it.installmentKey }
+        val resolvedBalances = balanceResolution ?: PaymentClaimBalanceResolver.resolve(
+            installments = distinctInstallments,
+            payments = dedupPayments,
+            transactions = dedupCollections
+        )
 
         val collectionIndex = ReportsAnalyticsEngine.buildCollectionReconciliationIndex(
             dedupPaymentsAll = dedupPayments,
@@ -345,20 +357,6 @@ object HeroDashboardStatsCalculator {
         )
         val dedupAllUnlinked = collectionIndex.effectiveUnlinkedCollections
         val reallocatedHalalasByPaymentId = collectionIndex.reallocatedLegacyHalalasByPaymentId
-
-        val remainingDirectByInstId = dedupAllUnlinked
-            .asSequence()
-            .filter { tx ->
-                val linkedInst = tx.installmentId?.let { instById[it] } ?: tx.installmentKey?.let { instByKey[it] }
-                tx.allocationStatus in VALID_DIRECT_COLLECTION_STATUSES &&
-                    tx.installmentId != null &&
-                    (linkedInst == null ||
-                        (linkedInst.status != InstallmentStatus.CANCELLED.name &&
-                            linkedInst.approvalState != InstallmentApprovalState.PENDING_REVIEW.name))
-            }
-            .groupBy { it.installmentId!! }
-            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
-            .toMutableMap()
 
         val (periodStart, periodEnd) = when (period) {
             HeroPeriodKind.WEEKLY -> weekBounds(nowMillis, timeZone)
@@ -391,24 +389,23 @@ object HeroDashboardStatsCalculator {
             bucketIndexResolver = ::findBucketIndex
         )
 
-        dedupPayments.forEach { payment ->
-            if (!payment.isUnpaidOpen) return@forEach
-            val rawAmt = payment.amount.coerceAtLeast(0.0)
-            val linkedInst = payment.installmentId?.let { instById[it] }
+        resolvedBalances.claimBalances.forEach { cb ->
+            val payment = cb.payment
+            if (!payment.isUnpaidOpen || payment.statusEnum == PaymentStatus.REVERSED) return@forEach
+            if (!cb.isCanonical || cb.isDisplayOnlyConflict) return@forEach
+            if (cb.obligationGroup == ClaimObligationGroup.REVERSED_OR_CANCELLED) return@forEach
+            val linkedInst = cb.linkedInstallmentId?.let { instById[it] }
                 ?: distinctInstallments.firstOrNull { it.legacyPaymentId == payment.id }
-            if (linkedInst != null && linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name) {
+            if (linkedInst != null && (linkedInst.status == InstallmentStatus.CANCELLED.name ||
+                    linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name)
+            ) {
                 return@forEach
             }
-            val directHalalas = linkedInst?.let { remainingDirectByInstId[it.id] ?: 0L } ?: 0L
-            val effectiveUnpaid = if (linkedInst != null && directHalalas > 0L) {
-                val directAmt = MoneyHalala.toDisplayDouble(directHalalas)
-                val deducted = minOf(rawAmt, directAmt)
-                remainingDirectByInstId[linkedInst.id] =
-                    (directHalalas - MoneyHalala.toHalalas(deducted)).coerceAtLeast(0L)
-                (rawAmt - deducted).coerceAtLeast(0.0)
-            } else {
-                rawAmt
+            val effectiveCategory = ReportsAnalyticsEngine.resolveBaseCategoryForPayment(payment, instById)
+            if (!ReportsAnalyticsEngine.isOperatingRevenueCategory(effectiveCategory)) {
+                return@forEach
             }
+            val effectiveUnpaid = MoneyHalala.toDisplayDouble(cb.effectiveRemainingHalalas)
             val bIdx = findBucketIndex(payment.dueDateMillis)
             if (bIdx >= 0 && effectiveUnpaid > 0.004) {
                 totalPending += effectiveUnpaid
@@ -458,7 +455,8 @@ object HeroDashboardStatsCalculator {
         collections: List<PaymentCollectionTransactionEntity> = emptyList(),
         nowMillis: Long = System.currentTimeMillis(),
         timeZone: TimeZone = TimeZone.getDefault(),
-        installments: List<ScheduledInstallmentEntity> = emptyList()
+        installments: List<ScheduledInstallmentEntity> = emptyList(),
+        balanceResolution: BalanceResolutionResult? = null
     ): HeroPortfolioSummary {
         val dedupPayments = deduplicatePayments(payments)
         val dedupCollections = deduplicateCollections(collections)
@@ -467,6 +465,11 @@ object HeroDashboardStatsCalculator {
         }
         val instById = distinctInstallments.associateBy { it.id }
         val instByKey = distinctInstallments.associateBy { it.installmentKey }
+        val resolvedBalances = balanceResolution ?: PaymentClaimBalanceResolver.resolve(
+            installments = distinctInstallments,
+            payments = dedupPayments,
+            transactions = dedupCollections
+        )
 
         val collectionIndex = ReportsAnalyticsEngine.buildCollectionReconciliationIndex(
             dedupPaymentsAll = dedupPayments,
@@ -477,29 +480,15 @@ object HeroDashboardStatsCalculator {
         val dedupAllUnlinked = collectionIndex.effectiveUnlinkedCollections
         val reallocatedHalalasByPaymentId = collectionIndex.reallocatedLegacyHalalasByPaymentId
 
-        val weekStats = computePeriodStats(HeroPeriodKind.WEEKLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments)
-        val monthStats = computePeriodStats(HeroPeriodKind.MONTHLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments)
-        val yearStats = computePeriodStats(HeroPeriodKind.YEARLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments)
+        val weekStats = computePeriodStats(HeroPeriodKind.WEEKLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments, resolvedBalances)
+        val monthStats = computePeriodStats(HeroPeriodKind.MONTHLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments, resolvedBalances)
+        val yearStats = computePeriodStats(HeroPeriodKind.YEARLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments, resolvedBalances)
 
         val todayRiyadh = RiyadhDate.fromEpochMillis(nowMillis)
         fun isEffectivelyOverdue(payment: PaymentEntity): Boolean =
             payment.statusEnum == PaymentStatus.OVERDUE ||
                 (payment.isUnpaidOpen &&
                     RiyadhDate.fromEpochMillis(payment.dueDateMillis) < todayRiyadh)
-
-        val remainingDirectByInstId = dedupAllUnlinked
-            .asSequence()
-            .filter { tx ->
-                val linkedInst = tx.installmentId?.let { instById[it] } ?: tx.installmentKey?.let { instByKey[it] }
-                tx.allocationStatus in VALID_DIRECT_COLLECTION_STATUSES &&
-                    tx.installmentId != null &&
-                    (linkedInst == null ||
-                        (linkedInst.status != InstallmentStatus.CANCELLED.name &&
-                            linkedInst.approvalState != InstallmentApprovalState.PENDING_REVIEW.name))
-            }
-            .groupBy { it.installmentId!! }
-            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
-            .toMutableMap()
 
         val paidPayments = dedupPayments.filter { it.statusEnum == PaymentStatus.PAID }
         val cashFlow = ReportsAnalyticsEngine.computeCashFlowSummary(
@@ -513,24 +502,32 @@ object HeroDashboardStatsCalculator {
         var totalPending = 0.0
         var totalOverdue = 0.0
         var overdueCount = 0
+        var securityDepositsPending = 0.0
+        var advancePending = 0.0
 
-        dedupPayments.filter { it.isUnpaidOpen }.forEach { p ->
-            val linkedInst = p.installmentId?.let { instById[it] }
+        resolvedBalances.claimBalances.forEach { cb ->
+            val p = cb.payment
+            if (!p.isUnpaidOpen || p.statusEnum == PaymentStatus.REVERSED) return@forEach
+            if (!cb.isCanonical || cb.isDisplayOnlyConflict) return@forEach
+            if (cb.obligationGroup == ClaimObligationGroup.REVERSED_OR_CANCELLED) return@forEach
+            val linkedInst = cb.linkedInstallmentId?.let { instById[it] }
                 ?: distinctInstallments.firstOrNull { it.legacyPaymentId == p.id }
-            if (linkedInst != null && linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name) {
+            if (linkedInst != null && (linkedInst.status == InstallmentStatus.CANCELLED.name ||
+                    linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name)
+            ) {
                 return@forEach
             }
-            val directHalalas = linkedInst?.let { remainingDirectByInstId[it.id] ?: 0L } ?: 0L
-            val effectiveAmt = if (linkedInst != null && directHalalas > 0L) {
-                val directAmt = MoneyHalala.toDisplayDouble(directHalalas)
-                val deducted = minOf(p.amount.coerceAtLeast(0.0), directAmt)
-                remainingDirectByInstId[linkedInst.id] =
-                    (directHalalas - MoneyHalala.toHalalas(deducted)).coerceAtLeast(0L)
-                (p.amount - deducted).coerceAtLeast(0.0)
-            } else {
-                p.amount.coerceAtLeast(0.0)
-            }
+            val effectiveAmt = MoneyHalala.toDisplayDouble(cb.effectiveRemainingHalalas)
             if (effectiveAmt <= 0.004) return@forEach
+            val effectiveCategory = ReportsAnalyticsEngine.resolveBaseCategoryForPayment(p, instById)
+            if (!ReportsAnalyticsEngine.isOperatingRevenueCategory(effectiveCategory)) {
+                when (effectiveCategory) {
+                    PaymentCategory.SECURITY_DEPOSIT -> securityDepositsPending += effectiveAmt
+                    PaymentCategory.ADVANCE -> advancePending += effectiveAmt
+                    else -> Unit
+                }
+                return@forEach
+            }
             if (isEffectivelyOverdue(p)) {
                 totalOverdue += effectiveAmt
                 overdueCount++
@@ -563,7 +560,9 @@ object HeroDashboardStatsCalculator {
             advanceCollected = cashFlow.advanceCollected,
             otherFeesCollected = cashFlow.otherFeesCollected,
             unallocatedCollected = cashFlow.unallocatedCollected,
-            pendingReviewExpected = pendingReviewExpected
+            pendingReviewExpected = pendingReviewExpected,
+            securityDepositsPending = securityDepositsPending,
+            advancePending = advancePending
         )
     }
 
@@ -669,7 +668,9 @@ data class DashboardMetrics(
     val advanceCollected: Double = 0.0,
     val otherFeesCollected: Double = 0.0,
     val unallocatedCollected: Double = 0.0,
-    val pendingReviewExpected: Double = 0.0
+    val pendingReviewExpected: Double = 0.0,
+    val securityDepositsPending: Double = 0.0,
+    val advancePending: Double = 0.0
 )
 
 data class ExportedFileInfo(
@@ -795,26 +796,35 @@ data class MainUiState(
         installmentSequenceById = emptyMap(),
         collectionSequenceById = emptyMap(),
         tenantProgressById = emptyMap()
-    )
-)
+    ),
+    val balanceResolution: BalanceResolutionResult? = null
+) {
+    fun isCollectibleOpenClaim(payment: PaymentEntity): Boolean =
+        balanceResolution?.isCollectibleOpenClaim(payment) ?: payment.isUnpaidOpen
+
+    fun resolvedClaimAmount(payment: PaymentEntity): Double =
+        balanceResolution?.resolvedDisplayAmount(payment) ?: payment.amount.coerceAtLeast(0.0)
+}
 
 class MainViewModel private constructor(
     application: Application,
-    private val settingsStore: SettingsDataStore
+    private val settingsStore: SettingsDataStore,
+    customDatabase: AppDatabase? = null
 ) : AndroidViewModel(application) {
 
     @Suppress("unused")
-    constructor(application: Application) : this(application, SettingsDataStore(application))
+    constructor(application: Application) : this(application, SettingsDataStore(application), null)
 
     companion object {
         @VisibleForTesting
         internal fun createForTest(
             application: Application,
-            customSettingsStore: SettingsDataStore
-        ): MainViewModel = MainViewModel(application, customSettingsStore)
+            customSettingsStore: SettingsDataStore,
+            customDatabase: AppDatabase? = null
+        ): MainViewModel = MainViewModel(application, customSettingsStore, customDatabase)
     }
 
-    private val database = AppDatabase.initializeAndVerify(application)
+    private val database = customDatabase ?: AppDatabase.initializeAndVerify(application)
     private val repository = PropertyRepository(application, database, settingsStore)
 
     val msToDoCoordinator = MsToDoImportCoordinator(
@@ -1466,11 +1476,19 @@ class MainViewModel private constructor(
         val now = System.currentTimeMillis()
         val todayRiyadh = RiyadhDate.fromEpochMillis(now)
         val (monthStartMillis, nextMonthStartMillis) = HeroDashboardStatsCalculator.monthBounds(now)
+        val balanceResolution = PaymentClaimBalanceResolver.resolve(
+            installments = bundle.scheduledInstallments,
+            payments = payments,
+            transactions = bundle.paymentCollectionTransactions,
+            legalActions = bundle.legalActions,
+            auditLogs = bundle.contractScheduleAuditLogs
+        )
         val portfolioSummary = HeroDashboardStatsCalculator.computePortfolioSummary(
             payments = payments,
             collections = bundle.paymentCollectionTransactions,
             nowMillis = now,
-            installments = bundle.scheduledInstallments
+            installments = bundle.scheduledInstallments,
+            balanceResolution = balanceResolution
         )
         val dedupPayments = portfolioSummary.deduplicatedPayments
 
@@ -1505,9 +1523,11 @@ class MainViewModel private constructor(
         val todayStartForBadge = com.example.notifications.NotificationPlanner.startOfDay(now)
         val rentWindowEnd = todayStartForBadge + settings.rentReminderDaysBefore.coerceIn(1, 14) * 86_400_000L
         val taskWindowEnd = todayStartForBadge + 7 * 86_400_000L
-        val dueSoonPaymentsCount = dedupPayments.count {
-            it.statusEnum == PaymentStatus.PENDING &&
-                it.dueDateMillis in todayStartForBadge..rentWindowEnd
+        val dueSoonPaymentsCount = balanceResolution.claimBalances.count { cb ->
+            val p = cb.payment
+            p.statusEnum == PaymentStatus.PENDING &&
+                p.dueDateMillis in todayStartForBadge..rentWindowEnd &&
+                balanceResolution.isCollectibleOpenClaim(p)
         }
         val dueTasksCount = bundle.tasks.count {
             !it.isCompleted && it.dueDateMillis <= taskWindowEnd
@@ -1557,7 +1577,9 @@ class MainViewModel private constructor(
             advanceCollected = portfolioSummary.advanceCollected,
             otherFeesCollected = portfolioSummary.otherFeesCollected,
             unallocatedCollected = portfolioSummary.unallocatedCollected,
-            pendingReviewExpected = portfolioSummary.pendingReviewExpected
+            pendingReviewExpected = portfolioSummary.pendingReviewExpected,
+            securityDepositsPending = portfolioSummary.securityDepositsPending,
+            advancePending = portfolioSummary.advancePending
         )
 
         val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(
@@ -1614,7 +1636,8 @@ class MainViewModel private constructor(
             contractScheduleAuditLogs = bundle.contractScheduleAuditLogs,
             portfolioCollectionMetrics = portfolioCollectionMetrics,
             installmentOperationState = installmentOpState,
-            paymentSequenceResolution = paymentSequenceResolution
+            paymentSequenceResolution = paymentSequenceResolution,
+            balanceResolution = balanceResolution
         )
     }.distinctUntilChanged()
         .flowOn(Dispatchers.Default)
@@ -2279,7 +2302,8 @@ class MainViewModel private constructor(
     fun cancelUnpaidClaim(
         payment: PaymentEntity,
         reason: String,
-        onCompleted: (() -> Unit)? = null
+        onCompleted: (() -> Unit)? = null,
+        onResult: ((PropertyRepository.UnpaidClaimCancellationResult) -> Unit)? = null
     ) {
         val trimmedReason = reason.trim()
         if (trimmedReason.isBlank()) {
@@ -2288,12 +2312,35 @@ class MainViewModel private constructor(
                 "Please enter a cancellation reason before confirming."
             )
             viewModelScope.launch { _toastMessage.emit(missingReasonMsg) }
+            CancelClaimFeedbackBus.emitFailure(payment.id, missingReasonMsg)
+            onResult?.invoke(
+                PropertyRepository.UnpaidClaimCancellationResult(
+                    paymentId = payment.id,
+                    cancelled = false,
+                    rejected = true,
+                    rejectionReason = missingReasonMsg
+                )
+            )
             return
         }
         if (!activeReversalPaymentIds.add(payment.id)) {
+            val inProgressMsg = m(
+                "عملية إلغاء هذه المطالبة قيد التنفيذ حالياً.",
+                "Cancellation for this claim is already in progress."
+            )
+            CancelClaimFeedbackBus.emitFailure(payment.id, inProgressMsg)
+            onResult?.invoke(
+                PropertyRepository.UnpaidClaimCancellationResult(
+                    paymentId = payment.id,
+                    cancelled = false,
+                    rejected = true,
+                    rejectionReason = inProgressMsg
+                )
+            )
             return
         }
         viewModelScope.launch {
+            var resultDispatched = false
             try {
                 val result = repository.cancelUnpaidClaim(
                     payment = payment,
@@ -2305,6 +2352,15 @@ class MainViewModel private constructor(
                         m("تعذر إلغاء المطالبة المفتوحة.", "Could not cancel unpaid claim.")
                     }
                     _toastMessage.emit(rejectMsg)
+                    CancelClaimFeedbackBus.emitFailure(payment.id, rejectMsg)
+                    onResult?.invoke(
+                        result.copy(
+                            cancelled = false,
+                            rejected = true,
+                            rejectionReason = rejectMsg
+                        )
+                    )
+                    resultDispatched = true
                     return@launch
                 }
                 triggerNotificationResync(
@@ -2321,18 +2377,58 @@ class MainViewModel private constructor(
                         "Unpaid claim ${payment.receiptNumber} cancelled"
                     )
                 )
+                CancelClaimFeedbackBus.emitSuccess(payment.id)
+                onResult?.invoke(result)
+                resultDispatched = true
                 onCompleted?.invoke()
             } catch (ce: CancellationException) {
+                if (!resultDispatched) {
+                    val interruptedMsg = m(
+                        "تم إيقاف عملية إلغاء المطالبة قبل اكتمالها.",
+                        "Claim cancellation was interrupted before completion."
+                    )
+                    CancelClaimFeedbackBus.emitFailure(payment.id, interruptedMsg)
+                    onResult?.invoke(
+                        PropertyRepository.UnpaidClaimCancellationResult(
+                            paymentId = payment.id,
+                            cancelled = false,
+                            rejected = true,
+                            rejectionReason = interruptedMsg
+                        )
+                    )
+                    resultDispatched = true
+                }
                 throw ce
             } catch (e: Exception) {
-                _toastMessage.emit(
-                    m(
-                        "تعذر إلغاء المطالبة: ${e.message ?: "خطأ غير متوقع"}",
-                        "Failed to cancel claim: ${e.message ?: "unexpected error"}"
+                val errMsg = m(
+                    "تعذر إلغاء المطالبة: ${e.message ?: "خطأ غير متوقع"}",
+                    "Failed to cancel claim: ${e.message ?: "unexpected error"}"
+                )
+                _toastMessage.emit(errMsg)
+                CancelClaimFeedbackBus.emitFailure(payment.id, errMsg)
+                onResult?.invoke(
+                    PropertyRepository.UnpaidClaimCancellationResult(
+                        paymentId = payment.id,
+                        cancelled = false,
+                        rejected = true,
+                        rejectionReason = errMsg
                     )
                 )
+                resultDispatched = true
             } finally {
                 activeReversalPaymentIds.remove(payment.id)
+                if (!resultDispatched) {
+                    val fallbackMsg = m("تعذر إلغاء المطالبة المفتوحة.", "Could not cancel unpaid claim.")
+                    CancelClaimFeedbackBus.emitFailure(payment.id, fallbackMsg)
+                    onResult?.invoke(
+                        PropertyRepository.UnpaidClaimCancellationResult(
+                            paymentId = payment.id,
+                            cancelled = false,
+                            rejected = true,
+                            rejectionReason = fallbackMsg
+                        )
+                    )
+                }
             }
         }
     }
@@ -5167,7 +5263,9 @@ class MainViewModel private constructor(
         scheduledInstallments = state.scheduledInstallments,
         sequenceResolution = state.paymentSequenceResolution,
         userAccounts = state.userAccounts,
-        ownerName = state.settings.ownerName
+        ownerName = state.settings.ownerName,
+        paymentCollections = state.paymentCollectionTransactions,
+        balanceResolution = state.balanceResolution
     )
 
     fun exportComprehensivePdf(

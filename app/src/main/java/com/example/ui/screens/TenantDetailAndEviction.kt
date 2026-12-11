@@ -137,10 +137,16 @@ import com.example.data.local.PropertyCardColor
 import com.example.data.local.ResponsiblePersonDraft
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitPersonRole
+import com.example.data.local.toDomain
 import com.example.domain.legal.LegalLinkBadgeState
 import com.example.domain.legal.LegalLinkLookup
 import com.example.domain.payments.BondClassification
+import com.example.domain.payments.InstallmentApprovalState
+import com.example.domain.payments.InstallmentStatus
+import com.example.domain.payments.InstallmentStatusAutoUpdater
+import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.PaymentBondClassifier
+import com.example.domain.payments.RiyadhDate
 import com.example.ui.MainUiState
 import com.example.ui.components.CompactExpandableNavChip
 import com.example.ui.components.DetailTopBar
@@ -281,8 +287,8 @@ fun TenantDetailScreen(
         }
     }
 
-    LaunchedEffect(tenantPayments) {
-        val unpaidIds = tenantPayments.filter { it.isUnpaidOpen }.map { it.id }.toSet()
+    LaunchedEffect(tenantPayments, uiState.balanceResolution) {
+        val unpaidIds = tenantPayments.filter { uiState.isCollectibleOpenClaim(it) }.map { it.id }.toSet()
         selectedPaymentIds = selectedPaymentIds.intersect(unpaidIds)
     }
 
@@ -315,11 +321,15 @@ fun TenantDetailScreen(
             pay to uiState.paymentSequenceResolution.classificationForPayment(pay)
         }
     }
-    val contractPaymentReceipts = remember(classifiedTenantPayments) {
-        classifiedTenantPayments.filter { (_, cls) -> cls.isContractInstallment }
+    val contractPaymentReceipts = remember(classifiedTenantPayments, uiState.balanceResolution) {
+        classifiedTenantPayments.filter { (pay, cls) ->
+            cls.isContractInstallment && (!pay.isUnpaidOpen || uiState.isCollectibleOpenClaim(pay))
+        }
     }
-    val additionalAmountReceipts = remember(classifiedTenantPayments) {
-        classifiedTenantPayments.filter { (_, cls) -> !cls.isContractInstallment }
+    val additionalAmountReceipts = remember(classifiedTenantPayments, uiState.balanceResolution) {
+        classifiedTenantPayments.filter { (pay, cls) ->
+            !cls.isContractInstallment && (!pay.isUnpaidOpen || uiState.isCollectibleOpenClaim(pay))
+        }
     }
     val tenantLegalActions = remember(uiState.legalActions, tenant.id) {
         uiState.legalActions.filter { it.tenantId == tenant.id }
@@ -1006,7 +1016,8 @@ fun TenantDetailScreen(
                     val detailScheduleProgress = computeTenantScheduleProgress(
                         tenantId = tenant.id,
                         installments = uiState.scheduledInstallments,
-                        payments = tenantPayments
+                        payments = tenantPayments,
+                        balanceResolution = uiState.balanceResolution
                     )
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1837,7 +1848,7 @@ fun TenantDetailScreen(
 
         val isSelectionMode = selectedPaymentIds.isNotEmpty()
         val toggleSelectionForPayment: (PaymentEntity) -> Unit = { target ->
-            if (target.isUnpaidOpen) {
+            if (uiState.isCollectibleOpenClaim(target)) {
                 selectedPaymentIds = if (target.id in selectedPaymentIds) {
                     selectedPaymentIds - target.id
                 } else {
@@ -1892,14 +1903,16 @@ fun TenantDetailScreen(
                     currency = currency,
                     lang = lang,
                     isSelectionMode = isSelectionMode,
-                    isSelected = pay.isUnpaidOpen && pay.id in selectedPaymentIds,
+                    isSelected = uiState.isCollectibleOpenClaim(pay) && pay.id in selectedPaymentIds,
                     legalLinkState = legalLookup.stateForPayment(pay.id),
                     onToggleSelection = { toggleSelectionForPayment(pay) },
                     onMarkPaymentPaid = { onMarkPaymentPaid(pay) },
                     onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) },
                     onRevert = if (onRevertPayment != null) {
                         { pendingReversalPayment = pay }
-                    } else null
+                    } else null,
+                    displayAmount = uiState.resolvedClaimAmount(pay),
+                    canCollect = uiState.isCollectibleOpenClaim(pay)
                 )
             }
         }
@@ -1907,9 +1920,30 @@ fun TenantDetailScreen(
         // 4B. Collapsible Contract Payment Installments Schedule (تقسيم دفعات العقد - قابلة للطي فوق المبالغ الإضافية)
         if (sortedContractInstallments.isNotEmpty()) {
             item(key = "tenant_contract_installments_card") {
-                val totalExpected = sortedContractInstallments.sumOf { it.expectedHalalas } / 100.0
-                val totalCollected = sortedContractInstallments.sumOf { it.collectedHalalas } / 100.0
-                val paidCount = sortedContractInstallments.count { it.status == "PAID" }
+                val todayRiyadh = remember { RiyadhDate.today() }
+                val activeInstallments = sortedContractInstallments.filter { inst ->
+                    val domainInst = inst.toDomain()
+                    val ib = uiState.balanceResolution?.installmentBalanceFor(inst.id)
+                    val isCancelled = ib?.isCancelled ?: (domainInst.status == InstallmentStatus.CANCELLED)
+                    val isPendingReview = ib?.isPendingReview ?: (domainInst.approvalState == InstallmentApprovalState.PENDING_REVIEW)
+                    !isCancelled && !isPendingReview
+                }
+                val totalExpected = activeInstallments.sumOf { inst ->
+                    uiState.balanceResolution?.installmentBalanceFor(inst.id)?.expectedHalalas ?: inst.expectedHalalas
+                } / 100.0
+                val totalCollected = activeInstallments.sumOf { inst ->
+                    uiState.balanceResolution?.installmentBalanceFor(inst.id)?.effectiveCollectedHalalas ?: inst.collectedHalalas
+                } / 100.0
+                val paidCount = activeInstallments.count { inst ->
+                    val ib = uiState.balanceResolution?.installmentBalanceFor(inst.id)
+                    val effCollected = ib?.effectiveCollectedHalalas ?: inst.collectedHalalas
+                    val effExpected = ib?.expectedHalalas ?: inst.expectedHalalas
+                    val domainInst = inst.toDomain().copy(
+                        expectedHalalas = effExpected,
+                        collectedHalalas = effCollected
+                    )
+                    InstallmentStatusAutoUpdater.resolveStatus(domainInst, todayRiyadh) == InstallmentStatus.PAID
+                }
                 val progressRatio = if (totalExpected > 0.0) (totalCollected / totalExpected).toFloat().coerceIn(0f, 1f) else 0f
 
                 Surface(
@@ -1962,9 +1996,9 @@ fun TenantDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 StatusPill(
-                                    text = "${Formatters.formatCount(paidCount)}/${Formatters.formatCount(sortedContractInstallments.size)}",
-                                    containerColor = if (paidCount == sortedContractInstallments.size) colors.successBg else colors.primaryAccent.copy(alpha = 0.12f),
-                                    contentColor = if (paidCount == sortedContractInstallments.size) colors.successText else colors.primaryAccent
+                                    text = "${Formatters.formatCount(paidCount)}/${Formatters.formatCount(activeInstallments.size)}",
+                                    containerColor = if (activeInstallments.isNotEmpty() && paidCount == activeInstallments.size) colors.successBg else colors.primaryAccent.copy(alpha = 0.12f),
+                                    contentColor = if (activeInstallments.isNotEmpty() && paidCount == activeInstallments.size) colors.successText else colors.primaryAccent
                                 )
                                 Icon(
                                     imageVector = if (showContractInstallments) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -2018,9 +2052,23 @@ fun TenantDetailScreen(
                             HorizontalDivider(color = colors.border)
 
                             sortedContractInstallments.forEachIndexed { idx, inst ->
-                                val instExpected = inst.expectedHalalas / 100.0
-                                val instCollected = inst.collectedHalalas / 100.0
-                                val remaining = ((inst.expectedHalalas - inst.collectedHalalas).coerceAtLeast(0L)) / 100.0
+                                val ib = uiState.balanceResolution?.installmentBalanceFor(inst.id)
+                                val expectedHalalas = ib?.expectedHalalas ?: inst.expectedHalalas
+                                val collectedHalalas = ib?.effectiveCollectedHalalas ?: inst.collectedHalalas
+                                val remainingHalalas = ib?.remainingHalalas ?: (expectedHalalas - collectedHalalas).coerceAtLeast(0L)
+                                val instExpected = MoneyHalala.toDisplayDouble(expectedHalalas)
+                                val instCollected = MoneyHalala.toDisplayDouble(collectedHalalas)
+                                val remaining = MoneyHalala.toDisplayDouble(remainingHalalas)
+                                val domainInst = inst.toDomain().copy(
+                                    expectedHalalas = expectedHalalas,
+                                    collectedHalalas = collectedHalalas
+                                )
+                                val isPendingReview = ib?.isPendingReview ?: (domainInst.approvalState == InstallmentApprovalState.PENDING_REVIEW)
+                                val effectiveStatus = when {
+                                    ib?.isCancelled == true || domainInst.status == InstallmentStatus.CANCELLED -> "CANCELLED"
+                                    isPendingReview -> "PENDING_REVIEW"
+                                    else -> InstallmentStatusAutoUpdater.resolveStatus(domainInst, todayRiyadh).name
+                                }
                                 val displayPeriod = if (inst.periodIndex > 0) inst.periodIndex else idx + 1
                                 val defaultTitle = if (lang == "en") "Payment #$displayPeriod" else "الدفعة #$displayPeriod"
                                 val displayTitle = inst.title.ifBlank { defaultTitle }
@@ -2046,12 +2094,13 @@ fun TenantDetailScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 color = colors.textPrimary
                                             )
-                                            val (pillBg, pillFg, pillLabel) = when (inst.status) {
+                                            val (pillBg, pillFg, pillLabel) = when (effectiveStatus) {
                                                 "PAID" -> Triple(colors.successBg, colors.successText, tr("مسدد", "Paid"))
                                                 "PARTIALLY_PAID" -> Triple(colors.amberBackground, colors.amberText, tr("مدفوع جزئياً", "Partially Paid"))
                                                 "DUE" -> Triple(colors.amberBackground, colors.amberText, tr("مستحق اليوم", "Due Today"))
                                                 "OVERDUE" -> Triple(colors.errorContainer, colors.error, tr("متأخر", "Overdue"))
                                                 "PENDING_REVIEW" -> Triple(colors.primaryAccent.copy(alpha = 0.15f), colors.primaryAccent, tr("قيد المراجعة", "Under Review"))
+                                                "CANCELLED" -> Triple(colors.canvasBg, colors.textMuted, tr("ملغى", "Cancelled"))
                                                 else -> Triple(colors.canvasBg, colors.textMuted, tr("مجدول", "Scheduled"))
                                             }
                                             StatusPill(text = pillLabel, containerColor = pillBg, contentColor = pillFg)
@@ -2108,8 +2157,8 @@ fun TenantDetailScreen(
         // 4C. Collapsible Additional Amounts Section (المبالغ الإضافية: عمولة السعي، التأمين، رسوم أخرى)
         if (additionalAmountReceipts.isNotEmpty()) {
             item(key = "tenant_additional_amounts_header") {
-                val additionalTotal = remember(additionalAmountReceipts) {
-                    additionalAmountReceipts.sumOf { (pay, _) -> pay.amount }
+                val additionalTotal = remember(additionalAmountReceipts, uiState.balanceResolution) {
+                    additionalAmountReceipts.sumOf { (pay, _) -> uiState.resolvedClaimAmount(pay) }
                 }
                 val typesSummary = remember(additionalAmountReceipts, lang) {
                     additionalAmountReceipts
@@ -2190,14 +2239,16 @@ fun TenantDetailScreen(
                         currency = currency,
                         lang = lang,
                         isSelectionMode = isSelectionMode,
-                        isSelected = pay.isUnpaidOpen && pay.id in selectedPaymentIds,
+                        isSelected = uiState.isCollectibleOpenClaim(pay) && pay.id in selectedPaymentIds,
                         legalLinkState = legalLookup.stateForPayment(pay.id),
                         onToggleSelection = { toggleSelectionForPayment(pay) },
                         onMarkPaymentPaid = { onMarkPaymentPaid(pay) },
                         onExportReceipt = { viaWhatsApp -> onExportSingleReceiptPdf(pay, viaWhatsApp) },
                         onRevert = if (onRevertPayment != null) {
                             { pendingReversalPayment = pay }
-                        } else null
+                        } else null,
+                        displayAmount = uiState.resolvedClaimAmount(pay),
+                        canCollect = uiState.isCollectibleOpenClaim(pay)
                     )
                 }
             }
@@ -2314,8 +2365,8 @@ fun TenantDetailScreen(
     }
 
         if (selectedSection == TenantDetailSection.PAYMENTS) {
-            val selectedListForBatch = remember(tenantPayments, selectedPaymentIds) {
-                tenantPayments.filter { it.id in selectedPaymentIds && it.isUnpaidOpen }
+            val selectedListForBatch = remember(tenantPayments, selectedPaymentIds, uiState.balanceResolution) {
+                tenantPayments.filter { it.id in selectedPaymentIds && uiState.isCollectibleOpenClaim(it) }
             }
             val isBatchBarVisible = selectedListForBatch.isNotEmpty()
             Box(
@@ -2328,7 +2379,9 @@ fun TenantDetailScreen(
                     enter = slideInVertically { it } + fadeIn(),
                     exit = slideOutVertically { it } + fadeOut()
                 ) {
-                    val selectedTotal = remember(selectedListForBatch) { selectedListForBatch.sumOf { it.amount } }
+                    val selectedTotal = remember(selectedListForBatch, uiState.balanceResolution) {
+                        selectedListForBatch.sumOf { uiState.resolvedClaimAmount(it) }
+                    }
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = colors.surface,
@@ -3082,10 +3135,12 @@ private fun TenantPaymentBondCard(
     onToggleSelection: () -> Unit,
     onMarkPaymentPaid: () -> Unit,
     onExportReceipt: (viaWhatsApp: Boolean) -> Unit,
-    onRevert: (() -> Unit)? = null
+    onRevert: (() -> Unit)? = null,
+    displayAmount: Double = pay.amount,
+    canCollect: Boolean = pay.isUnpaidOpen
 ) {
     val colors = AppColors.current
-    val canSelect = pay.isUnpaidOpen
+    val canSelect = canCollect
     val categoryLabel = classification.effectiveCategory.localizedLabel(lang)
 
     Surface(
@@ -3177,7 +3232,7 @@ private fun TenantPaymentBondCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        Formatters.formatAmount(pay.amount, currency),
+                        Formatters.formatAmount(displayAmount, currency),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.primaryAccent
@@ -3202,7 +3257,7 @@ private fun TenantPaymentBondCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val compactPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                if (pay.isUnpaidOpen) {
+                if (canSelect) {
                     Button(
                         onClick = onMarkPaymentPaid,
                         shape = RoundedCornerShape(10.dp),

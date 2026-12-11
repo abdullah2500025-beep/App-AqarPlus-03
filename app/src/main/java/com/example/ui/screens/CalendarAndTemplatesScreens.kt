@@ -139,17 +139,17 @@ fun CalendarTasksScreen(
     var selectedDay by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
     val listState = rememberLazyListState()
 
-    val autoEvents = remember(uiState.payments, uiState.tenants, colors, lang) {
+    val autoEvents = remember(uiState.payments, uiState.tenants, uiState.balanceResolution, colors, lang) {
         val list = mutableListOf<AutoCalendarEvent>()
         val now = System.currentTimeMillis()
         val ninetyDays = 90L * 86_400_000L
 
-        uiState.payments.filter { it.isUnpaidOpen }.forEach { pay ->
+        uiState.payments.filter { uiState.isCollectibleOpenClaim(it) }.forEach { pay ->
             list.add(
                 AutoCalendarEvent(
                     id = "pay_${pay.id}",
                     title = lLang(lang, "تحصيل: ${pay.tenantNameSnapshot}", "Collection: ${pay.tenantNameSnapshot}"),
-                    subtitle = "${Formatters.formatAmount(pay.amount, currency)} • ${pay.categoryEnum.localizedLabel(lang)}",
+                    subtitle = "${Formatters.formatAmount(uiState.resolvedClaimAmount(pay), currency)} • ${pay.categoryEnum.localizedLabel(lang)}",
                     dateMillis = pay.dueDateMillis,
                     badge = pay.statusEnum.localizedLabel(lang),
                     badgeColor = if (pay.statusEnum == PaymentStatus.OVERDUE) colors.error else colors.tertiary
@@ -173,8 +173,8 @@ fun CalendarTasksScreen(
     }
 
     val taskDayKeys = remember(uiState.tasks) { uiState.tasks.map { dayKeyOf(it.dueDateMillis) }.toSet() }
-    val paymentDayKeys = remember(uiState.payments) {
-        uiState.payments.filter { it.isUnpaidOpen }.map { dayKeyOf(it.dueDateMillis) }.toSet()
+    val paymentDayKeys = remember(uiState.payments, uiState.balanceResolution) {
+        uiState.payments.filter { uiState.isCollectibleOpenClaim(it) }.map { dayKeyOf(it.dueDateMillis) }.toSet()
     }
     val leaseDayKeys = remember(uiState.tenants) {
         uiState.tenants.filter { it.isActive }.map { dayKeyOf(it.leaseEndMillis) }.toSet()

@@ -22,6 +22,7 @@ import com.example.data.local.NotificationCategory
 import com.example.data.local.NotificationLogEntity
 import com.example.data.local.SettingsDataStore
 import com.example.domain.payments.FinancialStatusRefreshOutcome
+import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.ui.components.NavRoutes
@@ -102,6 +103,18 @@ object LocalNotificationScheduler {
             if (schedulePlatformAlarm) {
                 cancelScheduledAlarm(appContext)
             }
+            val existingLogs = database.notificationLogDao().getAllLogsOnce()
+            for (log in existingLogs) {
+                val isRentReminder = !log.dedupKey.startsWith("test_notification_") &&
+                    log.category == NotificationCategory.RENT_PAYMENT.name &&
+                    log.dedupKey.startsWith("pay_")
+                if (isRentReminder) {
+                    poster.cancelNotification(appContext, log.notificationId)
+                    if (log.systemDelivered) {
+                        database.notificationLogDao().resetSystemDeliveredByDedupKey(log.dedupKey)
+                    }
+                }
+            }
             return@withLock NotificationDispatchSummary()
         }
         NotificationChannelHelper.ensureChannels(appContext, settings.languageCode)
@@ -112,6 +125,17 @@ object LocalNotificationScheduler {
         val payments = database.paymentDao().getAllPayments().first()
         val expenses = database.expenseDao().getAllExpenses().first()
         val tasks = database.taskEventDao().getAllTasks().first()
+        val scheduledInstallments = database.scheduledInstallmentDao().getAllInstallmentsOnce()
+        val collectionTransactions = database.paymentCollectionDao().getAllCollectionsOnce()
+        val legalActions = database.legalActionDao().getAllLegalActionsOnce()
+        val auditLogs = database.contractScheduleAuditDao().getAllAuditLogsOnce()
+        val balanceResolution = PaymentClaimBalanceResolver.resolve(
+            installments = scheduledInstallments,
+            payments = payments,
+            transactions = collectionTransactions,
+            legalActions = legalActions,
+            auditLogs = auditLogs
+        )
         val logDao = database.notificationLogDao()
 
         val plan = NotificationPlanner.computePlan(
@@ -122,8 +146,24 @@ object LocalNotificationScheduler {
             expenses = expenses,
             tasks = tasks,
             settings = settings,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            scheduledInstallments = scheduledInstallments,
+            collectionTransactions = collectionTransactions,
+            legalActions = legalActions,
+            balanceResolution = balanceResolution
         )
+
+        val activePlanKeys = plan.allItems.asSequence().map { it.dedupKey }.toHashSet()
+        val existingLogs = logDao.getAllLogsOnce()
+        for (log in existingLogs) {
+            if (log.category == NotificationCategory.RENT_PAYMENT.name &&
+                log.dedupKey.startsWith("pay_") &&
+                log.dedupKey !in activePlanKeys
+            ) {
+                poster.cancelNotification(appContext, log.notificationId)
+                logDao.deleteByDedupKey(log.dedupKey)
+            }
+        }
 
         val nextTrigger = plan.nextTriggerMillis
         if (schedulePlatformAlarm) {
@@ -140,12 +180,29 @@ object LocalNotificationScheduler {
 
         for (item in plan.dueItems) {
             val existing = logDao.getByDedupKey(item.dedupKey)
-            if (existing != null && existing.systemDelivered) {
+            val contentChanged = existing != null && (
+                existing.title != item.title ||
+                    existing.body != item.body ||
+                    existing.targetRoute != item.targetRoute ||
+                    existing.targetEntityId != item.targetEntityId ||
+                    existing.triggerAtMillis != item.triggerAtMillis
+                )
+            if (existing != null && existing.systemDelivered && !contentChanged) {
                 skippedCount++
                 continue
             }
 
-            if (existing == null) {
+            if (contentChanged) {
+                logDao.updateContentAndResetDelivery(
+                    dedupKey = item.dedupKey,
+                    title = item.title,
+                    body = item.body,
+                    targetRoute = item.targetRoute,
+                    targetEntityId = item.targetEntityId,
+                    triggerAtMillis = item.triggerAtMillis,
+                    deliveredAt = nowMillis
+                )
+            } else if (existing == null) {
                 val insertedId = logDao.insertIgnore(
                     NotificationLogEntity(
                         dedupKey = item.dedupKey,
@@ -164,7 +221,13 @@ object LocalNotificationScheduler {
                 )
                 if (insertedId == -1L) {
                     val concurrent = logDao.getByDedupKey(item.dedupKey)
-                    if (concurrent?.systemDelivered == true) {
+                    if (concurrent != null && concurrent.systemDelivered &&
+                        concurrent.title == item.title &&
+                        concurrent.body == item.body &&
+                        concurrent.targetRoute == item.targetRoute &&
+                        concurrent.targetEntityId == item.targetEntityId &&
+                        concurrent.triggerAtMillis == item.triggerAtMillis
+                    ) {
                         skippedCount++
                         continue
                     }

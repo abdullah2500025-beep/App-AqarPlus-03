@@ -313,7 +313,9 @@ object InstallmentStatusAutoUpdater {
         properties: List<PropertyEntity>,
         units: List<UnitEntity>,
         sequenceResolution: PaymentSequenceResolution? = null,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        balanceResolution: BalanceResolutionResult? = null,
+        legalActions: List<com.example.data.local.LegalActionEntity> = emptyList()
     ): TodaysDueSummary {
         val today = RiyadhDate.fromEpochMillis(nowMillis)
         val distinctInstallments = scheduledInstallments.distinctBy {
@@ -323,30 +325,18 @@ object InstallmentStatusAutoUpdater {
         val distinctTransactions = collectionTransactions.distinctBy {
             it.transactionKey.ifBlank { "id:${it.id}" }
         }
+        val resolvedBalances = balanceResolution ?: PaymentClaimBalanceResolver.resolve(
+            installments = distinctInstallments,
+            payments = distinctPayments,
+            transactions = distinctTransactions,
+            legalActions = legalActions
+        )
 
         val tenantsById = tenants.associateBy { it.id }
         val propertiesById = properties.associateBy { it.id }
         val unitsById = units.associateBy { it.id }
         val installmentsById = distinctInstallments.associateBy { it.id }
         val paymentsById = distinctPayments.associateBy { it.id }
-
-        val allocatedByInstallmentId = distinctTransactions
-            .filter {
-                it.amountHalalas > 0L &&
-                    it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name &&
-                    it.installmentId != null
-            }
-            .groupBy { it.installmentId!! }
-            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
-
-        val allocatedByInstallmentKey = distinctTransactions
-            .filter {
-                it.amountHalalas > 0L &&
-                    it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name &&
-                    !it.installmentKey.isNullOrBlank()
-            }
-            .groupBy { it.installmentKey!! }
-            .mapValues { (_, list) -> list.sumOf { it.amountHalalas } }
 
         val coveredInstallmentIds = HashSet<Long>()
         val coveredPaymentIds = HashSet<Long>()
@@ -356,14 +346,30 @@ object InstallmentStatusAutoUpdater {
             if (inst.id > 0L) coveredInstallmentIds += inst.id
             inst.legacyPaymentId?.let { coveredPaymentIds += it }
 
+            val ib = if (inst.id > 0L) {
+                resolvedBalances.installmentBalanceFor(inst.id)
+            } else {
+                resolvedBalances.installmentBalances.firstOrNull {
+                    it.installment.installmentKey.isNotBlank() &&
+                        it.installment.installmentKey == inst.installmentKey
+                }
+            }
+            ib?.canonicalClaim?.payment?.id?.takeIf { it > 0L }?.let { coveredPaymentIds += it }
+            ib?.conflictDisplayOnlyClaims?.forEach { c ->
+                c.payment.id.takeIf { it > 0L }?.let { coveredPaymentIds += it }
+            }
+            ib?.linkedPaidPayments?.forEach { lp ->
+                lp.id.takeIf { it > 0L }?.let { coveredPaymentIds += it }
+            }
+
             val linkedUnpaidPayments = distinctPayments.filter { p ->
                 p.isUnpaidOpen &&
                     (p.installmentId == inst.id || (inst.legacyPaymentId != null && p.id == inst.legacyPaymentId))
             }
             linkedUnpaidPayments.forEach { coveredPaymentIds += it.id }
 
-            if (inst.status == InstallmentStatus.CANCELLED.name) continue
-            if (inst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name) continue
+            if (inst.status == InstallmentStatus.CANCELLED.name || ib?.isCancelled == true) continue
+            if (inst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name || ib?.isPendingReview == true) continue
             if (inst.category != PaymentCategory.RENT.name) continue
 
             val legacyPay = inst.legacyPaymentId?.let { paymentsById[it] }
@@ -373,17 +379,11 @@ object InstallmentStatusAutoUpdater {
             }
 
             val domain = inst.toDomain()
-            val txCollected = when {
-                inst.id > 0L && allocatedByInstallmentId.containsKey(inst.id) ->
-                    allocatedByInstallmentId.getValue(inst.id)
-                inst.installmentKey.isNotBlank() && allocatedByInstallmentKey.containsKey(inst.installmentKey) ->
-                    allocatedByInstallmentKey.getValue(inst.installmentKey)
-                else -> domain.collectedHalalas
-            }
-            val effectiveDomain = if (txCollected == domain.collectedHalalas) {
+            val effectiveCollected = ib?.effectiveCollectedHalalas ?: domain.collectedHalalas
+            val effectiveDomain = if (effectiveCollected == domain.collectedHalalas) {
                 domain
             } else {
-                domain.copy(collectedHalalas = txCollected)
+                domain.copy(collectedHalalas = effectiveCollected)
             }
             val resolvedStatus = resolveStatus(effectiveDomain, today)
             if (resolvedStatus != InstallmentStatus.DUE && resolvedStatus != InstallmentStatus.PARTIALLY_PAID) {
@@ -391,7 +391,7 @@ object InstallmentStatusAutoUpdater {
             }
             if (effectiveDomain.dueDate != today) continue
 
-            val remainingHalalas = MoneyHalala.calculateRemainingHalalas(
+            val remainingHalalas = ib?.remainingHalalas ?: MoneyHalala.calculateRemainingHalalas(
                 effectiveDomain.expectedHalalas,
                 effectiveDomain.collectedHalalas
             )
@@ -413,12 +413,15 @@ object InstallmentStatusAutoUpdater {
             val seqInfo = if (inst.id > 0L) sequenceResolution?.sequenceForInstallment(inst.id) else null
             val periodIdx = inst.periodIndex.takeIf { it > 0 } ?: seqInfo?.index ?: 0
             val totalForSchedule = seqInfo?.total?.takeIf { it > 0 && it >= periodIdx } ?: 0
+            val canonicalLinkedPayment = ib?.canonicalClaim?.payment?.takeIf { it.isUnpaidOpen }
             val instCode = seqInfo?.installmentCode().orEmpty().ifBlank {
-                linkedUnpaidPayments.firstOrNull()?.installmentCode.orEmpty()
+                canonicalLinkedPayment?.installmentCode.orEmpty().ifBlank {
+                    linkedUnpaidPayments.firstOrNull()?.installmentCode.orEmpty()
+                }
             }
 
             val remainingMajor = MoneyHalala.toDisplayDouble(remainingHalalas)
-            val matchedUnpaidPayment = linkedUnpaidPayments
+            val matchedUnpaidPayment = canonicalLinkedPayment ?: linkedUnpaidPayments
                 .sortedWith(
                     compareByDescending<PaymentEntity> { it.categoryEnum == PaymentCategory.DEBT }
                         .thenByDescending { it.id == inst.legacyPaymentId }
@@ -478,20 +481,19 @@ object InstallmentStatusAutoUpdater {
             )
         }
 
-        // Handle unbacked due-today rent payments (e.g. direct/manual rent or legacy partial-debt remainders without an installment row)
+        // Handle unbacked due-today rent payments via PaymentClaimBalanceResolver so carryover/partial receipts reflect accurately
         for (payment in distinctPayments) {
             if (payment.id in coveredPaymentIds) continue
             if (payment.installmentId != null && payment.installmentId in coveredInstallmentIds) continue
-            if (!payment.isUnpaidOpen ||
-                payment.status == "CANCELLED" ||
-                payment.statusEnum == PaymentStatus.OVERDUE
-            ) {
-                continue
-            }
+            if (!resolvedBalances.isCollectibleOpenClaim(payment)) continue
+            if (payment.statusEnum == PaymentStatus.OVERDUE) continue
+
             val payDueDate = RiyadhDate.fromEpochMillis(payment.dueDateMillis)
             if (payDueDate != today) continue
 
-            val remainingHalalas = MoneyHalala.toHalalas(payment.amount.coerceAtLeast(0.0))
+            val cb = resolvedBalances.claimBalanceForPayment(payment)
+            val remainingHalalas = cb?.effectiveRemainingHalalas
+                ?: MoneyHalala.toHalalas(payment.amount.coerceAtLeast(0.0))
             if (remainingHalalas <= 0L) continue
 
             val classification = PaymentBondClassifier.classifyPayment(payment, installmentsById)
@@ -516,10 +518,18 @@ object InstallmentStatusAutoUpdater {
 
             coveredPaymentIds += payment.id
 
-            val collectedHalalas = paidPartialSibling?.let {
-                MoneyHalala.toHalalas(it.amount.coerceAtLeast(0.0))
-            } ?: 0L
-            val expectedHalalas = remainingHalalas + collectedHalalas
+            val resolvedCollectedFromLedger = cb?.effectiveCollectedHalalas ?: 0L
+            val collectedHalalas = if (resolvedCollectedFromLedger > 0L) {
+                resolvedCollectedFromLedger
+            } else {
+                paidPartialSibling?.let {
+                    MoneyHalala.toHalalas(it.amount.coerceAtLeast(0.0))
+                } ?: 0L
+            }
+            val expectedHalalas = maxOf(
+                cb?.effectiveExpectedHalalas ?: 0L,
+                remainingHalalas + collectedHalalas
+            )
             val itemStatus = if (collectedHalalas > 0L) {
                 InstallmentStatus.PARTIALLY_PAID
             } else {

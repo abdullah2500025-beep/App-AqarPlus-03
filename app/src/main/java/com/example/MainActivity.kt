@@ -80,6 +80,7 @@ import com.example.data.local.PaymentStatus
 import com.example.data.local.PropertyEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
+import com.example.domain.payments.MoneyHalala
 import com.example.forms.FormType
 import com.example.localization.tr
 import com.example.notifications.NotificationDeepLinkRequest
@@ -2105,14 +2106,25 @@ private fun EmeraldEstateApp(
         val targetLinkedInstallment = firstPending?.installmentId?.let { iid ->
             uiState.scheduledInstallments.find { it.id == iid }
         }
+        val resolvedRemainingByPaymentId = pendingPaymentsForConfirmation.associate { p ->
+            p.id to uiState.resolvedClaimAmount(p)
+        }
         val targetRemainingBalance = firstPending?.installmentId?.let { iid ->
-            uiState.payments
-                .filter {
-                    it.installmentId == iid &&
-                        it.isUnpaidOpen &&
-                        it.id !in pendingIds
-                }
-                .sumOf { it.amount }
+            val ib = uiState.balanceResolution?.installmentBalanceFor(iid)
+            if (ib != null) {
+                val selectedForInst = pendingPaymentsForConfirmation
+                    .filter { it.installmentId == iid }
+                    .sumOf { resolvedRemainingByPaymentId[it.id] ?: uiState.resolvedClaimAmount(it) }
+                (MoneyHalala.toDisplayDouble(ib.remainingHalalas) - selectedForInst).coerceAtLeast(0.0)
+            } else {
+                uiState.payments
+                    .filter {
+                        it.installmentId == iid &&
+                            uiState.isCollectibleOpenClaim(it) &&
+                            it.id !in pendingIds
+                    }
+                    .sumOf { uiState.resolvedClaimAmount(it) }
+            }
         } ?: 0.0
         val activeEmployee = uiState.userAccounts
             .firstOrNull { it.isCurrent }
@@ -2170,7 +2182,8 @@ private fun EmeraldEstateApp(
                     launchSaveAsPicker(needSaf)
                 }
             },
-            confirmErrorEvent = confirmPaymentErrorEvent
+            confirmErrorEvent = confirmPaymentErrorEvent,
+            resolvedRemainingByPaymentId = resolvedRemainingByPaymentId
         )
     }
 

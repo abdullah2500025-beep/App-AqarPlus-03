@@ -84,6 +84,10 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.ScheduledInstallmentEntity
 import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
+import com.example.domain.payments.BalanceResolutionResult
+import com.example.domain.payments.ClaimObligationGroup
+import com.example.domain.payments.PaymentBondClassifier
+import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.localization.formatUnitDisplayNumber
 import com.example.localization.lLang
 import com.example.localization.localizedLabel
@@ -561,7 +565,8 @@ fun TenantsScreen(
                     val progress = computeTenantScheduleProgress(
                         tenantId = tenant.id,
                         installments = installmentsByTenantId[tenant.id].orEmpty(),
-                        payments = paymentsByTenantId[tenant.id].orEmpty()
+                        payments = paymentsByTenantId[tenant.id].orEmpty(),
+                        balanceResolution = uiState.balanceResolution
                     )
                     val activeLegalCount = uiState.legalActions.count { it.tenantId == tenant.id && !it.isClosed }
                     TenantCard(
@@ -583,29 +588,56 @@ fun TenantsScreen(
 internal fun computeTenantScheduleProgress(
     tenantId: Long,
     installments: List<ScheduledInstallmentEntity>,
-    payments: List<PaymentEntity>
+    payments: List<PaymentEntity>,
+    balanceResolution: BalanceResolutionResult? = null
 ): Pair<Int, Int>? {
-    val rentInstallments = installments.filter {
-        it.tenantId == tenantId &&
-            it.status != "CANCELLED" &&
-            it.category == PaymentCategory.RENT.name
+    val tenantInstallments = installments.filter { it.tenantId == tenantId }
+    val tenantPayments = payments.filter { it.tenantId == tenantId }
+    val resolvedBalance = balanceResolution ?: PaymentClaimBalanceResolver.resolve(
+        installments = tenantInstallments,
+        payments = tenantPayments,
+        transactions = emptyList()
+    )
+    val activeRentInstallments = resolvedBalance.rentInstallmentBalances.filter { ib ->
+        ib.installment.tenantId == tenantId && !ib.isCancelled
     }
-    if (rentInstallments.isNotEmpty()) {
-        val paid = rentInstallments.count { it.status == "PAID" }
-        return paid to rentInstallments.size
+    if (activeRentInstallments.isNotEmpty()) {
+        val paid = activeRentInstallments.count { ib ->
+            !ib.isPendingReview &&
+                ib.expectedHalalas > 0L &&
+                ib.effectiveCollectedHalalas >= ib.expectedHalalas &&
+                ib.remainingHalalas == 0L
+        }
+        return paid to activeRentInstallments.size
     }
-    val installmentsById = installments.associateBy { it.id }
-    val rentPayments = payments.filter { payment ->
+    val installmentsById = tenantInstallments.filter { it.id > 0L }.associateBy { it.id }
+    val seenLinkedInstallments = HashSet<Long>()
+    val legacyContractClaims = resolvedBalance.claimBalances.filter { cb ->
+        val payment = cb.payment
         payment.tenantId == tenantId &&
             payment.categoryEnum == PaymentCategory.RENT &&
-            com.example.domain.payments.PaymentBondClassifier.classifyPayment(
+            cb.obligationGroup != ClaimObligationGroup.REVERSED_OR_CANCELLED &&
+            !cb.isDisplayOnlyConflict &&
+            cb.linkedInstallmentId?.let { resolvedBalance.installmentBalanceFor(it)?.isCancelled == true } != true &&
+            PaymentBondClassifier.classifyPayment(
                 payment = payment,
                 installmentsById = installmentsById
             ).isContractInstallment
+    }.filter { cb ->
+        val instId = cb.linkedInstallmentId
+        if (instId != null && instId > 0L) seenLinkedInstallments.add(instId) else true
     }
-    if (rentPayments.isNotEmpty()) {
-        val paid = rentPayments.count { it.statusEnum == PaymentStatus.PAID }
-        return paid to rentPayments.size
+    if (legacyContractClaims.isNotEmpty()) {
+        val paid = legacyContractClaims.count { cb ->
+            val isPendingReview = cb.linkedInstallmentId?.let {
+                resolvedBalance.installmentBalanceFor(it)?.isPendingReview == true
+            } ?: false
+            !isPendingReview &&
+                cb.effectiveExpectedHalalas > 0L &&
+                cb.effectiveCollectedHalalas >= cb.effectiveExpectedHalalas &&
+                cb.effectiveRemainingHalalas == 0L
+        }
+        return paid to legacyContractClaims.size
     }
     return null
 }

@@ -1870,8 +1870,10 @@ fun DashboardAlertsDrawerSheet(
             return@ModalDrawerSheet
         }
 
-        val overduePayments = remember(uiState.payments) {
-            uiState.payments.filter { it.statusEnum == PaymentStatus.OVERDUE }
+        val overduePayments = remember(uiState.payments, uiState.balanceResolution) {
+            uiState.payments.filter {
+                it.statusEnum == PaymentStatus.OVERDUE && uiState.isCollectibleOpenClaim(it)
+            }
         }
         val vacantUnits = remember(uiState.units) {
             uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
@@ -2039,7 +2041,7 @@ fun DashboardAlertsDrawerSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(payment.tenantNameSnapshot, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${Formatters.formatAmount(payment.amount, currency)} • ${Formatters.formatDate(payment.dueDateMillis)}",
+                                    "${Formatters.formatAmount(uiState.resolvedClaimAmount(payment), currency)} • ${Formatters.formatDate(payment.dueDateMillis)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.error
                                 )
@@ -2223,11 +2225,12 @@ fun NotificationsSheet(
     val contractLeadDays = uiState.settings.contractReminderDaysBefore.coerceIn(1, 90)
 
     val overduePayments = uiState.payments.filter {
-        it.isUnpaidOpen &&
+        uiState.isCollectibleOpenClaim(it) &&
             (it.statusEnum == PaymentStatus.OVERDUE || NotificationPlanner.startOfDay(it.dueDateMillis) < todayStart)
     }
     val dueSoonPayments = uiState.payments.filter {
-        it.statusEnum == PaymentStatus.PENDING &&
+        uiState.isCollectibleOpenClaim(it) &&
+            it.statusEnum == PaymentStatus.PENDING &&
             NotificationPlanner.startOfDay(it.dueDateMillis) in todayStart..(todayStart + rentLeadDays * dayMillis)
     }
     val expiredActiveTenants = uiState.tenants.filter {
@@ -2478,14 +2481,15 @@ fun NotificationsSheet(
         } else {
             if (showRentSection) {
                 overduePayments.forEach { p ->
+                    val amountText = Formatters.formatAmount(uiState.resolvedClaimAmount(p), currency)
                     NotificationItemCard(
                         icon = Icons.Rounded.WarningAmber,
                         tint = colors.error,
                         title = if (isEn) "Overdue Payment: ${p.tenantNameSnapshot}" else "دفعة متأخرة: ${p.tenantNameSnapshot}",
                         subtitle = if (isEn) {
-                            "Amount ${Formatters.formatAmount(p.amount, currency)} • Due ${Formatters.formatDate(p.dueDateMillis)}"
+                            "Amount $amountText • Due ${Formatters.formatDate(p.dueDateMillis)}"
                         } else {
-                            "مبلغ ${Formatters.formatAmount(p.amount, currency)} • استحقاق ${Formatters.formatDate(p.dueDateMillis)}"
+                            "مبلغ $amountText • استحقاق ${Formatters.formatDate(p.dueDateMillis)}"
                         },
                         onClick = {
                             onDismiss()
@@ -2494,6 +2498,7 @@ fun NotificationsSheet(
                     )
                 }
                 dueSoonPayments.forEach { p ->
+                    val amountText = Formatters.formatAmount(uiState.resolvedClaimAmount(p), currency)
                     val days = Formatters.daysRemaining(p.dueDateMillis).coerceAtLeast(0L)
                     val timing = if (isEn) {
                         if (days == 0L) "Due today" else "${Formatters.formatCount(days.toInt())}d left"
@@ -2505,9 +2510,9 @@ fun NotificationsSheet(
                         tint = colors.tertiary,
                         title = if (isEn) "Rent Due Soon: ${p.tenantNameSnapshot}" else "استحقاق إيجار قريب: ${p.tenantNameSnapshot}",
                         subtitle = if (isEn) {
-                            "$timing • Amount ${Formatters.formatAmount(p.amount, currency)} (${Formatters.formatDate(p.dueDateMillis)})"
+                            "$timing • Amount $amountText (${Formatters.formatDate(p.dueDateMillis)})"
                         } else {
-                            "$timing • مبلغ ${Formatters.formatAmount(p.amount, currency)} (${Formatters.formatDate(p.dueDateMillis)})"
+                            "$timing • مبلغ $amountText (${Formatters.formatDate(p.dueDateMillis)})"
                         },
                         onClick = {
                             onDismiss()

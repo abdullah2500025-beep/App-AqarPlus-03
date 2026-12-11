@@ -7,12 +7,15 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.annotation.VisibleForTesting
 import androidx.room.withTransaction
+import com.example.domain.payments.CashCreditProofResolver
 import com.example.domain.payments.CollectionAllocationEngine
 import com.example.domain.payments.CollectionAllocationStatus
 import com.example.domain.payments.CollectionRequest
 import com.example.domain.payments.CollectionOutcome
 import com.example.domain.payments.ContractScheduleLifecycleEngine
 import com.example.domain.payments.CustomInstallmentSpec
+import com.example.domain.payments.FifoCarryoverEngine
+import com.example.domain.payments.FifoCarryoverPlan
 import com.example.domain.payments.InstallmentApprovalState
 import com.example.domain.payments.InstallmentOriginType
 import com.example.domain.payments.InstallmentScheduleGenerator
@@ -24,6 +27,7 @@ import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.OverpaymentHandlingPolicy
 import com.example.domain.payments.PartialFinalInstallmentPolicy
 import com.example.domain.payments.PaymentBondClassifier
+import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.domain.payments.PortfolioCollectionMetrics
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.payments.ScheduleAmountMode
@@ -1186,7 +1190,7 @@ class PropertyRepository(
                             )
                         )
                     }
-                    if (inst.legacyPaymentId == null) {
+                    if (inst.legacyPaymentId == null || currentPayments.none { it.id == inst.legacyPaymentId }) {
                         scheduledInstallmentDao.updateInstallment(inst.copy(legacyPaymentId = existingPay.id, updatedAtMillis = now))
                     }
                     return existingPay.id
@@ -1469,7 +1473,10 @@ class PropertyRepository(
                     )
 
                     val historicalRentPayments = existingPaymentsSnapshot
-                        .filter { it.categoryEnum == PaymentCategory.RENT }
+                        .filter {
+                            it.categoryEnum == PaymentCategory.RENT &&
+                                it.statusEnum != PaymentStatus.REVERSED
+                        }
                         .sortedWith(compareBy({ it.dueDateMillis }, { it.id }))
                     var nextPeriodIdx = 1
                     var preservedPaid = 0
@@ -1637,8 +1644,13 @@ class PropertyRepository(
                         )
                     )
                 }
-            }
+            applyFifoCarryoverForTenantLocked(
+                tenantId = updated.id,
+                today = today,
+                nowMillis = now
+            )
         }
+    }
 
     sealed class TenantDeleteResult {
         data class Deleted(val cancelledNotificationPrefixes: List<String>) : TenantDeleteResult()
@@ -2452,47 +2464,40 @@ class PropertyRepository(
     suspend fun deletePayment(payment: PaymentEntity) {
         database.withTransaction {
             Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+            val allPaymentsSnapshot = paymentDao.getAllPaymentsOnce()
             val current = if (payment.id > 0L) {
-                paymentDao.getAllPaymentsOnce().find { it.id == payment.id }
+                allPaymentsSnapshot.find { it.id == payment.id }
             } else {
                 payment
             } ?: return@withTransaction
-            if (current.statusEnum == PaymentStatus.REVERSED) return@withTransaction
+
+            // Idempotency guard: never delete REVERSED receipts or stale PAID snapshots that were already reversed.
+            if (current.statusEnum == PaymentStatus.REVERSED ||
+                (payment.statusEnum == PaymentStatus.PAID && current.statusEnum != PaymentStatus.PAID)
+            ) {
+                return@withTransaction
+            }
+
+            if (current.statusEnum == PaymentStatus.PAID) {
+                val defaultReason = "Reversed / Cancelled receipt #${current.receiptNumber.ifBlank { current.id.toString() }}"
+                revertPaidPaymentLocked(
+                    payment = payment,
+                    current = current,
+                    reason = defaultReason,
+                    languageCode = "ar",
+                    allPaymentsSnapshotInitial = allPaymentsSnapshot
+                )
+                return@withTransaction
+            }
 
             val linkedCollections = paymentCollectionDao.getByLegacyPaymentIdOnce(current.id)
             val affectedInstallmentIds = linkedCollections.mapNotNull { it.installmentId }.toMutableSet()
             current.installmentId?.let { affectedInstallmentIds.add(it) }
 
             val now = System.currentTimeMillis()
-            val reversalNote = "Reversed / Cancelled receipt #${current.receiptNumber.ifBlank { current.id.toString() }}"
-            if (current.statusEnum == PaymentStatus.PAID) {
-                linkedCollections.forEach { tx ->
-                    if (tx.allocationStatus != CollectionAllocationStatus.REVERSED.name) {
-                        paymentCollectionDao.updateCollection(
-                            tx.copy(
-                                allocationStatus = CollectionAllocationStatus.REVERSED.name,
-                                notes = listOf(tx.notes.trim(), reversalNote)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString("\n")
-                            )
-                        )
-                    }
-                }
-                paymentDao.updatePayment(
-                    current.copy(
-                        status = PaymentStatus.REVERSED.name,
-                        paidDateMillis = null,
-                        notes = listOf(current.notes.trim(), reversalNote)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n")
-                    )
-                )
-                scheduledInstallmentDao.clearLegacyPaymentReference(current.id)
-            } else {
-                scheduledInstallmentDao.clearLegacyPaymentReference(current.id)
-                stripDeletedPaymentIdsFromLegalActionsLocked(setOf(current.id))
-                paymentDao.deletePayment(current)
-            }
+            scheduledInstallmentDao.clearLegacyPaymentReference(current.id)
+            stripDeletedPaymentIdsFromLegalActionsLocked(setOf(current.id))
+            paymentDao.deletePayment(current)
 
             val today = RiyadhDate.today(now)
             for (instId in affectedInstallmentIds) {
@@ -2524,7 +2529,8 @@ class PropertyRepository(
         val cleanedRemainderDebtId: Long? = null,
         val alreadyProcessed: Boolean = false,
         val rejectedUnpaidReversal: Boolean = false,
-        val reopenedClaimId: Long? = null
+        val reopenedClaimId: Long? = null,
+        val reopenedClaimIds: List<Long> = emptyList()
     )
 
     data class UnpaidClaimCancellationResult(
@@ -2535,6 +2541,108 @@ class PropertyRepository(
         val cancelledInstallmentId: Long? = null
     )
 
+    private fun extractDirectPaymentIdFromTxKey(rawKey: String): Long? {
+        val key = rawKey.trim()
+        REV_LEGACY_TX_KEY_REGEX.matchEntire(key)?.let { return it.groupValues[1].toLongOrNull() }
+        REV_UNIFIED_TX_KEY_REGEX.matchEntire(key)?.let { return it.groupValues[1].toLongOrNull() }
+        return null
+    }
+
+    private fun normalizeReversalRootKey(rawRoot: String): String {
+        val trimmed = rawRoot.trim()
+        REV_LEGACY_TX_KEY_REGEX.matchEntire(trimmed)?.let { return "LEGACY_TX_${it.groupValues[1]}" }
+        REV_UNIFIED_TX_KEY_REGEX.matchEntire(trimmed)?.let { return "LEGACY_TX_${it.groupValues[1]}" }
+        return trimmed
+    }
+
+    private fun extractPaymentIdFromReversalRoot(root: String): Long? {
+        val trimmed = root.trim()
+        REV_LEGACY_TX_KEY_REGEX.matchEntire(trimmed)?.let { return it.groupValues[1].toLongOrNull() }
+        REV_UNIFIED_TX_KEY_REGEX.matchEntire(trimmed)?.let { return it.groupValues[1].toLongOrNull() }
+        return null
+    }
+
+    private fun extractCarryOrRemRawRoot(rawKey: String): String? {
+        val key = rawKey.trim()
+        REV_CARRY_OR_REM_KEY_REGEX.matchEntire(key)?.let { return it.groupValues[1].trim() }
+        if (key.startsWith("CARRY:") || key.startsWith("REM:")) {
+            val base = key.substringAfter(':').substringBefore(':').trim()
+            if (base.isNotEmpty()) return base
+        }
+        return null
+    }
+
+    private fun collectMatchingReversalTransactions(
+        paymentId: Long,
+        allCollections: List<PaymentCollectionTransactionEntity>
+    ): List<PaymentCollectionTransactionEntity> {
+        if (paymentId <= 0L) return emptyList()
+
+        val directSlices = allCollections.filter { tx ->
+            tx.legacyPaymentId == paymentId ||
+                extractDirectPaymentIdFromTxKey(tx.transactionKey) == paymentId
+        }
+
+        val ownedNormalizedRoots = linkedSetOf("LEGACY_TX_$paymentId")
+        val ownedRawRootAliases = linkedSetOf("LEGACY_TX_$paymentId")
+
+        for (tx in directSlices) {
+            val rawKey = tx.transactionKey.trim()
+            if (rawKey.isNotEmpty()) {
+                val normalizedKeyRoot = normalizeReversalRootKey(rawKey)
+                val keyPid = extractPaymentIdFromReversalRoot(normalizedKeyRoot)
+                if (keyPid == null || keyPid == paymentId) {
+                    ownedRawRootAliases += rawKey
+                    ownedNormalizedRoots += normalizedKeyRoot
+                }
+            }
+            val tokenRoot = REV_CREDIT_ROOT_TOKEN_REGEX.find(tx.notes)?.groupValues?.getOrNull(1)?.trim()
+            if (!tokenRoot.isNullOrEmpty()) {
+                val normalizedTokenRoot = normalizeReversalRootKey(tokenRoot)
+                val tokenPid = extractPaymentIdFromReversalRoot(normalizedTokenRoot)
+                if (tokenPid == null || tokenPid == paymentId) {
+                    ownedRawRootAliases += tokenRoot
+                    ownedNormalizedRoots += normalizedTokenRoot
+                }
+            }
+            val proofRoot = CashCreditProofResolver.extractCreditRootKey(tx)
+            val proofPid = extractPaymentIdFromReversalRoot(proofRoot)
+            if (proofRoot.isNotBlank() && (proofPid == null || proofPid == paymentId)) {
+                ownedNormalizedRoots += proofRoot
+            }
+        }
+
+        val directIds = directSlices.map { if (it.id > 0L) "ID:${it.id}" else "KEY:${it.transactionKey}" }.toSet()
+
+        return allCollections.filter { tx ->
+            val identity = if (tx.id > 0L) "ID:${tx.id}" else "KEY:${tx.transactionKey}"
+            if (identity in directIds) return@filter true
+            if (tx.legacyPaymentId != null && tx.legacyPaymentId != paymentId) return@filter false
+
+            val keyDirectPid = extractDirectPaymentIdFromTxKey(tx.transactionKey)
+            if (keyDirectPid != null && keyDirectPid != paymentId) return@filter false
+
+            val proofRoot = CashCreditProofResolver.extractCreditRootKey(tx)
+            if (proofRoot in ownedNormalizedRoots) return@filter true
+
+            val carryOrRemRaw = extractCarryOrRemRawRoot(tx.transactionKey)
+            if (carryOrRemRaw != null &&
+                (carryOrRemRaw in ownedRawRootAliases || normalizeReversalRootKey(carryOrRemRaw) in ownedNormalizedRoots)
+            ) {
+                return@filter true
+            }
+
+            val tokenRoot = REV_CREDIT_ROOT_TOKEN_REGEX.find(tx.notes)?.groupValues?.getOrNull(1)?.trim()
+            if (!tokenRoot.isNullOrEmpty() &&
+                (tokenRoot in ownedRawRootAliases || normalizeReversalRootKey(tokenRoot) in ownedNormalizedRoots)
+            ) {
+                return@filter true
+            }
+
+            false
+        }.distinctBy { if (it.id > 0L) "ID:${it.id}" else "KEY:${it.transactionKey}" }
+    }
+
     suspend fun revertPaymentTransaction(
         payment: PaymentEntity,
         reason: String,
@@ -2542,9 +2650,6 @@ class PropertyRepository(
     ): PaymentReversalResult {
         return database.withTransaction {
             Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
-            val isEn = languageCode == "en"
-            val now = System.currentTimeMillis()
-            val cleanReason = reason.trim()
             val allPaymentsSnapshot = paymentDao.getAllPaymentsOnce()
             val current = if (payment.id > 0L) {
                 allPaymentsSnapshot.find { it.id == payment.id }
@@ -2588,147 +2693,312 @@ class PropertyRepository(
                 )
             }
 
-            val matchingTxs = if (current.id > 0L) {
-                val byLegacyId = paymentCollectionDao.getByLegacyPaymentIdOnce(current.id)
-                val byKeyMatch = paymentCollectionDao.getAllCollectionsOnce().filter { tx ->
-                    tx.legacyPaymentId == current.id ||
-                        tx.transactionKey == "LEGACY_TX_${current.id}" ||
-                        tx.transactionKey.startsWith("UNIFIED_TX_${current.id}_")
-                }
-                (byLegacyId + byKeyMatch).distinctBy { it.id }
-            } else {
-                emptyList()
-            }
+            revertPaidPaymentLocked(
+                payment = payment,
+                current = current,
+                reason = reason,
+                languageCode = languageCode,
+                allPaymentsSnapshotInitial = allPaymentsSnapshot
+            )
+        }
+    }
 
-            val affectedInstallmentIds = mutableSetOf<Long>()
+    private suspend fun revertPaidPaymentLocked(
+        payment: PaymentEntity,
+        current: PaymentEntity,
+        reason: String,
+        languageCode: String,
+        allPaymentsSnapshotInitial: List<PaymentEntity>
+    ): PaymentReversalResult {
+        val isEn = languageCode == "en"
+        val now = System.currentTimeMillis()
+        val cleanReason = reason.trim()
+        val isUnifiedExtra = current.sourceSystem == "UNIFIED_EXTRA"
+
+        val allCollectionsSnapshot = paymentCollectionDao.getAllCollectionsOnce()
+        val matchingTxs = collectMatchingReversalTransactions(current.id, allCollectionsSnapshot)
+
+        val linkedUnpaidDebt = if (!isUnifiedExtra && current.receiptNumber.isNotBlank()) {
+            allPaymentsSnapshotInitial.firstOrNull { candidate ->
+                candidate.id != current.id &&
+                    candidate.categoryEnum == PaymentCategory.DEBT &&
+                    candidate.isUnpaidOpen &&
+                    candidate.tenantId == current.tenantId &&
+                    (
+                        candidate.notes.contains("من الإيصال ${current.receiptNumber} (") ||
+                            candidate.notes.contains("from receipt ${current.receiptNumber} (")
+                        )
+            }
+        } else null
+
+        val allInstallmentsSnapshot = scheduledInstallmentDao.getAllInstallmentsOnce()
+        val affectedInstallmentIds = linkedSetOf<Long>()
+        if (!isUnifiedExtra) {
             current.installmentId?.let { affectedInstallmentIds.add(it) }
             matchingTxs.mapNotNull { it.installmentId }.forEach { affectedInstallmentIds.add(it) }
-
-            val reversalTxNote = when {
-                isEn && cleanReason.isNotBlank() -> "Reversed: $cleanReason"
-                isEn -> "Reversed"
-                cleanReason.isNotBlank() -> "تم عكس التحصيل: $cleanReason"
-                else -> "تم عكس التحصيل"
-            }
-            var reversedTransactionsCount = 0
-            for (tx in matchingTxs) {
-                if (tx.allocationStatus != CollectionAllocationStatus.REVERSED.name) {
-                    paymentCollectionDao.updateCollection(
-                        tx.copy(
-                            allocationStatus = CollectionAllocationStatus.REVERSED.name,
-                            notes = listOf(tx.notes.trim(), reversalTxNote)
-                                .filter { it.isNotBlank() }
-                                .joinToString("\n")
-                        )
-                    )
-                    reversedTransactionsCount++
+            allInstallmentsSnapshot
+                .filter { inst ->
+                    inst.legacyPaymentId == current.id ||
+                        (linkedUnpaidDebt != null && inst.legacyPaymentId == linkedUnpaidDebt.id)
                 }
-            }
+                .forEach { affectedInstallmentIds.add(it.id) }
+        }
 
-            var updatedInstallmentsCount = 0
-            val today = RiyadhDate.today(now)
-            for (instId in affectedInstallmentIds) {
-                val inst = scheduledInstallmentDao.getByIdOnce(instId) ?: continue
-                if (inst.status == InstallmentStatus.CANCELLED.name) continue
-                val newSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
-                val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
-                    inst.toDomain().copy(collectedHalalas = newSum),
-                    today
-                )
-                scheduledInstallmentDao.updateInstallment(
-                    inst.copy(
-                        collectedHalalas = newSum,
-                        status = resolvedStatus.name,
-                        updatedAtMillis = now
+        val reversalTxNote = when {
+            isEn && cleanReason.isNotBlank() -> "Reversed: $cleanReason"
+            isEn -> "Reversed"
+            cleanReason.isNotBlank() -> "تم عكس التحصيل: $cleanReason"
+            else -> "تم عكس التحصيل"
+        }
+        var reversedTransactionsCount = 0
+        for (tx in matchingTxs) {
+            if (tx.allocationStatus != CollectionAllocationStatus.REVERSED.name) {
+                paymentCollectionDao.updateCollection(
+                    tx.copy(
+                        allocationStatus = CollectionAllocationStatus.REVERSED.name,
+                        notes = listOf(tx.notes.trim(), reversalTxNote)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n")
                     )
                 )
-                updatedInstallmentsCount++
+                reversedTransactionsCount++
             }
+        }
 
-            // Intentional test hook inside the atomic DB transaction to verify full SQLite rollback on mid-reversal failures
-            midReversalFailureHook?.invoke()
-
-            val firstAffectedInst = affectedInstallmentIds.firstOrNull()?.let { scheduledInstallmentDao.getByIdOnce(it) }
-            val resolvedScheduleKey = firstAffectedInst?.scheduleKey
-                ?: current.installmentCode.ifBlank { "PAY_${current.id}" }
-
-            val revertedStatus = resolveUnpaidPaymentStatus(current.dueDateMillis, now)
-            val reversalAuditLine = when {
-                isEn && cleanReason.isNotBlank() -> "Reversed / Refunded: $cleanReason"
-                isEn -> "Reversed / Refunded"
-                cleanReason.isNotBlank() -> "تراجع عن التحصيل / استرداد: $cleanReason"
-                else -> "تراجع عن التحصيل / استرداد"
-            }
-
-            // Check for open unpaid parent claim (new-style partial collection model)
-            val openParentByTask = if (current.sourceSystem == "PARTIAL_RECEIPT") {
-                current.sourceTaskId.toLongOrNull()?.let { parentId ->
-                    allPaymentsSnapshot.firstOrNull { it.id == parentId && it.id != current.id && it.isUnpaidOpen }
+        var updatedInstallmentsCount = 0
+        val today = RiyadhDate.today(now)
+        for (instId in affectedInstallmentIds) {
+            val inst = scheduledInstallmentDao.getByIdOnce(instId) ?: continue
+            if (inst.status == InstallmentStatus.CANCELLED.name) {
+                if (inst.legacyPaymentId == current.id ||
+                    (linkedUnpaidDebt != null && inst.legacyPaymentId == linkedUnpaidDebt.id)
+                ) {
+                    scheduledInstallmentDao.updateInstallment(
+                        inst.copy(legacyPaymentId = null, updatedAtMillis = now)
+                    )
                 }
-            } else null
-            val openParentByInst = if (openParentByTask == null && current.installmentId != null) {
-                allPaymentsSnapshot.firstOrNull {
-                    it.id != current.id &&
-                        it.installmentId == current.installmentId &&
-                        it.categoryEnum != PaymentCategory.DEBT &&
+                continue
+            }
+            val newSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+            val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                inst.toDomain().copy(collectedHalalas = newSum),
+                today
+            )
+            scheduledInstallmentDao.updateInstallment(
+                inst.copy(
+                    collectedHalalas = newSum,
+                    status = resolvedStatus.name,
+                    updatedAtMillis = now
+                )
+            )
+            updatedInstallmentsCount++
+        }
+
+        // Intentional test hook inside the atomic DB transaction to verify full SQLite rollback on mid-reversal failures
+        midReversalFailureHook?.invoke()
+
+        val reversalAuditLine = when {
+            isEn && cleanReason.isNotBlank() -> "Reversed / Refunded: $cleanReason"
+            isEn -> "Reversed / Refunded"
+            cleanReason.isNotBlank() -> "تراجع عن التحصيل / استرداد: $cleanReason"
+            else -> "تراجع عن التحصيل / استرداد"
+        }
+        val updatedNotes = listOf(current.notes.trim(), reversalAuditLine)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+
+        // Preserve current PAID receipt strictly as REVERSED audit record (never deleted)
+        val reversedReceipt = current.copy(
+            status = PaymentStatus.REVERSED.name,
+            paidDateMillis = null,
+            notes = updatedNotes,
+            isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
+        )
+        if (reversedReceipt.id > 0L) {
+            paymentDao.updatePayment(reversedReceipt)
+        }
+
+        if (linkedUnpaidDebt != null) {
+            val reversedDebt = linkedUnpaidDebt.copy(
+                status = PaymentStatus.REVERSED.name,
+                paidDateMillis = null,
+                notes = listOf(linkedUnpaidDebt.notes.trim(), reversalAuditLine)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+            )
+            paymentDao.updatePayment(reversedDebt)
+        }
+
+        val openParentByTask = if (!isUnifiedExtra && current.sourceSystem == "PARTIAL_RECEIPT") {
+            current.sourceTaskId.toLongOrNull()?.let { parentId ->
+                allPaymentsSnapshotInitial.firstOrNull {
+                    it.id == parentId &&
+                        it.id != current.id &&
+                        it.id != linkedUnpaidDebt?.id &&
+                        it.sourceSystem != "UNIFIED_EXTRA" &&
                         it.isUnpaidOpen
                 }
-            } else null
-            val openParent = openParentByTask ?: openParentByInst
-
-            val hasSiblingPaidOnSameInstallment = current.installmentId != null && allPaymentsSnapshot.any {
-                it.id != current.id &&
-                    it.installmentId == current.installmentId &&
-                    it.statusEnum == PaymentStatus.PAID
             }
+        } else null
+        val openParentByInst = if (!isUnifiedExtra && openParentByTask == null && current.installmentId != null) {
+            allPaymentsSnapshotInitial.firstOrNull {
+                it.id != current.id &&
+                    it.id != linkedUnpaidDebt?.id &&
+                    it.installmentId == current.installmentId &&
+                    it.categoryEnum != PaymentCategory.DEBT &&
+                    it.sourceSystem != "UNIFIED_EXTRA" &&
+                    it.isUnpaidOpen
+            }
+        } else null
+        val openParent = openParentByTask ?: openParentByInst
 
-            // Legacy pre-P0 child DEBT check
-            val linkedUnpaidDebt = if (current.receiptNumber.isNotBlank()) {
-                allPaymentsSnapshot.firstOrNull { candidate ->
-                    candidate.id != current.id &&
-                        candidate.categoryEnum == PaymentCategory.DEBT &&
-                        candidate.isUnpaidOpen &&
-                        candidate.tenantId == current.tenantId &&
-                        (
-                            candidate.notes.contains("من الإيصال ${current.receiptNumber} (") ||
-                                candidate.notes.contains("from receipt ${current.receiptNumber} (")
-                            )
-                }
-            } else null
+        val affectedInstallmentEntities = affectedInstallmentIds
+            .mapNotNull { scheduledInstallmentDao.getByIdOnce(it) }
+            .sortedWith(compareBy<ScheduledInstallmentEntity> { it.dueDateMillis }.thenBy { it.periodIndex }.thenBy { it.id })
+        val firstAffectedInst = affectedInstallmentEntities.firstOrNull()
+        val resolvedScheduleKey = firstAffectedInst?.scheduleKey
+            ?: current.installmentCode.ifBlank { "PAY_${current.id}" }
 
-            val updatedNotes = listOf(current.notes.trim(), reversalAuditLine)
-                .filter { it.isNotBlank() }
-                .joinToString("\n")
+        val reopenedClaimIds = mutableListOf<Long>()
+        var primaryReopenedClaimId: Long? = null
 
-            suspend fun repointInstallmentLegacyPaymentIds(oldIds: Set<Long>, targetPaymentId: Long) {
-                for (instId in affectedInstallmentIds) {
-                    val inst = scheduledInstallmentDao.getByIdOnce(instId) ?: continue
-                    val currentLegacyPay = inst.legacyPaymentId?.let { legId ->
-                        allPaymentsSnapshot.firstOrNull { it.id == legId }
-                    }
-                    val needsRepoint = inst.legacyPaymentId in oldIds ||
-                        (targetPaymentId > 0L && (currentLegacyPay == null || !currentLegacyPay.isUnpaidOpen))
-                    if (needsRepoint) {
+        if (!isUnifiedExtra && affectedInstallmentEntities.isNotEmpty()) {
+            // Recompute conservative post-reversal balances via PaymentClaimBalanceResolver
+            // (current & all reversed slices including CARRY/REM are now REVERSED in DB).
+            val postPaymentsAll = paymentDao.getAllPaymentsOnce()
+            val postCollectionsAll = paymentCollectionDao.getAllCollectionsOnce()
+            val postInstallmentsAll = scheduledInstallmentDao.getAllInstallmentsOnce()
+            val relevantTenantIds = (setOfNotNull(current.tenantId) +
+                affectedInstallmentEntities.mapNotNull { it.tenantId }).filter { it > 0L }.toSet()
+            val scopedPayments = if (relevantTenantIds.isNotEmpty()) {
+                postPaymentsAll.filter { it.tenantId in relevantTenantIds || it.installmentId in affectedInstallmentIds }
+            } else postPaymentsAll
+            val scopedCollections = if (relevantTenantIds.isNotEmpty()) {
+                postCollectionsAll.filter { it.tenantId in relevantTenantIds || it.installmentId in affectedInstallmentIds }
+            } else postCollectionsAll
+            val scopedInstallments = if (relevantTenantIds.isNotEmpty()) {
+                postInstallmentsAll.filter { it.tenantId in relevantTenantIds || it.id in affectedInstallmentIds }
+            } else postInstallmentsAll
+
+            val schedulesById = paymentScheduleDao.getAllSchedulesOnce().associateBy { it.id }
+            val postResolution = PaymentClaimBalanceResolver.resolve(
+                installments = scopedInstallments,
+                payments = scopedPayments,
+                transactions = scopedCollections
+            )
+
+            for (inst in affectedInstallmentEntities) {
+                if (inst.status == InstallmentStatus.CANCELLED.name ||
+                    inst.approvalState != InstallmentApprovalState.CONFIRMED.name
+                ) {
+                    if (inst.legacyPaymentId == current.id ||
+                        (linkedUnpaidDebt != null && inst.legacyPaymentId == linkedUnpaidDebt.id)
+                    ) {
                         scheduledInstallmentDao.updateInstallment(
-                            inst.copy(legacyPaymentId = targetPaymentId, updatedAtMillis = now)
+                            inst.copy(legacyPaymentId = null, updatedAtMillis = now)
                         )
                     }
+                    continue
+                }
+
+                val instBal = postResolution.installmentBalanceFor(inst.id)
+                val remainingDebtHalalas = instBal?.remainingHalalas
+                    ?: (inst.expectedHalalas - inst.collectedHalalas).coerceAtLeast(0L)
+
+                val existingOpenClaimsOnInst = postPaymentsAll.filter { pay ->
+                    pay.id != current.id &&
+                        pay.id != linkedUnpaidDebt?.id &&
+                        pay.sourceSystem != "UNIFIED_EXTRA" &&
+                        pay.isUnpaidOpen &&
+                        (pay.installmentId == inst.id || inst.legacyPaymentId == pay.id)
+                }
+
+                if (remainingDebtHalalas <= 0L) {
+                    val preservedOpen = existingOpenClaimsOnInst.firstOrNull { it.id == inst.legacyPaymentId }
+                        ?: existingOpenClaimsOnInst.firstOrNull()
+                    if (inst.legacyPaymentId == current.id ||
+                        (linkedUnpaidDebt != null && inst.legacyPaymentId == linkedUnpaidDebt.id)
+                    ) {
+                        scheduledInstallmentDao.updateInstallment(
+                            inst.copy(legacyPaymentId = preservedOpen?.id, updatedAtMillis = now)
+                        )
+                    }
+                    continue
+                }
+
+                val targetRemainingMajor = MoneyHalala.toBigDecimalMajor(remainingDebtHalalas).toDouble()
+                val targetStatus = resolveUnpaidPaymentStatus(inst.dueDateMillis, now)
+                val existingOpenToUpdate = when {
+                    openParent != null &&
+                        (openParent.installmentId == inst.id || inst.legacyPaymentId == openParent.id) -> openParent
+                    else -> existingOpenClaimsOnInst.firstOrNull { it.id == inst.legacyPaymentId }
+                        ?: instBal?.canonicalClaim?.payment?.takeIf {
+                            it.id != current.id && it.id != linkedUnpaidDebt?.id && it.isUnpaidOpen
+                        }
+                        ?: existingOpenClaimsOnInst.firstOrNull()
+                }
+
+                if (existingOpenToUpdate != null) {
+                    val updatedOpen = existingOpenToUpdate.copy(
+                        amount = targetRemainingMajor,
+                        status = targetStatus.name,
+                        paidDateMillis = null,
+                        installmentId = existingOpenToUpdate.installmentId ?: inst.id,
+                        scheduleId = existingOpenToUpdate.scheduleId ?: inst.scheduleId
+                    )
+                    paymentDao.updatePayment(updatedOpen)
+                    if (inst.legacyPaymentId != existingOpenToUpdate.id) {
+                        scheduledInstallmentDao.updateInstallment(
+                            inst.copy(legacyPaymentId = existingOpenToUpdate.id, updatedAtMillis = now)
+                        )
+                    }
+                    reopenedClaimIds += existingOpenToUpdate.id
+                    if (primaryReopenedClaimId == null || inst.id == current.installmentId) {
+                        primaryReopenedClaimId = existingOpenToUpdate.id
+                    }
+                } else {
+                    val planSeq = inst.scheduleId?.let { schedulesById[it]?.planSequence } ?: 0
+                    val resolvedCode = when {
+                        planSeq > 0 && inst.periodIndex > 0 -> "$planSeq/${inst.periodIndex}"
+                        affectedInstallmentEntities.size == 1 -> current.installmentCode
+                        else -> ""
+                    }
+                    val reopenedClaimDraft = PaymentEntity(
+                        receiptNumber = generateReceiptNumber("REC"),
+                        tenantId = inst.tenantId ?: current.tenantId,
+                        tenantNameSnapshot = current.tenantNameSnapshot.ifBlank { inst.tenantNameSnapshot },
+                        propertyId = inst.propertyId ?: current.propertyId,
+                        propertyNameSnapshot = current.propertyNameSnapshot.ifBlank { inst.propertyNameSnapshot },
+                        unitId = inst.unitId ?: current.unitId,
+                        unitNumberSnapshot = current.unitNumberSnapshot.ifBlank { inst.unitNumberSnapshot },
+                        category = inst.category,
+                        amount = targetRemainingMajor,
+                        dueDateMillis = inst.dueDateMillis,
+                        paidDateMillis = null,
+                        status = targetStatus.name,
+                        paymentMethod = current.paymentMethod,
+                        notes = reversalAuditLine,
+                        createdAt = now,
+                        scheduleId = inst.scheduleId ?: current.scheduleId,
+                        installmentId = inst.id,
+                        installmentCode = resolvedCode,
+                        issuedByName = current.issuedByName
+                    )
+                    val insertedReopenedId = paymentDao.insertPayment(reopenedClaimDraft)
+                    scheduledInstallmentDao.updateInstallment(
+                        inst.copy(legacyPaymentId = insertedReopenedId, updatedAtMillis = now)
+                    )
+                    reopenedClaimIds += insertedReopenedId
+                    if (primaryReopenedClaimId == null || inst.id == current.installmentId) {
+                        primaryReopenedClaimId = insertedReopenedId
+                    }
                 }
             }
-
-            var reopenedClaimId: Long? = null
-            val (resultUpdatedPayment, cleanedDebtId, logNewSummary) = when {
+        } else if (!isUnifiedExtra) {
+            // Standalone non-installment receipt (e.g., BROKERAGE_FEE, SECURITY_DEPOSIT, unscheduled RENT)
+            val revertedStatus = resolveUnpaidPaymentStatus(current.dueDateMillis, now)
+            when {
                 openParent != null -> {
-                    // Partial receipt reversed -> preserve receipt as REVERSED, restore amount back onto openParent
-                    val reversedReceipt = current.copy(
-                        status = PaymentStatus.REVERSED.name,
-                        paidDateMillis = null,
-                        notes = updatedNotes,
-                        isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
-                    )
-                    if (reversedReceipt.id > 0L) {
-                        paymentDao.updatePayment(reversedReceipt)
-                    }
                     val restoredOpenAmt = kotlin.math.round((openParent.amount + current.amount) * 100.0) / 100.0
                     val parentStatus = resolveUnpaidPaymentStatus(openParent.dueDateMillis, now)
                     paymentDao.updatePayment(
@@ -2738,79 +3008,10 @@ class PropertyRepository(
                             paidDateMillis = null
                         )
                     )
-                    repointInstallmentLegacyPaymentIds(setOf(current.id), openParent.id)
-                    reopenedClaimId = openParent.id
-                    Triple(
-                        reversedReceipt,
-                        null,
-                        "status=REVERSED,restoredParentId=${openParent.id},restoredParentAmount=$restoredOpenAmt,updatedInsts=$updatedInstallmentsCount"
-                    )
+                    primaryReopenedClaimId = openParent.id
+                    reopenedClaimIds += openParent.id
                 }
-
-                current.sourceSystem == "PARTIAL_RECEIPT" || hasSiblingPaidOnSameInstallment -> {
-                    // Preserve this receipt as REVERSED and reopen a clean unpaid claim for current.amount.
-                    val reversedReceipt = current.copy(
-                        status = PaymentStatus.REVERSED.name,
-                        paidDateMillis = null,
-                        notes = updatedNotes,
-                        isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
-                    )
-                    if (reversedReceipt.id > 0L) {
-                        paymentDao.updatePayment(reversedReceipt)
-                    }
-                    val reopenedClaimDraft = PaymentEntity(
-                        receiptNumber = generateReceiptNumber("REC"),
-                        tenantId = current.tenantId,
-                        tenantNameSnapshot = current.tenantNameSnapshot,
-                        propertyId = current.propertyId,
-                        propertyNameSnapshot = current.propertyNameSnapshot,
-                        unitId = current.unitId,
-                        unitNumberSnapshot = current.unitNumberSnapshot,
-                        category = firstAffectedInst?.category ?: current.category,
-                        amount = current.amount,
-                        dueDateMillis = current.dueDateMillis,
-                        paidDateMillis = null,
-                        status = revertedStatus.name,
-                        paymentMethod = current.paymentMethod,
-                        notes = reversalAuditLine,
-                        createdAt = now,
-                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
-                        installmentId = current.installmentId ?: firstAffectedInst?.id,
-                        installmentCode = current.installmentCode,
-                        issuedByName = current.issuedByName
-                    )
-                    val insertedReopenedId = paymentDao.insertPayment(reopenedClaimDraft)
-                    repointInstallmentLegacyPaymentIds(setOf(current.id), insertedReopenedId)
-                    reopenedClaimId = insertedReopenedId
-                    Triple(
-                        reversedReceipt,
-                        null,
-                        "status=REVERSED,reopenedClaimId=$insertedReopenedId,amount=${current.amount},updatedInsts=$updatedInstallmentsCount"
-                    )
-                }
-
                 linkedUnpaidDebt != null -> {
-                    // Legacy pre-P0 remainder DEBT exists -> mark BOTH current and child DEBT as REVERSED
-                    // and insert a clean reopened claim for the combined restored amount.
-                    val reversedDebt = linkedUnpaidDebt.copy(
-                        status = PaymentStatus.REVERSED.name,
-                        paidDateMillis = null,
-                        notes = listOf(linkedUnpaidDebt.notes.trim(), reversalAuditLine)
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n")
-                    )
-                    paymentDao.updatePayment(reversedDebt)
-
-                    val reversedReceipt = current.copy(
-                        status = PaymentStatus.REVERSED.name,
-                        paidDateMillis = null,
-                        notes = updatedNotes,
-                        isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
-                    )
-                    if (reversedReceipt.id > 0L) {
-                        paymentDao.updatePayment(reversedReceipt)
-                    }
-
                     val restoredAmount = kotlin.math.round((current.amount + linkedUnpaidDebt.amount) * 100.0) / 100.0
                     val reopenedClaimDraft = PaymentEntity(
                         receiptNumber = generateReceiptNumber("REC"),
@@ -2820,7 +3021,7 @@ class PropertyRepository(
                         propertyNameSnapshot = current.propertyNameSnapshot,
                         unitId = current.unitId,
                         unitNumberSnapshot = current.unitNumberSnapshot,
-                        category = firstAffectedInst?.category ?: current.category,
+                        category = current.category,
                         amount = restoredAmount,
                         dueDateMillis = current.dueDateMillis,
                         paidDateMillis = null,
@@ -2828,33 +3029,16 @@ class PropertyRepository(
                         paymentMethod = current.paymentMethod,
                         notes = reversalAuditLine,
                         createdAt = now,
-                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
-                        installmentId = current.installmentId ?: firstAffectedInst?.id,
+                        scheduleId = current.scheduleId,
+                        installmentId = null,
                         installmentCode = current.installmentCode,
                         issuedByName = current.issuedByName
                     )
                     val insertedReopenedId = paymentDao.insertPayment(reopenedClaimDraft)
-                    repointInstallmentLegacyPaymentIds(setOf(current.id, linkedUnpaidDebt.id), insertedReopenedId)
-                    reopenedClaimId = insertedReopenedId
-                    Triple(
-                        reversedReceipt,
-                        linkedUnpaidDebt.id,
-                        "status=REVERSED,reopenedClaimId=$insertedReopenedId,amount=$restoredAmount,reversedDebtId=${linkedUnpaidDebt.id},updatedInsts=$updatedInstallmentsCount"
-                    )
+                    primaryReopenedClaimId = insertedReopenedId
+                    reopenedClaimIds += insertedReopenedId
                 }
-
                 else -> {
-                    // Sole full PAID receipt -> preserve original receipt strictly as REVERSED audit record,
-                    // insert ONE clean reopened unpaid claim, and repoint installment legacyPaymentId.
-                    val reversedReceipt = current.copy(
-                        status = PaymentStatus.REVERSED.name,
-                        paidDateMillis = null,
-                        notes = updatedNotes,
-                        isManuallyEdited = current.isManuallyEdited || current.sourceSystem == "MICROSOFT_TODO"
-                    )
-                    if (reversedReceipt.id > 0L) {
-                        paymentDao.updatePayment(reversedReceipt)
-                    }
                     val reopenedClaimDraft = PaymentEntity(
                         receiptNumber = generateReceiptNumber("REC"),
                         tenantId = current.tenantId,
@@ -2863,7 +3047,7 @@ class PropertyRepository(
                         propertyNameSnapshot = current.propertyNameSnapshot,
                         unitId = current.unitId,
                         unitNumberSnapshot = current.unitNumberSnapshot,
-                        category = firstAffectedInst?.category ?: current.category,
+                        category = current.category,
                         amount = current.amount,
                         dueDateMillis = current.dueDateMillis,
                         paidDateMillis = null,
@@ -2871,47 +3055,57 @@ class PropertyRepository(
                         paymentMethod = current.paymentMethod,
                         notes = reversalAuditLine,
                         createdAt = now,
-                        scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
-                        installmentId = current.installmentId ?: firstAffectedInst?.id,
+                        scheduleId = current.scheduleId,
+                        installmentId = null,
                         installmentCode = current.installmentCode,
                         issuedByName = current.issuedByName
                     )
                     val insertedReopenedId = paymentDao.insertPayment(reopenedClaimDraft)
-                    repointInstallmentLegacyPaymentIds(setOf(current.id), insertedReopenedId)
-                    reopenedClaimId = insertedReopenedId
-                    Triple(
-                        reversedReceipt,
-                        null,
-                        "status=REVERSED,reopenedClaimId=$insertedReopenedId,amount=${current.amount},updatedInsts=$updatedInstallmentsCount"
-                    )
+                    primaryReopenedClaimId = insertedReopenedId
+                    reopenedClaimIds += insertedReopenedId
                 }
             }
-
-            contractScheduleAuditDao.insertAuditLog(
-                ContractScheduleAuditLogEntity(
-                    auditKey = "AUDIT:REV:${current.id}:$now",
-                    tenantId = current.tenantId,
-                    scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
-                    scheduleKey = resolvedScheduleKey,
-                    actionType = "REVERSE_PAYMENT_COLLECTION",
-                    reason = reversalAuditLine,
-                    previousValuesSummary = "status=PAID,amount=${current.amount},txs=${matchingTxs.size}",
-                    newValuesSummary = logNewSummary,
-                    createdAtMillis = now
-                )
-            )
-
-            PaymentReversalResult(
-                paymentId = current.id,
-                wasPaid = true,
-                updatedPayment = resultUpdatedPayment,
-                deletedUnpaid = false,
-                reversedTransactionsCount = reversedTransactionsCount,
-                updatedInstallmentsCount = updatedInstallmentsCount,
-                cleanedRemainderDebtId = cleanedDebtId,
-                reopenedClaimId = reopenedClaimId
-            )
         }
+
+        val distinctReopenedIds = reopenedClaimIds.distinct()
+        val logNewSummary = buildString {
+            append("status=REVERSED")
+            if (isUnifiedExtra) append(",unifiedExtra=true")
+            append(",reversedTxs=$reversedTransactionsCount")
+            append(",updatedInsts=$updatedInstallmentsCount")
+            if (distinctReopenedIds.isNotEmpty()) {
+                append(",reopenedClaimIds=${distinctReopenedIds.joinToString(",")}")
+            }
+            if (linkedUnpaidDebt != null) {
+                append(",reversedDebtId=${linkedUnpaidDebt.id}")
+            }
+        }
+
+        contractScheduleAuditDao.insertAuditLog(
+            ContractScheduleAuditLogEntity(
+                auditKey = "AUDIT:REV:${current.id}:$now:${UUID.randomUUID().toString().take(8)}",
+                tenantId = current.tenantId,
+                scheduleId = current.scheduleId ?: firstAffectedInst?.scheduleId,
+                scheduleKey = resolvedScheduleKey,
+                actionType = "REVERSE_PAYMENT_COLLECTION",
+                reason = reversalAuditLine,
+                previousValuesSummary = "status=PAID,amount=${current.amount},txs=${matchingTxs.size}",
+                newValuesSummary = logNewSummary,
+                createdAtMillis = now
+            )
+        )
+
+        return PaymentReversalResult(
+            paymentId = current.id,
+            wasPaid = true,
+            updatedPayment = reversedReceipt,
+            deletedUnpaid = false,
+            reversedTransactionsCount = reversedTransactionsCount,
+            updatedInstallmentsCount = updatedInstallmentsCount,
+            cleanedRemainderDebtId = linkedUnpaidDebt?.id,
+            reopenedClaimId = primaryReopenedClaimId,
+            reopenedClaimIds = distinctReopenedIds
+        )
     }
 
     suspend fun cancelUnpaidClaim(
@@ -2937,7 +3131,7 @@ class PropertyRepository(
             val current = if (payment.id > 0L) {
                 allPaymentsSnapshot.find { it.id == payment.id }
             } else {
-                payment
+                null
             } ?: return@withTransaction UnpaidClaimCancellationResult(
                 paymentId = payment.id,
                 cancelled = false,
@@ -2958,10 +3152,42 @@ class PropertyRepository(
                 )
             }
 
-            val legalLinkedPaymentIds = legalActionDao.getAllLegalActionsOnce()
-                .flatMap { it.linkedPaymentIds }
+            val tenantInstallments = current.tenantId?.let { scheduledInstallmentDao.getInstallmentsForTenantOnce(it) }.orEmpty()
+            val linkedInst = current.installmentId?.let { instId ->
+                scheduledInstallmentDao.getByIdOnce(instId) ?: tenantInstallments.firstOrNull { it.id == instId }
+            } ?: tenantInstallments.firstOrNull { it.legacyPaymentId == current.id }
+            val targetInstallmentId = linkedInst?.id ?: current.installmentId
+
+            val allLegalActions = legalActionDao.getAllLegalActionsOnce()
+            val relevantLegalActions = if (current.tenantId != null) {
+                allLegalActions.filter { action ->
+                    action.tenantId == current.tenantId ||
+                        current.id in action.linkedPaymentIds ||
+                        (targetInstallmentId != null && targetInstallmentId in action.linkedInstallmentIds)
+                }
+            } else {
+                allLegalActions
+            }
+            val legalLinkedPaymentIds = relevantLegalActions
+                .flatMap { action ->
+                    (action.linkedPaymentIds + action.linkedPaymentIdsJoined
+                        .split(",")
+                        .mapNotNull { token -> token.trim().toLongOrNull() })
+                        .filter { it > 0L }
+                }
                 .toSet()
-            if (current.id in legalLinkedPaymentIds) {
+            val legalLinkedInstallmentIds = relevantLegalActions
+                .flatMap { action ->
+                    (action.linkedInstallmentIds + action.linkedInstallmentIdsJoined
+                        .split(",")
+                        .mapNotNull { token -> token.trim().toLongOrNull() })
+                        .filter { it > 0L }
+                }
+                .toSet()
+            val isLinkedToLegalByPayment = current.id > 0L && current.id in legalLinkedPaymentIds
+            val isLinkedToLegalByInstallment =
+                targetInstallmentId != null && targetInstallmentId > 0L && targetInstallmentId in legalLinkedInstallmentIds
+            if (isLinkedToLegalByPayment || isLinkedToLegalByInstallment) {
                 return@withTransaction UnpaidClaimCancellationResult(
                     paymentId = current.id,
                     cancelled = false,
@@ -2974,14 +3200,12 @@ class PropertyRepository(
                 )
             }
 
-            val tenantInstallments = current.tenantId?.let { scheduledInstallmentDao.getInstallmentsForTenantOnce(it) }.orEmpty()
-            val linkedInst = current.installmentId?.let { instId ->
-                scheduledInstallmentDao.getByIdOnce(instId) ?: tenantInstallments.firstOrNull { it.id == instId }
-            } ?: tenantInstallments.firstOrNull { it.legacyPaymentId == current.id }
-
             val allCollections = paymentCollectionDao.getAllCollectionsOnce()
             val hasAllocatedForPayment = allCollections.any {
                 it.legacyPaymentId == current.id && it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name
+            }
+            val hasAllocatedForInstallment = targetInstallmentId != null && allCollections.any {
+                it.installmentId == targetInstallmentId && it.allocationStatus == CollectionAllocationStatus.ALLOCATED.name
             }
             val instAllocatedSum = linkedInst?.let { paymentCollectionDao.getAllocatedSumForInstallmentOnce(it.id) } ?: 0L
             val instHasPartialCollection = linkedInst != null && (
@@ -2990,7 +3214,7 @@ class PropertyRepository(
                     linkedInst.status == InstallmentStatus.PAID.name ||
                     linkedInst.status == InstallmentStatus.PARTIALLY_PAID.name
                 )
-            if (hasAllocatedForPayment || instHasPartialCollection) {
+            if (hasAllocatedForPayment || hasAllocatedForInstallment || instHasPartialCollection) {
                 return@withTransaction UnpaidClaimCancellationResult(
                     paymentId = current.id,
                     cancelled = false,
@@ -3336,6 +3560,153 @@ class PropertyRepository(
                 updatedSchedule = recalculateScheduleTotalLocked(inst.scheduleId, now)
             )
         }
+    }
+
+    data class FifoCarryoverExecutionResult(
+        val tenantId: Long,
+        val plan: FifoCarryoverPlan,
+        val applied: Boolean,
+        val alreadyProcessed: Boolean = !applied,
+        val updatedTransactionsCount: Int = plan.updatedTransactions.size,
+        val insertedTransactionsCount: Int = plan.insertedTransactions.size,
+        val updatedInstallmentsCount: Int = plan.installmentUpdates.size,
+        val allocatedTotalHalalas: Long = plan.totalAllocatedHalalas,
+        val remainingSurplusHalalas: Long = plan.totalRemainingSurplusHalalas
+    )
+
+    suspend fun applyFifoCarryoverForTenant(
+        tenantId: Long,
+        targetInstallmentIds: Set<Long>? = null,
+        targetTransactionIds: Set<Long>? = null,
+        today: RiyadhDate = RiyadhDate.today()
+    ): FifoCarryoverExecutionResult {
+        return database.withTransaction {
+            applyFifoCarryoverForTenantLocked(
+                tenantId = tenantId,
+                targetInstallmentIds = targetInstallmentIds,
+                targetTransactionIds = targetTransactionIds,
+                today = today,
+                nowMillis = System.currentTimeMillis()
+            )
+        }
+    }
+
+    suspend fun applyFifoCarryoverForTransaction(
+        transactionId: Long,
+        targetInstallmentIds: Set<Long>? = null,
+        today: RiyadhDate = RiyadhDate.today()
+    ): FifoCarryoverExecutionResult {
+        return database.withTransaction {
+            val tx = paymentCollectionDao.getByIdOnce(transactionId)
+            val resolvedTenantId = tx?.tenantId
+                ?: tx?.legacyPaymentId?.let { pid -> paymentDao.getAllPaymentsOnce().firstOrNull { it.id == pid }?.tenantId }
+            if (resolvedTenantId == null || resolvedTenantId <= 0L) {
+                val noop = FifoCarryoverEngine.plan(
+                    tenantId = -1L,
+                    installments = emptyList(),
+                    payments = emptyList(),
+                    transactions = emptyList()
+                )
+                return@withTransaction FifoCarryoverExecutionResult(
+                    tenantId = -1L,
+                    plan = noop,
+                    applied = false
+                )
+            }
+            applyFifoCarryoverForTenantLocked(
+                tenantId = resolvedTenantId,
+                targetInstallmentIds = targetInstallmentIds,
+                targetTransactionIds = setOf(transactionId),
+                today = today,
+                nowMillis = System.currentTimeMillis()
+            )
+        }
+    }
+
+    private suspend fun applyFifoCarryoverForTenantLocked(
+        tenantId: Long,
+        targetInstallmentIds: Set<Long>? = null,
+        targetTransactionIds: Set<Long>? = null,
+        today: RiyadhDate = RiyadhDate.today(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): FifoCarryoverExecutionResult {
+        Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+
+        val tenant = tenantDao.getTenantById(tenantId)
+        val allInstallments = scheduledInstallmentDao.getInstallmentsForTenantOnce(tenantId)
+        val allPayments = paymentDao.getPaymentsForTenantOnce(tenantId)
+        val allCollections = paymentCollectionDao.getAllCollectionsOnce()
+        val legalActions = legalActionDao.getAllLegalActionsOnce()
+        val auditLogs = contractScheduleAuditDao.getAllAuditLogsOnce()
+
+        val plan = FifoCarryoverEngine.plan(
+            tenantId = tenantId,
+            installments = allInstallments,
+            payments = allPayments,
+            transactions = allCollections,
+            legalActions = legalActions,
+            auditLogs = auditLogs,
+            tenantNotesById = tenant?.let { mapOf(it.id to it.notes) }.orEmpty(),
+            tenantSourceSystemsById = tenant?.let { mapOf(it.id to it.sourceSystem) }.orEmpty(),
+            targetTransactionIds = targetTransactionIds,
+            targetInstallmentIds = targetInstallmentIds,
+            today = today,
+            nowMillis = nowMillis
+        )
+
+        if (plan.alreadyProcessedOrNoOp) {
+            return FifoCarryoverExecutionResult(
+                tenantId = tenantId,
+                plan = plan,
+                applied = false
+            )
+        }
+
+        for (updatedTx in plan.updatedTransactions) {
+            paymentCollectionDao.updateCollection(updatedTx)
+        }
+
+        for (insertedTx in plan.insertedTransactions) {
+            if (paymentCollectionDao.getByTransactionKey(insertedTx.transactionKey) == null) {
+                paymentCollectionDao.insertCollection(insertedTx)
+            }
+        }
+
+        val touchedScheduleIds = linkedSetOf<Long>()
+        for (instUpdate in plan.installmentUpdates) {
+            val latestInst = scheduledInstallmentDao.getByIdOnce(instUpdate.beforeInstallment.id)
+                ?: continue
+            val verifiedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(latestInst.id)
+            check(verifiedSum <= latestInst.expectedHalalas) {
+                "FIFO carryover exceeded expectedHalalas for installment ${latestInst.id}: $verifiedSum > ${latestInst.expectedHalalas}"
+            }
+            val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                latestInst.toDomain().copy(collectedHalalas = verifiedSum),
+                today
+            )
+            scheduledInstallmentDao.updateInstallment(
+                latestInst.copy(
+                    collectedHalalas = verifiedSum,
+                    status = resolvedStatus.name,
+                    updatedAtMillis = nowMillis
+                )
+            )
+            latestInst.scheduleId?.let { touchedScheduleIds += it }
+        }
+
+        for (scheduleId in touchedScheduleIds) {
+            recalculateScheduleTotalLocked(scheduleId, nowMillis)
+        }
+
+        for (auditLog in plan.auditLogs) {
+            contractScheduleAuditDao.insertAuditLog(auditLog)
+        }
+
+        return FifoCarryoverExecutionResult(
+            tenantId = tenantId,
+            plan = plan,
+            applied = true
+        )
     }
 
     /**
@@ -6386,5 +6757,9 @@ class PropertyRepository(
 
     companion object {
         private const val DAY_MILLIS = 86_400_000L
+        private val REV_LEGACY_TX_KEY_REGEX = Regex("""^LEGACY_TX_(\d+)$""")
+        private val REV_UNIFIED_TX_KEY_REGEX = Regex("""^UNIFIED_TX_(\d+)_.+$""")
+        private val REV_CARRY_OR_REM_KEY_REGEX = Regex("""^(?:CARRY|REM):(.+?):v\d+(?::.*)?$""")
+        private val REV_CREDIT_ROOT_TOKEN_REGEX = Regex("""\[CREDIT_ROOT=([^|\]]+)(?:\|ORIG_H=(\d+))?\]""")
     }
 }

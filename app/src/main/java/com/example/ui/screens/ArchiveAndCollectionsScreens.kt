@@ -817,9 +817,9 @@ fun ExpectedCollectionsScreen(
     var receiptPreview by remember { mutableStateOf<PaymentEntity?>(null) }
     var pendingReversalPayment by remember { mutableStateOf<PaymentEntity?>(null) }
 
-    val pendingAndOverdue = remember(uiState.payments) {
+    val pendingAndOverdue = remember(uiState.payments, uiState.balanceResolution) {
         uiState.payments
-            .filter { it.isUnpaidOpen }
+            .filter { uiState.isCollectibleOpenClaim(it) }
             .sortedBy { it.dueDateMillis }
     }
 
@@ -1072,7 +1072,11 @@ fun ExpectedCollectionsScreen(
                                     )
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text(Formatters.formatAmount(payment.amount, currency), style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                                    Text(
+                                        Formatters.formatAmount(uiState.resolvedClaimAmount(payment), currency),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = colors.textPrimary
+                                    )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     PaymentStatusPill(payment.status, payment.statusEnum.localizedLabel(lang))
                                     val expectedLegalState = legalLookup.stateForPayment(payment.id)
@@ -1436,7 +1440,9 @@ fun ExpectedCollectionsScreen(
             scheduledInstallments = uiState.scheduledInstallments,
             sequenceResolution = uiState.paymentSequenceResolution,
             userAccounts = uiState.userAccounts,
-            ownerName = uiState.settings.ownerName
+            ownerName = uiState.settings.ownerName,
+            paymentCollections = uiState.paymentCollectionTransactions,
+            balanceResolution = uiState.balanceResolution
         )
         ReceiptPreviewSheet(
             payment = payment,
@@ -1553,7 +1559,9 @@ internal fun rememberTodaysDueSummary(
         uiState.tenants,
         uiState.properties,
         uiState.units,
+        uiState.legalActions,
         uiState.paymentSequenceResolution,
+        uiState.balanceResolution,
         activeDayIso,
         activeTzId
     ) {
@@ -1565,7 +1573,9 @@ internal fun rememberTodaysDueSummary(
             properties = uiState.properties,
             units = uiState.units,
             sequenceResolution = uiState.paymentSequenceResolution,
-            nowMillis = effectiveNowMillis
+            nowMillis = effectiveNowMillis,
+            balanceResolution = uiState.balanceResolution,
+            legalActions = uiState.legalActions
         )
     }
 }

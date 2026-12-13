@@ -29,6 +29,7 @@ import com.example.domain.payments.PartialFinalInstallmentPolicy
 import com.example.domain.payments.PaymentBondClassifier
 import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.domain.payments.PortfolioCollectionMetrics
+import com.example.domain.payments.ReceiptProvenance
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.payments.ScheduleAmountMode
 import com.example.domain.payments.ScheduleGenerationRequest
@@ -55,6 +56,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.math.BigDecimal
 import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -1942,17 +1944,143 @@ class PropertyRepository(
         return settings.ownerName.trim()
     }
 
-    suspend fun savePayment(payment: PaymentEntity): Long {
+    @androidx.annotation.VisibleForTesting
+    internal var midSavePaymentFailureHook: (() -> Unit)? = null
+
+    private fun parseValidPositiveHalalas(amount: Double): Long {
+        if (!amount.isFinite() || amount <= 0.0 || amount > 1_000_000_000_000.0) {
+            throw IllegalArgumentException("يرجى إدخال مبلغ صحيح أكبر من صفر.")
+        }
+        val decimal = runCatching { BigDecimal.valueOf(amount) }.getOrNull()
+            ?: throw IllegalArgumentException("صيغة المبلغ غير صالحة.")
+        if (decimal.stripTrailingZeros().scale() > 2) {
+            throw IllegalArgumentException("الحد الأقصى للمنازل العشرية في المبلغ هو منزلتان.")
+        }
+        val halalas = runCatching { MoneyHalala.toHalalas(decimal) }.getOrNull() ?: 0L
+        if (halalas <= 0L) {
+            throw IllegalArgumentException("يرجى إدخال مبلغ صحيح أكبر من صفر.")
+        }
+        return halalas
+    }
+
+    data class SavePaymentOutcome(
+        val paymentId: Long,
+        val receiptNumber: String,
+        val unallocatedNoScheduleRent: Boolean = false
+    )
+
+    suspend fun savePayment(payment: PaymentEntity): Long =
+        savePaymentWithOutcome(payment).paymentId
+
+    suspend fun savePaymentWithOutcome(payment: PaymentEntity): SavePaymentOutcome {
         return database.withTransaction {
+            Migration13To14Executor.installIntegrityTriggers(database.openHelper.writableDatabase)
+            val now = System.currentTimeMillis()
+            val amountHalalas = parseValidPositiveHalalas(payment.amount)
+
+            val tenant = payment.tenantId?.let { tid -> tenantDao.getTenantById(tid) }
+            if (payment.tenantId != null && tenant == null) {
+                throw IllegalStateException("المستأجر المحدد غير موجود.")
+            }
+
+            val resolvedPayerName = payment.tenantNameSnapshot.trim()
+                .ifBlank { tenant?.fullName?.trim().orEmpty() }
+            if (resolvedPayerName.isBlank()) {
+                throw IllegalArgumentException("يرجى اختيار المستأجر أو إدخال اسم الدافع.")
+            }
+
+            if (payment.id == 0L && !payment.sourceKey.isNullOrBlank()) {
+                val existingBySource = paymentDao.getBySourceKey(payment.sourceSystem, payment.sourceKey)
+                if (existingBySource != null) {
+                    throw IllegalStateException("تم تسجيل هذا السند مسبقاً ولا يمكن تكرار التخصيص.")
+                }
+            }
+
+            val tenantSchedules = payment.tenantId?.let { tid ->
+                paymentScheduleDao.getSchedulesForTenantOnce(tid)
+                    .sortedWith(
+                        compareByDescending<PaymentScheduleEntity> { it.isActive }
+                            .thenByDescending { it.updatedAtMillis }
+                            .thenByDescending { it.id }
+                    )
+            }.orEmpty()
+            val tenantInstallments = payment.tenantId?.let { tid ->
+                scheduledInstallmentDao.getInstallmentsForTenantOnce(tid)
+            }.orEmpty()
+            val confirmedRentInstallments = tenantInstallments.filter {
+                PaymentBondClassifier.isContractScheduleInstallment(it) &&
+                    it.approvalState == InstallmentApprovalState.CONFIRMED.name
+            }
+
+            if (payment.sourceSystem == ReceiptProvenance.SOURCE_ADVANCE_RENT_CREDIT) {
+                if (payment.categoryEnum != PaymentCategory.ADVANCE) {
+                    throw IllegalArgumentException("نوع السند غير متوافق مع دفعة الإيجار المقدمة.")
+                }
+                if (ReceiptProvenance.containsExplicitNonRentFeeOrEarnest(payment.notes)) {
+                    throw IllegalArgumentException("العربون أو التأمين أو الرسوم يجب تسجيلها كمبلغ إضافي خارج الإيجار وليس كدفعة مقدمة للإيجار.")
+                }
+                val hasActiveContract = tenant != null &&
+                    tenant.isActive &&
+                    (tenantSchedules.any { it.isActive } || confirmedRentInstallments.isNotEmpty())
+                if (!hasActiveContract) {
+                    throw IllegalStateException("لا يمكن تسجيل دفعة مقدمة للإيجار بدون مستأجر مرتبط بعقد نشط وجدول دفعات.")
+                }
+            }
+
+            if (payment.sourceSystem == ReceiptProvenance.SOURCE_DIRECT_RENT_RECEIPT) {
+                if (payment.categoryEnum != PaymentCategory.RENT) {
+                    throw IllegalArgumentException("نوع السند غير متوافق مع سند تحصيل الإيجار.")
+                }
+                if (ReceiptProvenance.containsExplicitNonRentFeeOrEarnest(payment.notes)) {
+                    throw IllegalArgumentException("الوصف يتضمن عربوناً أو تأميناً أو رسوماً صريحة؛ أُوقف التخصيص التلقائي للإيجار. يرجى اختيار التصنيف الصحيح.")
+                }
+            } else if (
+                payment.id == 0L &&
+                payment.categoryEnum == PaymentCategory.RENT &&
+                payment.installmentId == null &&
+                payment.statusEnum == PaymentStatus.PAID &&
+                payment.sourceSystem.isBlank() &&
+                ReceiptProvenance.containsExplicitNonRentFeeOrEarnest(payment.notes)
+            ) {
+                throw IllegalArgumentException("الوصف يتضمن عربوناً أو تأميناً أو رسوماً صريحة؛ أُوقف التخصيص التلقائي للإيجار. يرجى اختيار التصنيف الصحيح.")
+            }
+
+            val isRentOrAdvanceFifoCandidate = payment.id == 0L &&
+                payment.statusEnum == PaymentStatus.PAID &&
+                (
+                    payment.sourceSystem == ReceiptProvenance.SOURCE_ADVANCE_RENT_CREDIT ||
+                        (payment.categoryEnum == PaymentCategory.RENT &&
+                            payment.installmentId == null &&
+                            (payment.sourceSystem == ReceiptProvenance.SOURCE_DIRECT_RENT_RECEIPT ||
+                                payment.sourceSystem.isBlank()))
+                    )
+
+            val preferredScheduleId = if (payment.scheduleId == null && isRentOrAdvanceFifoCandidate && payment.tenantId != null) {
+                tenantSchedules.firstOrNull { it.isActive }?.id
+                    ?: tenantSchedules.firstOrNull()?.id
+                    ?: confirmedRentInstallments.firstOrNull()?.scheduleId
+            } else {
+                payment.scheduleId
+            }
+
             val issuer = if (payment.statusEnum == PaymentStatus.PAID && payment.issuedByName.isBlank()) {
                 resolveCurrentIssuerNameLocked()
             } else {
                 payment.issuedByName
             }
+            val normalizedPaidMillis = if (payment.statusEnum == PaymentStatus.PAID) {
+                payment.paidDateMillis ?: now
+            } else {
+                payment.paidDateMillis
+            }
             val normalized = payment.copy(
+                tenantNameSnapshot = resolvedPayerName,
                 receiptNumber = if (payment.receiptNumber.isBlank()) generateReceiptNumber("REC") else payment.receiptNumber,
-                issuedByName = issuer
+                issuedByName = issuer,
+                paidDateMillis = normalizedPaidMillis,
+                scheduleId = preferredScheduleId
             )
+
             val savedId = if (normalized.id == 0L) {
                 paymentDao.insertPayment(normalized)
             } else {
@@ -1962,11 +2090,290 @@ class PropertyRepository(
                 paymentDao.updatePayment(updated)
                 updated.id
             }
-            if (normalized.statusEnum == PaymentStatus.PAID) {
-                syncLegacyPaidPaymentIntoV14Locked(normalized.copy(id = savedId))
+
+            val savedPayment = normalized.copy(id = savedId)
+            var unallocatedNoScheduleRent = false
+            if (savedPayment.statusEnum == PaymentStatus.PAID) {
+                val existingLinkedTxs = paymentCollectionDao.getByLegacyPaymentIdOnce(savedId)
+                val existingDirectTx = paymentCollectionDao.getByTransactionKey("LEGACY_TX_$savedId")
+                if (existingLinkedTxs.isEmpty() && existingDirectTx == null) {
+                    when {
+                        savedPayment.sourceSystem == ReceiptProvenance.SOURCE_DIRECT_ADDITIONAL_RECEIPT -> {
+                            insertIsolatedAdditionalReceiptSliceLocked(
+                                payment = savedPayment,
+                                amountHalalas = amountHalalas,
+                                paidAtMillis = normalizedPaidMillis ?: now
+                            )
+                        }
+                        isRentOrAdvanceFifoCandidate &&
+                            savedPayment.tenantId != null &&
+                            confirmedRentInstallments.isNotEmpty() -> {
+                            distributePaidReceiptFifoLocked(
+                                savedPayment = savedPayment,
+                                amountHalalas = amountHalalas,
+                                confirmedRentInstallments = confirmedRentInstallments,
+                                paidAtMillis = normalizedPaidMillis ?: now,
+                                nowMillis = now
+                            )
+                        }
+                        isRentOrAdvanceFifoCandidate &&
+                            savedPayment.categoryEnum == PaymentCategory.RENT -> {
+                            insertUnscheduledRentReceiptForReviewLocked(
+                                payment = savedPayment,
+                                amountHalalas = amountHalalas,
+                                paidAtMillis = normalizedPaidMillis ?: now,
+                                nowMillis = now,
+                                scheduleId = preferredScheduleId,
+                                scheduleKey = tenantSchedules.firstOrNull()?.scheduleKey
+                            )
+                            unallocatedNoScheduleRent = true
+                        }
+                        else -> {
+                            syncLegacyPaidPaymentIntoV14Locked(savedPayment)
+                        }
+                    }
+                }
             }
-            savedId
+
+            midSavePaymentFailureHook?.invoke()
+            SavePaymentOutcome(
+                paymentId = savedId,
+                receiptNumber = savedPayment.receiptNumber,
+                unallocatedNoScheduleRent = unallocatedNoScheduleRent
+            )
         }
+    }
+
+    private suspend fun insertIsolatedAdditionalReceiptSliceLocked(
+        payment: PaymentEntity,
+        amountHalalas: Long,
+        paidAtMillis: Long
+    ) {
+        val txKey = "LEGACY_TX_${payment.id}"
+        if (paymentCollectionDao.getByTransactionKey(txKey) != null) return
+        paymentCollectionDao.insertCollection(
+            PaymentCollectionTransactionEntity(
+                transactionKey = txKey,
+                installmentId = null,
+                installmentKey = null,
+                tenantId = payment.tenantId,
+                propertyId = payment.propertyId,
+                unitId = payment.unitId,
+                tenantNameSnapshot = payment.tenantNameSnapshot,
+                propertyNameSnapshot = payment.propertyNameSnapshot,
+                unitNumberSnapshot = payment.unitNumberSnapshot,
+                receiptNumber = payment.receiptNumber,
+                internalReferenceCode = if (payment.receiptNumber.isBlank()) "INT-PAY-${payment.id}" else "",
+                amountHalalas = amountHalalas,
+                paymentMethod = payment.paymentMethod,
+                collectedAtMillis = paidAtMillis,
+                recordedAtMillis = payment.createdAt.takeIf { it > 0L } ?: paidAtMillis,
+                allocationStatus = CollectionAllocationStatus.UNALLOCATED_REVIEW.name,
+                allocatedAtMillis = null,
+                notes = payment.notes,
+                legacyPaymentId = payment.id
+            )
+        )
+    }
+
+    private suspend fun insertUnscheduledRentReceiptForReviewLocked(
+        payment: PaymentEntity,
+        amountHalalas: Long,
+        paidAtMillis: Long,
+        nowMillis: Long,
+        scheduleId: Long?,
+        scheduleKey: String?
+    ) {
+        val txKey = "LEGACY_TX_${payment.id}"
+        if (paymentCollectionDao.getByTransactionKey(txKey) != null) return
+        val rootToken = "[CREDIT_ROOT=$txKey|ORIG_H=$amountHalalas]"
+        val cleanNotes = payment.notes
+            .replace(Regex("""\[CREDIT_ROOT=[^\]]+\]"""), "")
+            .trim()
+        val reviewLine = "تحصيل إيجار بانتظار المراجعة: لا يوجد جدول أقساط معتمد للمستأجر"
+        val combinedNotes = listOf(cleanNotes, reviewLine, rootToken)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+
+        paymentCollectionDao.insertCollection(
+            PaymentCollectionTransactionEntity(
+                transactionKey = txKey,
+                installmentId = null,
+                installmentKey = null,
+                tenantId = payment.tenantId,
+                propertyId = payment.propertyId,
+                unitId = payment.unitId,
+                tenantNameSnapshot = payment.tenantNameSnapshot,
+                propertyNameSnapshot = payment.propertyNameSnapshot,
+                unitNumberSnapshot = payment.unitNumberSnapshot,
+                receiptNumber = payment.receiptNumber,
+                internalReferenceCode = if (payment.receiptNumber.isBlank()) "INT-PAY-${payment.id}" else "",
+                amountHalalas = amountHalalas,
+                paymentMethod = payment.paymentMethod,
+                collectedAtMillis = paidAtMillis,
+                recordedAtMillis = payment.createdAt.takeIf { it > 0L } ?: paidAtMillis,
+                allocationStatus = CollectionAllocationStatus.UNALLOCATED_REVIEW.name,
+                allocatedAtMillis = null,
+                notes = combinedNotes,
+                legacyPaymentId = payment.id
+            )
+        )
+        contractScheduleAuditDao.insertAuditLog(
+            ContractScheduleAuditLogEntity(
+                auditKey = "AUDIT:UNSCHEDULED_RENT:$txKey:$nowMillis",
+                tenantId = payment.tenantId,
+                scheduleId = scheduleId,
+                scheduleKey = scheduleKey ?: "NO_SCHEDULE_${payment.tenantId ?: 0L}",
+                actionType = "UNSCHEDULED_RENT_RECEIPT_SAVED",
+                reason = "حفظ سند الإيجار (${payment.receiptNumber}) كتحصيل غير مخصص للمراجعة لعدم وجود جدول أقساط معتمد مع حفظ مصدره (${payment.sourceSystem.ifBlank { PaymentCategory.RENT.name }}).",
+                previousValuesSummary = "receiptId=${payment.id},category=${payment.category},sourceSystem=${payment.sourceSystem}",
+                newValuesSummary = "txKey=$txKey,status=UNALLOCATED_REVIEW,origH=$amountHalalas",
+                createdAtMillis = nowMillis
+            )
+        )
+    }
+
+    private suspend fun distributePaidReceiptFifoLocked(
+        savedPayment: PaymentEntity,
+        amountHalalas: Long,
+        confirmedRentInstallments: List<ScheduledInstallmentEntity>,
+        paidAtMillis: Long,
+        nowMillis: Long
+    ) {
+        val rootKey = "LEGACY_TX_${savedPayment.id}"
+        val rootToken = "[CREDIT_ROOT=$rootKey|ORIG_H=$amountHalalas]"
+        val cleanNotes = savedPayment.notes
+            .replace(Regex("""\[CREDIT_ROOT=[^\]]+\]"""), "")
+            .trim()
+        val sliceNotes = listOf(cleanNotes, rootToken)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+        val recordedAt = savedPayment.createdAt.takeIf { it > 0L } ?: paidAtMillis
+        val today = RiyadhDate.today(nowMillis)
+
+        val orderedOpenInstallments = confirmedRentInstallments
+            .sortedWith(
+                compareBy<ScheduledInstallmentEntity>(
+                    { it.dueDateMillis },
+                    { it.dueDateIso },
+                    { it.periodIndex.takeIf { p -> p > 0 } ?: Int.MAX_VALUE },
+                    { it.id }
+                )
+            )
+            .mapNotNull { inst ->
+                val alreadyAllocated = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+                val remaining = (inst.expectedHalalas - alreadyAllocated).coerceAtLeast(0L)
+                if (remaining > 0L) inst to remaining else null
+            }
+
+        var remainingToAllocate = amountHalalas
+        var isFirstSlice = true
+        val touchedScheduleIds = linkedSetOf<Long>()
+        val allocatedDescriptions = mutableListOf<String>()
+
+        for ((inst, openRemaining) in orderedOpenInstallments) {
+            if (remainingToAllocate <= 0L) break
+            val allocateNow = minOf(remainingToAllocate, openRemaining)
+            val txKey = if (isFirstSlice) rootKey else "CARRY:$rootKey:v1:${inst.id}"
+            if (paymentCollectionDao.getByTransactionKey(txKey) == null) {
+                paymentCollectionDao.insertCollection(
+                    PaymentCollectionTransactionEntity(
+                        transactionKey = txKey,
+                        installmentId = inst.id,
+                        installmentKey = inst.installmentKey,
+                        tenantId = inst.tenantId ?: savedPayment.tenantId,
+                        propertyId = savedPayment.propertyId ?: inst.propertyId,
+                        unitId = savedPayment.unitId ?: inst.unitId,
+                        tenantNameSnapshot = savedPayment.tenantNameSnapshot.ifBlank { inst.tenantNameSnapshot },
+                        propertyNameSnapshot = savedPayment.propertyNameSnapshot.ifBlank { inst.propertyNameSnapshot },
+                        unitNumberSnapshot = savedPayment.unitNumberSnapshot.ifBlank { inst.unitNumberSnapshot },
+                        receiptNumber = savedPayment.receiptNumber,
+                        internalReferenceCode = if (savedPayment.receiptNumber.isBlank()) "INT-PAY-${savedPayment.id}" else "",
+                        amountHalalas = allocateNow,
+                        paymentMethod = savedPayment.paymentMethod,
+                        collectedAtMillis = paidAtMillis,
+                        recordedAtMillis = recordedAt,
+                        allocationStatus = CollectionAllocationStatus.ALLOCATED.name,
+                        allocatedAtMillis = paidAtMillis,
+                        notes = sliceNotes,
+                        legacyPaymentId = savedPayment.id
+                    )
+                )
+            }
+            val verifiedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(inst.id)
+            check(verifiedSum <= inst.expectedHalalas) {
+                "FIFO allocation exceeded expectedHalalas for installment ${inst.id}: $verifiedSum > ${inst.expectedHalalas}"
+            }
+            val resolvedStatus = InstallmentStatusAutoUpdater.resolveStatus(
+                inst.toDomain().copy(collectedHalalas = verifiedSum),
+                today
+            )
+            scheduledInstallmentDao.updateInstallment(
+                inst.copy(
+                    collectedHalalas = verifiedSum,
+                    status = resolvedStatus.name,
+                    updatedAtMillis = nowMillis
+                )
+            )
+            inst.scheduleId?.let { touchedScheduleIds += it }
+            allocatedDescriptions += "${inst.installmentKey}=${allocateNow}H(${resolvedStatus.name})"
+            remainingToAllocate -= allocateNow
+            isFirstSlice = false
+        }
+
+        if (remainingToAllocate > 0L) {
+            val remKey = if (isFirstSlice) rootKey else "REM:$rootKey:v1"
+            if (paymentCollectionDao.getByTransactionKey(remKey) == null) {
+                paymentCollectionDao.insertCollection(
+                    PaymentCollectionTransactionEntity(
+                        transactionKey = remKey,
+                        installmentId = null,
+                        installmentKey = null,
+                        tenantId = savedPayment.tenantId,
+                        propertyId = savedPayment.propertyId,
+                        unitId = savedPayment.unitId,
+                        tenantNameSnapshot = savedPayment.tenantNameSnapshot,
+                        propertyNameSnapshot = savedPayment.propertyNameSnapshot,
+                        unitNumberSnapshot = savedPayment.unitNumberSnapshot,
+                        receiptNumber = savedPayment.receiptNumber,
+                        internalReferenceCode = if (savedPayment.receiptNumber.isBlank()) "INT-PAY-${savedPayment.id}" else "",
+                        amountHalalas = remainingToAllocate,
+                        paymentMethod = savedPayment.paymentMethod,
+                        collectedAtMillis = paidAtMillis,
+                        recordedAtMillis = recordedAt,
+                        allocationStatus = CollectionAllocationStatus.UNALLOCATED_HISTORICAL.name,
+                        allocatedAtMillis = null,
+                        notes = sliceNotes,
+                        legacyPaymentId = savedPayment.id
+                    )
+                )
+            }
+        }
+
+        for (schId in touchedScheduleIds) {
+            recalculateScheduleTotalLocked(schId, nowMillis)
+        }
+
+        val actionType = if (savedPayment.categoryEnum == PaymentCategory.ADVANCE) {
+            "ADVANCE_RENT_FIFO_APPLIED"
+        } else {
+            "RENT_RECEIPT_FIFO_APPLIED"
+        }
+        val firstSchId = touchedScheduleIds.firstOrNull() ?: savedPayment.scheduleId
+        val firstSchKey = orderedOpenInstallments.firstOrNull()?.first?.scheduleKey ?: "SCHED_${firstSchId ?: 0L}"
+        contractScheduleAuditDao.insertAuditLog(
+            ContractScheduleAuditLogEntity(
+                auditKey = "AUDIT:FIFO_SAVE:$rootKey:$nowMillis",
+                tenantId = savedPayment.tenantId,
+                scheduleId = firstSchId,
+                scheduleKey = firstSchKey,
+                actionType = actionType,
+                reason = "توزيع FIFO تلقائي للسند ${savedPayment.receiptNumber} (${MoneyHalala.toBigDecimalMajor(amountHalalas)})",
+                previousValuesSummary = "receiptId=${savedPayment.id},origH=$amountHalalas",
+                newValuesSummary = "allocated=[${allocatedDescriptions.joinToString(";")}],unallocatedH=$remainingToAllocate",
+                createdAtMillis = nowMillis
+            )
+        )
     }
 
     @androidx.annotation.VisibleForTesting
@@ -1997,6 +2404,13 @@ class PropertyRepository(
                 throw IllegalStateException(
                     "لا يمكن التحصيل على قسط غير معتمد بانتظار المراجعة (${linkedInst.installmentKey}). يرجى اعتماده أولاً."
                 )
+            }
+            if (linkedInst != null && linkedInst.status != InstallmentStatus.CANCELLED.name) {
+                val alreadyAllocated = paymentCollectionDao.getAllocatedSumForInstallmentOnce(linkedInst.id)
+                val remainingOnInst = (linkedInst.expectedHalalas - alreadyAllocated).coerceAtLeast(0L)
+                if (remainingOnInst <= 0L) {
+                    throw IllegalStateException("تم سداد هذا القسط بالكامل مسبقاً ولا يمكن إعادة تحصيله.")
+                }
             }
             val issuer = if (current.issuedByName.isBlank()) resolveCurrentIssuerNameLocked() else current.issuedByName
             val updated = current.copy(
@@ -2087,7 +2501,37 @@ class PropertyRepository(
                 }
             }
 
-            val baseTotal = resolvedSources.sumOf { it.amount.coerceAtLeast(0.0) }
+            val remainingInstHalalasCache = mutableMapOf<Long, Long>()
+            var baseTotalHalalas = 0L
+            for (src in resolvedSources) {
+                val recordedHalalas = MoneyHalala.toHalalas(src.amount.coerceAtLeast(0.0))
+                val linkedInst = (src.installmentId?.let { allInstallmentsById[it] }
+                    ?: if (src.id > 0L) allInstallmentsSnapshot.firstOrNull { it.legacyPaymentId == src.id } else null)
+                    ?.takeIf { it.status != InstallmentStatus.CANCELLED.name }
+                if (linkedInst != null) {
+                    val availableOnInst = remainingInstHalalasCache.getOrPut(linkedInst.id) {
+                        val allocatedSum = paymentCollectionDao.getAllocatedSumForInstallmentOnce(linkedInst.id)
+                        (linkedInst.expectedHalalas - allocatedSum).coerceAtLeast(0L)
+                    }
+                    val allocatedSumBefore = (linkedInst.expectedHalalas - availableOnInst).coerceAtLeast(0L)
+                    val collectibleHalalas = if (allocatedSumBefore > 0L) {
+                        minOf(recordedHalalas, availableOnInst)
+                    } else {
+                        recordedHalalas
+                    }
+                    remainingInstHalalasCache[linkedInst.id] = (availableOnInst - collectibleHalalas).coerceAtLeast(0L)
+                    baseTotalHalalas += collectibleHalalas
+                } else {
+                    baseTotalHalalas += recordedHalalas
+                }
+            }
+            if (baseTotalHalalas <= 0L && cleanExtras.isEmpty()) {
+                throw IllegalStateException(
+                    if (isEn) "Selected obligations are already settled in full."
+                    else "المستحقات المحددة مسددة بالكامل مسبقاً."
+                )
+            }
+            val baseTotal = MoneyHalala.toDisplayDouble(baseTotalHalalas)
             val extrasTotal = cleanExtras.sumOf { it.amount }
             val grandTotal = (kotlin.math.round((baseTotal + extrasTotal) * 100.0) / 100.0).coerceAtLeast(0.0)
             val effectivePaid = if (isPartial && grandTotal >= 0.01) {
@@ -2994,7 +3438,10 @@ class PropertyRepository(
                     }
                 }
             }
-        } else if (!isUnifiedExtra) {
+        } else if (!isUnifiedExtra &&
+            !ReceiptProvenance.isConfirmedContractAdvance(current) &&
+            !ReceiptProvenance.isExplicitAdditionalReceipt(current)
+        ) {
             // Standalone non-installment receipt (e.g., BROKERAGE_FEE, SECURITY_DEPOSIT, unscheduled RENT)
             val revertedStatus = resolveUnpaidPaymentStatus(current.dueDateMillis, now)
             when {
@@ -4464,6 +4911,53 @@ class PropertyRepository(
      *    security deposit or brokerage/cancellation fee (without touching ambiguous records or deleting anything).
      */
     suspend fun reclassifyLegacyFeeBondsSafely(): LegacyBondReclassificationReport {
+        val prePayments = paymentDao.getAllPaymentsOnce()
+        val preInstallmentsById = scheduledInstallmentDao.getAllInstallmentsOnce().associateBy { it.id }
+        var needsMutation = false
+        var preAmbiguous = 0
+
+        for (pay in prePayments) {
+            val cls = PaymentBondClassifier.classifyPayment(pay, preInstallmentsById)
+            if (!cls.isContractInstallment) {
+                val newCategory = if (cls.wasReclassifiedFromLegacy) {
+                    cls.effectiveCategory.name
+                } else {
+                    pay.category
+                }
+                val keepDebtInstLink = pay.categoryEnum == PaymentCategory.DEBT &&
+                    pay.installmentId != null &&
+                    preInstallmentsById[pay.installmentId] != null
+                val newScheduleId = if (keepDebtInstLink) pay.scheduleId else null
+                val newInstallmentId = if (keepDebtInstLink) pay.installmentId else null
+                val newInstallmentCode = ""
+
+                if (newCategory != pay.category ||
+                    pay.installmentCode != newInstallmentCode ||
+                    newScheduleId != pay.scheduleId ||
+                    newInstallmentId != pay.installmentId
+                ) {
+                    needsMutation = true
+                    break
+                } else if (pay.categoryEnum == PaymentCategory.ADVANCE && pay.notes.isNotBlank()) {
+                    preAmbiguous++
+                }
+            } else if (pay.categoryEnum == PaymentCategory.RENT &&
+                pay.installmentId == null &&
+                pay.scheduleId == null &&
+                pay.notes.isNotBlank()
+            ) {
+                preAmbiguous++
+            }
+        }
+        if (!needsMutation) {
+            return LegacyBondReclassificationReport(
+                scannedCount = prePayments.size,
+                reclassifiedCount = 0,
+                clearedCodeCount = 0,
+                preservedAmbiguousCount = preAmbiguous
+            )
+        }
+
         return database.withTransaction {
             val allPayments = paymentDao.getAllPaymentsOnce()
             val installmentsById = scheduledInstallmentDao.getAllInstallmentsOnce().associateBy { it.id }
@@ -5112,6 +5606,10 @@ class PropertyRepository(
         contactExportTemplateDao.getDefaultTemplateOnce()
 
     suspend fun seedDefaultContactExportTemplateIfEmpty(languageCode: String = "ar") {
+        val preAll = contactExportTemplateDao.getAllTemplatesOnce()
+        if (preAll.isNotEmpty() && preAll.count { it.isDefault } == 1) {
+            return
+        }
         database.withTransaction {
             val all = contactExportTemplateDao.getAllTemplatesOnce()
             val now = System.currentTimeMillis()

@@ -1045,7 +1045,8 @@ object ReportsAnalyticsEngine {
         paymentCollections: List<PaymentCollectionTransactionEntity>,
         legalActions: List<LegalActionEntity>,
         sequenceResolution: PaymentSequenceResolution,
-        filter: ReportPeriodFilter = ReportPeriodFilter()
+        filter: ReportPeriodFilter = ReportPeriodFilter(),
+        precomputedBalanceResolution: BalanceResolutionResult? = null
     ): ReportsAnalyticsSnapshot {
         val now = System.currentTimeMillis()
         val range = filter.resolveRangeMillis(now)
@@ -1057,8 +1058,13 @@ object ReportsAnalyticsEngine {
         }
         val instById = distinctInstallments.associateBy { it.id }
         val instByKey = distinctInstallments.associateBy { it.installmentKey }
+        val legacyPaymentIdToInst = HashMap<Long, ScheduledInstallmentEntity>(distinctInstallments.size)
+        for (inst in distinctInstallments) {
+            val legacyId = inst.legacyPaymentId ?: continue
+            legacyPaymentIdToInst.putIfAbsent(legacyId, inst)
+        }
 
-        val balanceResolution = PaymentClaimBalanceResolver.resolve(
+        val balanceResolution = precomputedBalanceResolution ?: PaymentClaimBalanceResolver.resolve(
             installments = distinctInstallments,
             payments = dedupPaymentsAll,
             transactions = dedupCollectionsAll,
@@ -1124,7 +1130,7 @@ object ReportsAnalyticsEngine {
             if (!cb.isCanonical || cb.isDisplayOnlyConflict) return@mapNotNull null
             if (cb.obligationGroup == ClaimObligationGroup.REVERSED_OR_CANCELLED) return@mapNotNull null
             val linkedInst = cb.linkedInstallmentId?.let { instById[it] }
-                ?: distinctInstallments.firstOrNull { it.legacyPaymentId == p.id }
+                ?: legacyPaymentIdToInst[p.id]
             if (linkedInst != null && (linkedInst.status == InstallmentStatus.CANCELLED.name ||
                     linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name)
             ) {

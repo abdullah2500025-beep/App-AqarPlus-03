@@ -23,6 +23,7 @@ import com.example.domain.payments.CollectionAllocationStatus
 import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.OverpaymentHandlingPolicy
 import com.example.domain.payments.PaymentSequenceResolver
+import com.example.domain.payments.ReceiptProvenance
 import com.example.domain.payments.RiyadhDate
 import com.example.domain.reports.ReportPeriodFilter
 import com.example.domain.reports.ReportPeriodPreset
@@ -1060,7 +1061,8 @@ class FinancialReversalAndLedgerTest {
                     paidDateMillis = RiyadhDate(2025, 12, 15).toStartOfDayMillis(),
                     status = PaymentStatus.PAID.name,
                     paymentMethod = PaymentMethod.BANK_TRANSFER.name,
-                    notes = "رصيد دفعة مقدمة"
+                    notes = "رصيد دفعة مقدمة",
+                    sourceSystem = ReceiptProvenance.SOURCE_ADVANCE_RENT_CREDIT
                 )
             )
             val histTxId = db.paymentCollectionDao().insertCollection(
@@ -1162,7 +1164,8 @@ class FinancialReversalAndLedgerTest {
                     dueDateMillis = RiyadhDate(2025, 12, 20).toStartOfDayMillis(),
                     paidDateMillis = RiyadhDate(2025, 12, 20).toStartOfDayMillis(),
                     status = PaymentStatus.PAID.name,
-                    paymentMethod = PaymentMethod.CASH.name
+                    paymentMethod = PaymentMethod.CASH.name,
+                    sourceSystem = ReceiptProvenance.SOURCE_ADVANCE_RENT_CREDIT
                 )
             )
             db.paymentCollectionDao().insertCollection(

@@ -65,13 +65,16 @@ import com.example.data.local.UnitStatus
 import com.example.data.local.UserAccountEntity
 import com.example.data.local.toDomain
 import com.example.domain.payments.BalanceResolutionResult
+import com.example.domain.payments.ClaimBalanceResult
 import com.example.domain.payments.ClaimObligationGroup
 import com.example.domain.payments.CollectionAllocationStatus
 import com.example.domain.payments.InstallmentApprovalState
+import com.example.domain.payments.InstallmentBalanceResult
 import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.InstallmentStatusAutoUpdater
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.OverpaymentHandlingPolicy
+import com.example.domain.payments.PaymentBondClassifier
 import com.example.domain.payments.PaymentClaimBalanceResolver
 import com.example.domain.payments.PaymentSequenceInfo
 import com.example.domain.payments.PaymentSequenceResolution
@@ -114,6 +117,7 @@ import com.example.utils.ReportExporter
 import com.example.ui.screens.CancelClaimFeedbackBus
 import com.example.ui.screens.PaymentReversalFeedbackBus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -127,6 +131,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -145,6 +150,7 @@ import java.util.Calendar
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class HeroPeriodKind {
     WEEKLY,
@@ -327,37 +333,52 @@ object HeroDashboardStatsCalculator {
         return start to end
     }
 
-    fun computePeriodStats(
-        period: HeroPeriodKind,
-        payments: List<PaymentEntity>,
-        collections: List<PaymentCollectionTransactionEntity> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis(),
-        timeZone: TimeZone = TimeZone.getDefault(),
-        installments: List<ScheduledInstallmentEntity> = emptyList(),
-        balanceResolution: BalanceResolutionResult? = null
-    ): HeroPeriodStats {
-        val dedupPayments = deduplicatePayments(payments)
-        val dedupCollections = deduplicateCollections(collections)
-        val distinctInstallments = installments.distinctBy {
-            it.installmentKey.ifBlank { "id:${it.id}" }
+    private data class OperatingOpenClaim(
+        val payment: PaymentEntity,
+        val remainingDisplay: Double
+    )
+
+    private fun extractOperatingOpenClaims(
+        resolvedBalances: BalanceResolutionResult,
+        instById: Map<Long, ScheduledInstallmentEntity>,
+        legacyPaymentIdToInst: Map<Long, ScheduledInstallmentEntity>
+    ): List<OperatingOpenClaim> {
+        val result = ArrayList<OperatingOpenClaim>()
+        resolvedBalances.claimBalances.forEach { cb ->
+            val payment = cb.payment
+            if (!payment.isUnpaidOpen || payment.statusEnum == PaymentStatus.REVERSED) return@forEach
+            if (!cb.isCanonical || cb.isDisplayOnlyConflict) return@forEach
+            if (cb.obligationGroup == ClaimObligationGroup.REVERSED_OR_CANCELLED) return@forEach
+            val linkedInst = cb.linkedInstallmentId?.let { instById[it] }
+                ?: legacyPaymentIdToInst[payment.id]
+            if (linkedInst != null && (linkedInst.status == InstallmentStatus.CANCELLED.name ||
+                    linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name)
+            ) {
+                return@forEach
+            }
+            val effectiveCategory = ReportsAnalyticsEngine.resolveBaseCategoryForPayment(payment, instById)
+            if (!ReportsAnalyticsEngine.isOperatingRevenueCategory(effectiveCategory)) {
+                return@forEach
+            }
+            val effectiveUnpaid = MoneyHalala.toDisplayDouble(cb.effectiveRemainingHalalas)
+            if (effectiveUnpaid > 0.004) {
+                result.add(OperatingOpenClaim(payment = payment, remainingDisplay = effectiveUnpaid))
+            }
         }
-        val instById = distinctInstallments.associateBy { it.id }
-        val instByKey = distinctInstallments.associateBy { it.installmentKey }
-        val resolvedBalances = balanceResolution ?: PaymentClaimBalanceResolver.resolve(
-            installments = distinctInstallments,
-            payments = dedupPayments,
-            transactions = dedupCollections
-        )
+        return result
+    }
 
-        val collectionIndex = ReportsAnalyticsEngine.buildCollectionReconciliationIndex(
-            dedupPaymentsAll = dedupPayments,
-            dedupCollectionsAll = dedupCollections,
-            instById = instById,
-            instByKey = instByKey
-        )
-        val dedupAllUnlinked = collectionIndex.effectiveUnlinkedCollections
-        val reallocatedHalalasByPaymentId = collectionIndex.reallocatedLegacyHalalasByPaymentId
-
+    private fun computePeriodStatsPrepared(
+        period: HeroPeriodKind,
+        paidPayments: List<PaymentEntity>,
+        dedupAllUnlinked: List<PaymentCollectionTransactionEntity>,
+        reallocatedHalalasByPaymentId: Map<Long, Long>,
+        instById: Map<Long, ScheduledInstallmentEntity>,
+        instByKey: Map<String, ScheduledInstallmentEntity>,
+        operatingOpenClaims: List<OperatingOpenClaim>,
+        nowMillis: Long,
+        timeZone: TimeZone
+    ): HeroPeriodStats {
         val (periodStart, periodEnd) = when (period) {
             HeroPeriodKind.WEEKLY -> weekBounds(nowMillis, timeZone)
             HeroPeriodKind.MONTHLY -> monthBounds(nowMillis, timeZone)
@@ -381,7 +402,7 @@ object HeroDashboardStatsCalculator {
         }
 
         val cashFlow = ReportsAnalyticsEngine.computeCashFlowSummary(
-            paidPayments = dedupPayments.filter { it.statusEnum == PaymentStatus.PAID },
+            paidPayments = paidPayments,
             unlinkedCollections = dedupAllUnlinked,
             reallocatedHalalasByPaymentId = reallocatedHalalasByPaymentId,
             instById = instById,
@@ -389,28 +410,12 @@ object HeroDashboardStatsCalculator {
             bucketIndexResolver = ::findBucketIndex
         )
 
-        resolvedBalances.claimBalances.forEach { cb ->
-            val payment = cb.payment
-            if (!payment.isUnpaidOpen || payment.statusEnum == PaymentStatus.REVERSED) return@forEach
-            if (!cb.isCanonical || cb.isDisplayOnlyConflict) return@forEach
-            if (cb.obligationGroup == ClaimObligationGroup.REVERSED_OR_CANCELLED) return@forEach
-            val linkedInst = cb.linkedInstallmentId?.let { instById[it] }
-                ?: distinctInstallments.firstOrNull { it.legacyPaymentId == payment.id }
-            if (linkedInst != null && (linkedInst.status == InstallmentStatus.CANCELLED.name ||
-                    linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name)
-            ) {
-                return@forEach
-            }
-            val effectiveCategory = ReportsAnalyticsEngine.resolveBaseCategoryForPayment(payment, instById)
-            if (!ReportsAnalyticsEngine.isOperatingRevenueCategory(effectiveCategory)) {
-                return@forEach
-            }
-            val effectiveUnpaid = MoneyHalala.toDisplayDouble(cb.effectiveRemainingHalalas)
-            val bIdx = findBucketIndex(payment.dueDateMillis)
-            if (bIdx >= 0 && effectiveUnpaid > 0.004) {
-                totalPending += effectiveUnpaid
+        operatingOpenClaims.forEach { claim ->
+            val bIdx = findBucketIndex(claim.payment.dueDateMillis)
+            if (bIdx >= 0) {
+                totalPending += claim.remainingDisplay
                 dueCount++
-                bucketPending[bIdx] += effectiveUnpaid
+                bucketPending[bIdx] += claim.remainingDisplay
                 bucketDueCount[bIdx]++
             }
         }
@@ -450,6 +455,59 @@ object HeroDashboardStatsCalculator {
         )
     }
 
+    fun computePeriodStats(
+        period: HeroPeriodKind,
+        payments: List<PaymentEntity>,
+        collections: List<PaymentCollectionTransactionEntity> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault(),
+        installments: List<ScheduledInstallmentEntity> = emptyList(),
+        balanceResolution: BalanceResolutionResult? = null
+    ): HeroPeriodStats {
+        val dedupPayments = deduplicatePayments(payments)
+        val dedupCollections = deduplicateCollections(collections)
+        val distinctInstallments = installments.distinctBy {
+            it.installmentKey.ifBlank { "id:${it.id}" }
+        }
+        val instById = distinctInstallments.associateBy { it.id }
+        val instByKey = distinctInstallments.associateBy { it.installmentKey }
+        val legacyPaymentIdToInst = HashMap<Long, ScheduledInstallmentEntity>(distinctInstallments.size)
+        for (inst in distinctInstallments) {
+            val legacyId = inst.legacyPaymentId ?: continue
+            legacyPaymentIdToInst.putIfAbsent(legacyId, inst)
+        }
+        val resolvedBalances = balanceResolution ?: PaymentClaimBalanceResolver.resolve(
+            installments = distinctInstallments,
+            payments = dedupPayments,
+            transactions = dedupCollections
+        )
+
+        val collectionIndex = ReportsAnalyticsEngine.buildCollectionReconciliationIndex(
+            dedupPaymentsAll = dedupPayments,
+            dedupCollectionsAll = dedupCollections,
+            instById = instById,
+            instByKey = instByKey
+        )
+        val paidPayments = dedupPayments.filter { it.statusEnum == PaymentStatus.PAID }
+        val operatingOpenClaims = extractOperatingOpenClaims(
+            resolvedBalances = resolvedBalances,
+            instById = instById,
+            legacyPaymentIdToInst = legacyPaymentIdToInst
+        )
+
+        return computePeriodStatsPrepared(
+            period = period,
+            paidPayments = paidPayments,
+            dedupAllUnlinked = collectionIndex.effectiveUnlinkedCollections,
+            reallocatedHalalasByPaymentId = collectionIndex.reallocatedLegacyHalalasByPaymentId,
+            instById = instById,
+            instByKey = instByKey,
+            operatingOpenClaims = operatingOpenClaims,
+            nowMillis = nowMillis,
+            timeZone = timeZone
+        )
+    }
+
     fun computePortfolioSummary(
         payments: List<PaymentEntity>,
         collections: List<PaymentCollectionTransactionEntity> = emptyList(),
@@ -465,6 +523,11 @@ object HeroDashboardStatsCalculator {
         }
         val instById = distinctInstallments.associateBy { it.id }
         val instByKey = distinctInstallments.associateBy { it.installmentKey }
+        val legacyPaymentIdToInst = HashMap<Long, ScheduledInstallmentEntity>(distinctInstallments.size)
+        for (inst in distinctInstallments) {
+            val legacyId = inst.legacyPaymentId ?: continue
+            legacyPaymentIdToInst.putIfAbsent(legacyId, inst)
+        }
         val resolvedBalances = balanceResolution ?: PaymentClaimBalanceResolver.resolve(
             installments = distinctInstallments,
             payments = dedupPayments,
@@ -479,10 +542,6 @@ object HeroDashboardStatsCalculator {
         )
         val dedupAllUnlinked = collectionIndex.effectiveUnlinkedCollections
         val reallocatedHalalasByPaymentId = collectionIndex.reallocatedLegacyHalalasByPaymentId
-
-        val weekStats = computePeriodStats(HeroPeriodKind.WEEKLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments, resolvedBalances)
-        val monthStats = computePeriodStats(HeroPeriodKind.MONTHLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments, resolvedBalances)
-        val yearStats = computePeriodStats(HeroPeriodKind.YEARLY, dedupPayments, dedupAllUnlinked, nowMillis, timeZone, distinctInstallments, resolvedBalances)
 
         val todayRiyadh = RiyadhDate.fromEpochMillis(nowMillis)
         fun isEffectivelyOverdue(payment: PaymentEntity): Boolean =
@@ -504,6 +563,7 @@ object HeroDashboardStatsCalculator {
         var overdueCount = 0
         var securityDepositsPending = 0.0
         var advancePending = 0.0
+        val operatingOpenClaims = ArrayList<OperatingOpenClaim>()
 
         resolvedBalances.claimBalances.forEach { cb ->
             val p = cb.payment
@@ -511,7 +571,7 @@ object HeroDashboardStatsCalculator {
             if (!cb.isCanonical || cb.isDisplayOnlyConflict) return@forEach
             if (cb.obligationGroup == ClaimObligationGroup.REVERSED_OR_CANCELLED) return@forEach
             val linkedInst = cb.linkedInstallmentId?.let { instById[it] }
-                ?: distinctInstallments.firstOrNull { it.legacyPaymentId == p.id }
+                ?: legacyPaymentIdToInst[p.id]
             if (linkedInst != null && (linkedInst.status == InstallmentStatus.CANCELLED.name ||
                     linkedInst.approvalState == InstallmentApprovalState.PENDING_REVIEW.name)
             ) {
@@ -528,6 +588,7 @@ object HeroDashboardStatsCalculator {
                 }
                 return@forEach
             }
+            operatingOpenClaims.add(OperatingOpenClaim(payment = p, remainingDisplay = effectiveAmt))
             if (isEffectivelyOverdue(p)) {
                 totalOverdue += effectiveAmt
                 overdueCount++
@@ -535,6 +596,40 @@ object HeroDashboardStatsCalculator {
                 totalPending += effectiveAmt
             }
         }
+
+        val weekStats = computePeriodStatsPrepared(
+            period = HeroPeriodKind.WEEKLY,
+            paidPayments = paidPayments,
+            dedupAllUnlinked = dedupAllUnlinked,
+            reallocatedHalalasByPaymentId = reallocatedHalalasByPaymentId,
+            instById = instById,
+            instByKey = instByKey,
+            operatingOpenClaims = operatingOpenClaims,
+            nowMillis = nowMillis,
+            timeZone = timeZone
+        )
+        val monthStats = computePeriodStatsPrepared(
+            period = HeroPeriodKind.MONTHLY,
+            paidPayments = paidPayments,
+            dedupAllUnlinked = dedupAllUnlinked,
+            reallocatedHalalasByPaymentId = reallocatedHalalasByPaymentId,
+            instById = instById,
+            instByKey = instByKey,
+            operatingOpenClaims = operatingOpenClaims,
+            nowMillis = nowMillis,
+            timeZone = timeZone
+        )
+        val yearStats = computePeriodStatsPrepared(
+            period = HeroPeriodKind.YEARLY,
+            paidPayments = paidPayments,
+            dedupAllUnlinked = dedupAllUnlinked,
+            reallocatedHalalasByPaymentId = reallocatedHalalasByPaymentId,
+            instById = instById,
+            instByKey = instByKey,
+            operatingOpenClaims = operatingOpenClaims,
+            nowMillis = nowMillis,
+            timeZone = timeZone
+        )
 
         val pendingReviewExpected = distinctInstallments
             .filter {
@@ -670,7 +765,12 @@ data class DashboardMetrics(
     val unallocatedCollected: Double = 0.0,
     val pendingReviewExpected: Double = 0.0,
     val securityDepositsPending: Double = 0.0,
-    val advancePending: Double = 0.0
+    val advancePending: Double = 0.0,
+    val heroWeekStats: HeroPeriodStats? = null,
+    val heroMonthStats: HeroPeriodStats? = null,
+    val heroYearStats: HeroPeriodStats? = null,
+    val heroStatsLocalDateIso: String = "",
+    val heroStatsTimeZoneId: String = ""
 )
 
 data class ExportedFileInfo(
@@ -797,7 +897,10 @@ data class MainUiState(
         collectionSequenceById = emptyMap(),
         tenantProgressById = emptyMap()
     ),
-    val balanceResolution: BalanceResolutionResult? = null
+    val balanceResolution: BalanceResolutionResult? = null,
+    val tenantScheduleProgressById: Map<Long, Pair<Int, Int>> = emptyMap(),
+    val activeLegalCountByTenantId: Map<Long, Int> = emptyMap(),
+    val hasPrecomputedTenantProgress: Boolean = false
 ) {
     fun isCollectibleOpenClaim(payment: PaymentEntity): Boolean =
         balanceResolution?.isCollectibleOpenClaim(payment) ?: payment.isUnpaidOpen
@@ -1115,7 +1218,7 @@ class MainViewModel private constructor(
                         database = database,
                         scheduleMidnightAlarm = true,
                         ensurePeriodicWork = true,
-                        forceRefresh = true
+                        forceRefresh = false
                     )
                     repository.seedDefaultTemplatesIfEmpty(initialSecurity.settings.languageCode)
                     repository.seedDefaultContactExportTemplateIfEmpty(initialSecurity.settings.languageCode)
@@ -1123,6 +1226,8 @@ class MainViewModel private constructor(
                         LocalNotificationScheduler.syncAndDispatch(
                             context = app,
                             triggerSource = "app_init",
+                            database = database,
+                            settingsStore = settingsStore,
                             skipTimeStatusRefresh = true
                         )
                     }
@@ -1234,19 +1339,119 @@ class MainViewModel private constructor(
         triggerSource: String = "mutation"
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val app = getApplication<Application>()
-            if (cancelPrefixes.isNotEmpty()) {
-                LocalNotificationScheduler.cancelNotificationsForPrefixes(
+            try {
+                if (!database.isOpen) return@launch
+                val app = getApplication<Application>()
+                if (cancelPrefixes.isNotEmpty()) {
+                    LocalNotificationScheduler.cancelNotificationsForPrefixes(
+                        context = app,
+                        prefixes = cancelPrefixes,
+                        database = database
+                    )
+                }
+                if (!database.isOpen) return@launch
+                LocalNotificationScheduler.syncAndDispatch(
                     context = app,
-                    prefixes = cancelPrefixes,
-                    database = database
+                    triggerSource = triggerSource,
+                    database = database,
+                    settingsStore = settingsStore,
+                    skipTimeStatusRefresh = true
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: IllegalStateException) {
+                // Database connection pool closed concurrently during recovery or ViewModel teardown.
             }
-            LocalNotificationScheduler.syncAndDispatch(
-                context = app,
-                triggerSource = triggerSource
-            )
         }
+    }
+
+    val notificationLogsState: StateFlow<List<NotificationLogEntity>> = repository.notificationLogs
+        .catch { emit(emptyList()) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList()
+        )
+
+    @VisibleForTesting
+    internal val financialRecomputeCountForTest = AtomicInteger(0)
+
+    private fun buildTenantScheduleProgressMap(
+        installments: List<ScheduledInstallmentEntity>,
+        balanceResolution: BalanceResolutionResult
+    ): Map<Long, Pair<Int, Int>> {
+        val rentInstByTenant = HashMap<Long, MutableList<InstallmentBalanceResult>>()
+        for (ib in balanceResolution.rentInstallmentBalances) {
+            if (!ib.isCancelled) {
+                val tid = ib.installment.tenantId ?: continue
+                rentInstByTenant.getOrPut(tid) { ArrayList() }.add(ib)
+            }
+        }
+        val result = HashMap<Long, Pair<Int, Int>>()
+        for ((tid, list) in rentInstByTenant) {
+            if (list.isNotEmpty()) {
+                val paid = list.count { ib ->
+                    !ib.isPendingReview &&
+                        ib.expectedHalalas > 0L &&
+                        ib.effectiveCollectedHalalas >= ib.expectedHalalas &&
+                        ib.remainingHalalas == 0L
+                }
+                result[tid] = paid to list.size
+            }
+        }
+
+        val claimsByTenant = HashMap<Long, MutableList<ClaimBalanceResult>>()
+        for (cb in balanceResolution.claimBalances) {
+            val tid = cb.payment.tenantId ?: continue
+            if (tid in result) continue
+            if (cb.payment.categoryEnum == PaymentCategory.RENT &&
+                cb.obligationGroup != ClaimObligationGroup.REVERSED_OR_CANCELLED &&
+                !cb.isDisplayOnlyConflict
+            ) {
+                claimsByTenant.getOrPut(tid) { ArrayList() }.add(cb)
+            }
+        }
+        if (claimsByTenant.isNotEmpty()) {
+            val instByIdByTenant = HashMap<Long, HashMap<Long, ScheduledInstallmentEntity>>()
+            for (inst in installments) {
+                val tid = inst.tenantId ?: continue
+                if (inst.id > 0L && tid in claimsByTenant) {
+                    instByIdByTenant.getOrPut(tid) { HashMap() }[inst.id] = inst
+                }
+            }
+            for ((tid, claims) in claimsByTenant) {
+                val tInstById = instByIdByTenant[tid] ?: emptyMap()
+                val seenLinkedInstallments = HashSet<Long>()
+                val legacyClaims = claims.filter { cb ->
+                    val p = cb.payment
+                    val notCancelledInst = cb.linkedInstallmentId?.let {
+                        balanceResolution.installmentBalanceFor(it)?.isCancelled == true
+                    } != true
+                    notCancelledInst &&
+                        PaymentBondClassifier.classifyPayment(
+                            payment = p,
+                            installmentsById = tInstById
+                        ).isContractInstallment
+                }.filter { cb ->
+                    val instId = cb.linkedInstallmentId
+                    if (instId != null && instId > 0L) seenLinkedInstallments.add(instId) else true
+                }
+                if (legacyClaims.isNotEmpty()) {
+                    val paid = legacyClaims.count { cb ->
+                        val isPendingReview = cb.linkedInstallmentId?.let {
+                            balanceResolution.installmentBalanceFor(it)?.isPendingReview == true
+                        } ?: false
+                        !isPendingReview &&
+                            cb.effectiveExpectedHalalas > 0L &&
+                            cb.effectiveCollectedHalalas >= cb.effectiveExpectedHalalas &&
+                            cb.effectiveRemainingHalalas == 0L
+                    }
+                    result[tid] = paid to legacyClaims.size
+                }
+            }
+        }
+        return result
     }
 
     private data class MigrationDataQuint(
@@ -1277,48 +1482,44 @@ class MainViewModel private constructor(
         )
     }
 
-    private data class ExtraDataHex(
-        val tasks: List<TaskEventEntity>,
-        val templates: List<CommunicationTemplateEntity>,
-        val contactExportTemplates: List<ContactExportTemplateEntity>,
-        val users: List<UserAccountEntity>,
-        val leads: List<MarketingLeadEntity>,
-        val notificationLogs: List<NotificationLogEntity>,
-        val migration: MigrationDataQuint,
-        val legalActions: List<LegalActionEntity>,
-        val legalActionEvents: List<LegalActionEventEntity>
-    )
-
-    private val extraBaseFlow = combine(
+    private val nonFinancialBaseFlow = combine(
         repository.tasks,
         repository.communicationTemplates,
+        repository.contactExportTemplates,
         repository.userAccounts,
-        repository.marketingLeads,
-        repository.notificationLogs
-    ) { tasks, templates, users, leads, logs ->
-        listOf(tasks, templates, users, leads, logs)
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private val extraDataFlow = combine(
-        extraBaseFlow,
-        migrationDataFlow,
-        repository.legalActions,
-        repository.legalActionEvents,
-        repository.contactExportTemplates
-    ) { base, migration, legalActions, legalActionEvents, contactExportTemplates ->
-        ExtraDataHex(
-            tasks = base[0] as List<TaskEventEntity>,
-            templates = base[1] as List<CommunicationTemplateEntity>,
+        repository.marketingOffers
+    ) { tasks, templates, contactExportTemplates, users, offers ->
+        NonFinancialBaseTuple(
+            tasks = tasks,
+            templates = templates,
             contactExportTemplates = contactExportTemplates,
-            users = base[2] as List<UserAccountEntity>,
-            leads = base[3] as List<MarketingLeadEntity>,
-            notificationLogs = base[4] as List<NotificationLogEntity>,
-            migration = migration,
-            legalActions = legalActions,
-            legalActionEvents = legalActionEvents
+            users = users,
+            marketingOffers = offers
         )
     }
+
+    private val nonFinancialDataFlow = combine(
+        nonFinancialBaseFlow,
+        repository.marketingLeads,
+        repository.legalActionEvents,
+        migrationDataFlow
+    ) { base, leads, legalActionEvents, migration ->
+        NonFinancialBundle(
+            marketingOffers = base.marketingOffers,
+            marketingLeads = leads,
+            tasks = base.tasks,
+            communicationTemplates = base.templates,
+            contactExportTemplates = base.contactExportTemplates,
+            userAccounts = base.users,
+            leaseGroups = migration.leaseGroups,
+            leaseGroupUnits = migration.leaseGroupUnits,
+            personUnitRoles = migration.personUnitRoles,
+            importedAttachments = migration.importedAttachments,
+            importBatches = migration.importBatches,
+            activeDrafts = migration.activeDrafts,
+            legalActionEvents = legalActionEvents
+        )
+    }.distinctUntilChanged()
 
     private data class ScheduleDataQuad(
         val paymentSchedules: List<PaymentScheduleEntity>,
@@ -1341,10 +1542,205 @@ class MainViewModel private constructor(
         )
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private val portfolioCoreBaseFlow = combine(
+        repository.properties,
+        repository.units,
+        repository.tenants,
+        repository.customSchedules,
+        repository.payments,
+        repository.expenses
+    ) { values ->
+        PortfolioCoreBase(
+            properties = values[0] as List<PropertyEntity>,
+            units = values[1] as List<UnitEntity>,
+            tenants = values[2] as List<TenantEntity>,
+            customSchedules = values[3] as List<CustomScheduleItemEntity>,
+            payments = values[4] as List<PaymentEntity>,
+            expenses = values[5] as List<ExpenseEntity>
+        )
+    }
+
+    private val dayClockKeyFlow = TimeStatusRefreshHelper.refreshStateFlow
+        .map { snapshot ->
+            val dateIso = snapshot.localDateIso.ifBlank { RiyadhDate.today().toIsoDate() }
+            val tzId = snapshot.timeZoneId.ifBlank { TimeZone.getDefault().id }
+            "$dateIso|$tzId"
+        }
+        .distinctUntilChanged()
+
+    private val financialInputsFlow = combine(
+        portfolioCoreBaseFlow,
+        scheduleDataFlow,
+        repository.legalActions,
+        dayClockKeyFlow
+    ) { core, v14Schedules, legalActions, dayClockKey ->
+        FinancialInputsBundle(
+            properties = core.properties,
+            units = core.units,
+            tenants = core.tenants,
+            customSchedules = core.customSchedules,
+            payments = core.payments,
+            expenses = core.expenses,
+            paymentSchedules = v14Schedules.paymentSchedules,
+            scheduledInstallments = v14Schedules.scheduledInstallments,
+            paymentCollectionTransactions = v14Schedules.paymentCollectionTransactions,
+            contractScheduleAuditLogs = v14Schedules.contractScheduleAuditLogs,
+            legalActions = legalActions,
+            dayClockKey = dayClockKey
+        )
+    }.distinctUntilChanged().conflate()
+
+    private val financialComputedFlow = financialInputsFlow
+        .map { inputs ->
+            financialRecomputeCountForTest.incrementAndGet()
+            val properties = inputs.properties
+            val units = inputs.units
+            val tenants = inputs.tenants
+            val customSchedules = inputs.customSchedules
+            val payments = inputs.payments
+            val expenses = inputs.expenses
+
+            val totalUnits = units.size
+            val occupiedUnits = units.count { it.statusEnum == UnitStatus.OCCUPIED }
+            val vacantUnits = units.count { it.statusEnum == UnitStatus.VACANT }
+            val maintenanceUnits = units.count { it.statusEnum == UnitStatus.MAINTENANCE }
+            val notEligibleUnits = units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }
+            val leasableUnits = (totalUnits - notEligibleUnits).coerceAtLeast(0)
+            val occupancyRate = if (leasableUnits > 0) {
+                (occupiedUnits.toFloat() / leasableUnits.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+
+            val now = System.currentTimeMillis()
+            val timeZone = TimeZone.getDefault()
+            val todayRiyadh = RiyadhDate.fromEpochMillis(now)
+            val (monthStartMillis, nextMonthStartMillis) = HeroDashboardStatsCalculator.monthBounds(now, timeZone)
+            val balanceResolution = PaymentClaimBalanceResolver.resolve(
+                installments = inputs.scheduledInstallments,
+                payments = payments,
+                transactions = inputs.paymentCollectionTransactions,
+                legalActions = inputs.legalActions,
+                auditLogs = inputs.contractScheduleAuditLogs
+            )
+            val portfolioSummary = HeroDashboardStatsCalculator.computePortfolioSummary(
+                payments = payments,
+                collections = inputs.paymentCollectionTransactions,
+                nowMillis = now,
+                timeZone = timeZone,
+                installments = inputs.scheduledInstallments,
+                balanceResolution = balanceResolution
+            )
+
+            val paidExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
+            val pendingExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PENDING }.sumOf { it.amount }
+            val totalExpenses = expenses.sumOf { it.amount }
+            val monthlyExpenses = expenses
+                .filter { it.dateMillis in monthStartMillis until nextMonthStartMillis }
+                .sumOf { it.amount }
+
+            val thirtyDaysMillis = 30L * 86_400_000L
+            val activeTenants = tenants.filter { it.isActive }
+            val expiringSoonCount = activeTenants.count {
+                it.leaseEndMillis >= now && (it.leaseEndMillis - now) <= thirtyDaysMillis
+            }
+            val expiredCount = tenants.count { !it.isActive || it.leaseEndMillis < now }
+            val pendingExpensesCount = expenses.count { it.statusEnum == ExpenseStatus.PENDING }
+
+            val baseMetrics = DashboardMetrics(
+                totalProperties = properties.size,
+                totalUnits = totalUnits,
+                leasableUnits = leasableUnits,
+                occupiedUnits = occupiedUnits,
+                vacantUnits = vacantUnits,
+                maintenanceUnits = maintenanceUnits,
+                notEligibleUnits = notEligibleUnits,
+                occupancyRate = occupancyRate,
+                totalCollected = portfolioSummary.totalCollected,
+                totalPending = portfolioSummary.totalPending,
+                totalOverdue = portfolioSummary.totalOverdue,
+                monthlyCollected = portfolioSummary.monthStats.collectedTotal,
+                monthlyDueOrOverdue = portfolioSummary.monthStats.pendingAmount,
+                weeklyCollected = portfolioSummary.weekStats.collectedTotal,
+                weeklyDueOrOverdue = portfolioSummary.weekStats.pendingAmount,
+                yearlyCollected = portfolioSummary.yearStats.collectedTotal,
+                yearlyDueOrOverdue = portfolioSummary.yearStats.pendingAmount,
+                totalExpenses = totalExpenses,
+                monthlyExpenses = monthlyExpenses,
+                pendingExpenses = pendingExpenses,
+                netProfit = portfolioSummary.operatingRevenueCollected - paidExpenses,
+                expectedTotalCollections = portfolioSummary.totalPending + portfolioSummary.totalOverdue,
+                totalBrokerageFees = portfolioSummary.totalBrokerageFees,
+                totalCancellationFees = portfolioSummary.totalCancellationFees,
+                activeTenantsCount = activeTenants.size,
+                expiringSoonContractsCount = expiringSoonCount,
+                expiredContractsCount = expiredCount,
+                overduePaymentsCount = portfolioSummary.overdueCount,
+                notificationsBadgeCount = 0,
+                rentCollectedTotal = portfolioSummary.rentCollectedTotal,
+                operatingRevenueCollected = portfolioSummary.operatingRevenueCollected,
+                securityDepositsCollected = portfolioSummary.securityDepositsCollected,
+                advanceCollected = portfolioSummary.advanceCollected,
+                otherFeesCollected = portfolioSummary.otherFeesCollected,
+                unallocatedCollected = portfolioSummary.unallocatedCollected,
+                pendingReviewExpected = portfolioSummary.pendingReviewExpected,
+                securityDepositsPending = portfolioSummary.securityDepositsPending,
+                advancePending = portfolioSummary.advancePending,
+                heroWeekStats = portfolioSummary.weekStats,
+                heroMonthStats = portfolioSummary.monthStats,
+                heroYearStats = portfolioSummary.yearStats,
+                heroStatsLocalDateIso = todayRiyadh.toIsoDate(),
+                heroStatsTimeZoneId = timeZone.id
+            )
+
+            val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(
+                installments = inputs.scheduledInstallments.map { it.toDomain() },
+                transactions = inputs.paymentCollectionTransactions.map { it.toDomain() },
+                today = todayRiyadh
+            )
+            val paymentSequenceResolution = PaymentSequenceResolver.resolve(
+                payments = payments,
+                schedules = inputs.paymentSchedules,
+                installments = inputs.scheduledInstallments,
+                collections = inputs.paymentCollectionTransactions,
+                customSchedules = customSchedules
+            )
+            val tenantScheduleProgressById = buildTenantScheduleProgressMap(
+                installments = inputs.scheduledInstallments,
+                balanceResolution = balanceResolution
+            )
+            val activeLegalCountByTenantId = HashMap<Long, Int>()
+            for (action in inputs.legalActions) {
+                val tid = action.tenantId ?: continue
+                if (!action.isClosed) {
+                    activeLegalCountByTenantId[tid] = (activeLegalCountByTenantId[tid] ?: 0) + 1
+                }
+            }
+
+            FinancialComputedBundle(
+                inputs = inputs,
+                nowMillis = now,
+                vacantUnits = vacantUnits,
+                maintenanceUnits = maintenanceUnits,
+                overdueCount = portfolioSummary.overdueCount,
+                expiringSoonCount = expiringSoonCount,
+                pendingExpensesCount = pendingExpensesCount,
+                baseMetrics = baseMetrics,
+                portfolioCollectionMetrics = portfolioCollectionMetrics,
+                paymentSequenceResolution = paymentSequenceResolution,
+                balanceResolution = balanceResolution,
+                tenantScheduleProgressById = tenantScheduleProgressById,
+                activeLegalCountByTenantId = activeLegalCountByTenantId
+            )
+        }
+        .flowOn(Dispatchers.Default)
+
     private data class ExtendedUiControl(
         val exporting: Boolean,
         val installmentOpState: InstallmentOperationState,
-        val refreshTag: String,
+        val unlocked: Boolean,
+        val pinError: String?,
         val lockoutRemainingMillis: Long,
         val pinOpError: String?
     )
@@ -1352,73 +1748,28 @@ class MainViewModel private constructor(
     private val uiControlFlow = combine(
         _isExporting,
         _installmentOperationState,
-        TimeStatusRefreshHelper.refreshStateFlow,
-        _pinLockoutRemainingMillis,
-        _pinOperationError
-    ) { exporting, operationState, refreshSnapshot, lockoutRemainingMs, pinOpError ->
-        ExtendedUiControl(
-            exporting = exporting,
-            installmentOpState = operationState,
-            refreshTag = "${refreshSnapshot.sequence}:${refreshSnapshot.localDateIso}:${refreshSnapshot.timeZoneId}",
-            lockoutRemainingMillis = lockoutRemainingMs,
-            pinOpError = pinOpError
-        )
-    }
-
-    private val coreDataFlow = combine(
-        repository.properties,
-        repository.units,
-        repository.tenants,
-        repository.customSchedules,
-        repository.payments,
-        repository.expenses,
-        repository.marketingOffers,
-        extraDataFlow,
-        scheduleDataFlow
-    ) { values ->
-        val extra = values[7] as ExtraDataHex
-        val v14Schedules = values[8] as ScheduleDataQuad
-        @Suppress("UNCHECKED_CAST")
-        CoreDataBundle(
-            properties = values[0] as List<PropertyEntity>,
-            units = values[1] as List<UnitEntity>,
-            tenants = values[2] as List<TenantEntity>,
-            customSchedules = values[3] as List<CustomScheduleItemEntity>,
-            payments = values[4] as List<PaymentEntity>,
-            expenses = values[5] as List<ExpenseEntity>,
-            marketingOffers = values[6] as List<MarketingOfferEntity>,
-            marketingLeads = extra.leads,
-            tasks = extra.tasks,
-            communicationTemplates = extra.templates,
-            contactExportTemplates = extra.contactExportTemplates,
-            userAccounts = extra.users,
-            notificationLogs = extra.notificationLogs,
-            leaseGroups = extra.migration.leaseGroups,
-            leaseGroupUnits = extra.migration.leaseGroupUnits,
-            personUnitRoles = extra.migration.personUnitRoles,
-            importedAttachments = extra.migration.importedAttachments,
-            importBatches = extra.migration.importBatches,
-            activeDrafts = extra.migration.activeDrafts,
-            legalActions = extra.legalActions,
-            legalActionEvents = extra.legalActionEvents,
-            paymentSchedules = v14Schedules.paymentSchedules,
-            scheduledInstallments = v14Schedules.scheduledInstallments,
-            paymentCollectionTransactions = v14Schedules.paymentCollectionTransactions,
-            contractScheduleAuditLogs = v14Schedules.contractScheduleAuditLogs
-        )
-    }
-
-    val uiState: StateFlow<MainUiState> = combine(
-        coreDataFlow,
-        repository.securityState,
         _isUnlocked,
         _pinError,
+        _pinLockoutRemainingMillis
+    ) { exporting, operationState, unlocked, pinError, lockoutRemainingMs ->
+        Triple(exporting, operationState, Triple(unlocked, pinError, lockoutRemainingMs))
+    }.combine(_pinOperationError) { triple, pinOpError ->
+        ExtendedUiControl(
+            exporting = triple.first,
+            installmentOpState = triple.second,
+            unlocked = triple.third.first,
+            pinError = triple.third.second,
+            lockoutRemainingMillis = triple.third.third,
+            pinOpError = pinOpError
+        )
+    }.distinctUntilChanged()
+
+    val uiState: StateFlow<MainUiState> = combine(
+        financialComputedFlow,
+        nonFinancialDataFlow,
+        repository.securityState,
         uiControlFlow
-    ) { bundle, securityLoad, unlocked, pinError, controls ->
-        val exporting = controls.exporting
-        val installmentOpState = controls.installmentOpState
-        val lockoutRemainingMs = controls.lockoutRemainingMillis
-        val pinOpError = controls.pinOpError
+    ) { fin, nonFin, securityLoad, controls ->
         val settings = when (securityLoad) {
             is SecuritySettingsLoadResult.Loaded -> securityLoad.settings
             is SecuritySettingsLoadResult.Error -> CompanySettings()
@@ -1441,11 +1792,11 @@ class MainViewModel private constructor(
                 securityLoad.pinEnabled || securityLoad.pinCredentialState != PinCredentialState.NONE
             is SecuritySettingsLoadResult.Error -> true
         }
-        val effectiveUnlocked = unlocked && !securityErrorFlag && !isPinBroken
+        val effectiveUnlocked = controls.unlocked && !securityErrorFlag && !isPinBroken
         val lockStatus = when {
             securityErrorFlag -> PinLockStatus.DATASTORE_READ_ERROR
             isPinBroken -> PinLockStatus.PIN_CREDENTIAL_MISSING_OR_CORRUPT
-            lockoutRemainingMs > 0L -> PinLockStatus.COOLDOWN_ACTIVE
+            controls.lockoutRemainingMillis > 0L -> PinLockStatus.COOLDOWN_ACTIVE
             else -> PinLockStatus.NONE
         }
         Formatters.configure(
@@ -1454,195 +1805,78 @@ class MainViewModel private constructor(
             languageCode = settings.languageCode
         )
 
-        val properties = bundle.properties
-        val units = bundle.units
-        val tenants = bundle.tenants
-        val customSchedules = bundle.customSchedules
-        val payments = bundle.payments
-        val expenses = bundle.expenses
-
-        val totalUnits = units.size
-        val occupiedUnits = units.count { it.statusEnum == UnitStatus.OCCUPIED }
-        val vacantUnits = units.count { it.statusEnum == UnitStatus.VACANT }
-        val maintenanceUnits = units.count { it.statusEnum == UnitStatus.MAINTENANCE }
-        val notEligibleUnits = units.count { it.statusEnum == UnitStatus.NOT_ELIGIBLE }
-        val leasableUnits = (totalUnits - notEligibleUnits).coerceAtLeast(0)
-        val occupancyRate = if (leasableUnits > 0) {
-            (occupiedUnits.toFloat() / leasableUnits.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-
-        val now = System.currentTimeMillis()
-        val todayRiyadh = RiyadhDate.fromEpochMillis(now)
-        val (monthStartMillis, nextMonthStartMillis) = HeroDashboardStatsCalculator.monthBounds(now)
-        val balanceResolution = PaymentClaimBalanceResolver.resolve(
-            installments = bundle.scheduledInstallments,
-            payments = payments,
-            transactions = bundle.paymentCollectionTransactions,
-            legalActions = bundle.legalActions,
-            auditLogs = bundle.contractScheduleAuditLogs
-        )
-        val portfolioSummary = HeroDashboardStatsCalculator.computePortfolioSummary(
-            payments = payments,
-            collections = bundle.paymentCollectionTransactions,
-            nowMillis = now,
-            installments = bundle.scheduledInstallments,
-            balanceResolution = balanceResolution
-        )
-        val dedupPayments = portfolioSummary.deduplicatedPayments
-
-        fun isSameMonth(millis: Long): Boolean =
-            millis in monthStartMillis until nextMonthStartMillis
-
-        val monthlyCollected = portfolioSummary.monthStats.collectedTotal
-        val monthlyDueOrOverdue = portfolioSummary.monthStats.pendingAmount
-        val weeklyCollected = portfolioSummary.weekStats.collectedTotal
-        val weeklyDueOrOverdue = portfolioSummary.weekStats.pendingAmount
-        val yearlyCollected = portfolioSummary.yearStats.collectedTotal
-        val yearlyDueOrOverdue = portfolioSummary.yearStats.pendingAmount
-
-        val paidExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PAID }.sumOf { it.amount }
-        val pendingExpenses = expenses.filter { it.statusEnum == ExpenseStatus.PENDING }.sumOf { it.amount }
-        val totalExpenses = expenses.sumOf { it.amount }
-        val monthlyExpenses = expenses
-            .filter { isSameMonth(it.dateMillis) }
-            .sumOf { it.amount }
-
-        val totalCollected = portfolioSummary.totalCollected
-        val totalPending = portfolioSummary.totalPending
-        val totalOverdue = portfolioSummary.totalOverdue
-
-        val thirtyDaysMillis = 30L * 86_400_000L
-        val activeTenants = tenants.filter { it.isActive }
-        val expiringSoonCount = activeTenants.count {
-            it.leaseEndMillis >= now && (it.leaseEndMillis - now) <= thirtyDaysMillis
-        }
-        val expiredCount = tenants.count { !it.isActive || it.leaseEndMillis < now }
-
-        val todayStartForBadge = com.example.notifications.NotificationPlanner.startOfDay(now)
+        val todayStartForBadge = com.example.notifications.NotificationPlanner.startOfDay(fin.nowMillis)
         val rentWindowEnd = todayStartForBadge + settings.rentReminderDaysBefore.coerceIn(1, 14) * 86_400_000L
         val taskWindowEnd = todayStartForBadge + 7 * 86_400_000L
-        val dueSoonPaymentsCount = balanceResolution.claimBalances.count { cb ->
+        val dueSoonPaymentsCount = fin.balanceResolution.claimBalances.count { cb ->
             val p = cb.payment
             p.statusEnum == PaymentStatus.PENDING &&
                 p.dueDateMillis in todayStartForBadge..rentWindowEnd &&
-                balanceResolution.isCollectibleOpenClaim(p)
+                fin.balanceResolution.isCollectibleOpenClaim(p)
         }
-        val dueTasksCount = bundle.tasks.count {
+        val dueTasksCount = nonFin.tasks.count {
             !it.isCompleted && it.dueDateMillis <= taskWindowEnd
         }
-        val pendingExpensesCount = expenses.count { it.statusEnum == ExpenseStatus.PENDING }
-        val notificationsBadgeCount = portfolioSummary.overdueCount +
+        val notificationsBadgeCount = fin.overdueCount +
             dueSoonPaymentsCount +
-            expiringSoonCount +
+            fin.expiringSoonCount +
             dueTasksCount +
-            pendingExpensesCount +
-            maintenanceUnits +
-            vacantUnits
+            fin.pendingExpensesCount +
+            fin.maintenanceUnits +
+            fin.vacantUnits
 
-        val metrics = DashboardMetrics(
-            totalProperties = properties.size,
-            totalUnits = totalUnits,
-            leasableUnits = leasableUnits,
-            occupiedUnits = occupiedUnits,
-            vacantUnits = vacantUnits,
-            maintenanceUnits = maintenanceUnits,
-            notEligibleUnits = notEligibleUnits,
-            occupancyRate = occupancyRate,
-            totalCollected = totalCollected,
-            totalPending = totalPending,
-            totalOverdue = totalOverdue,
-            monthlyCollected = monthlyCollected,
-            monthlyDueOrOverdue = monthlyDueOrOverdue,
-            weeklyCollected = weeklyCollected,
-            weeklyDueOrOverdue = weeklyDueOrOverdue,
-            yearlyCollected = yearlyCollected,
-            yearlyDueOrOverdue = yearlyDueOrOverdue,
-            totalExpenses = totalExpenses,
-            monthlyExpenses = monthlyExpenses,
-            pendingExpenses = pendingExpenses,
-            netProfit = portfolioSummary.operatingRevenueCollected - paidExpenses,
-            expectedTotalCollections = totalPending + totalOverdue,
-            totalBrokerageFees = portfolioSummary.totalBrokerageFees,
-            totalCancellationFees = portfolioSummary.totalCancellationFees,
-            activeTenantsCount = activeTenants.size,
-            expiringSoonContractsCount = expiringSoonCount,
-            expiredContractsCount = expiredCount,
-            overduePaymentsCount = portfolioSummary.overdueCount,
-            notificationsBadgeCount = notificationsBadgeCount,
-            rentCollectedTotal = portfolioSummary.rentCollectedTotal,
-            operatingRevenueCollected = portfolioSummary.operatingRevenueCollected,
-            securityDepositsCollected = portfolioSummary.securityDepositsCollected,
-            advanceCollected = portfolioSummary.advanceCollected,
-            otherFeesCollected = portfolioSummary.otherFeesCollected,
-            unallocatedCollected = portfolioSummary.unallocatedCollected,
-            pendingReviewExpected = portfolioSummary.pendingReviewExpected,
-            securityDepositsPending = portfolioSummary.securityDepositsPending,
-            advancePending = portfolioSummary.advancePending
-        )
-
-        val portfolioCollectionMetrics = InstallmentStatusAutoUpdater.computePortfolioMetrics(
-            installments = bundle.scheduledInstallments.map { it.toDomain() },
-            transactions = bundle.paymentCollectionTransactions.map { it.toDomain() },
-            today = todayRiyadh
-        )
-        val paymentSequenceResolution = PaymentSequenceResolver.resolve(
-            payments = payments,
-            schedules = bundle.paymentSchedules,
-            installments = bundle.scheduledInstallments,
-            collections = bundle.paymentCollectionTransactions,
-            customSchedules = customSchedules
-        )
-
+        val inputs = fin.inputs
         MainUiState(
             isReady = true,
             isUnlocked = effectiveUnlocked,
-            pinError = pinError,
+            pinError = controls.pinError,
             securityLoadError = securityErrorFlag,
             securityLoadErrorMessage = securityErrorMessage,
             pinCredentialState = credState,
             pinFailedAttempts = failedAttemptsCount,
-            pinLockoutRemainingMillis = lockoutRemainingMs,
+            pinLockoutRemainingMillis = controls.lockoutRemainingMillis,
             pinLockStatus = lockStatus,
-            pinOperationError = pinOpError,
-            properties = properties,
-            units = units,
-            tenants = tenants,
-            customSchedules = customSchedules,
-            payments = payments,
-            expenses = expenses,
-            marketingOffers = bundle.marketingOffers,
-            marketingLeads = bundle.marketingLeads,
-            tasks = bundle.tasks,
-            communicationTemplates = bundle.communicationTemplates,
-            contactExportTemplates = bundle.contactExportTemplates,
-            userAccounts = bundle.userAccounts,
-            notificationLogs = bundle.notificationLogs,
-            leaseGroups = bundle.leaseGroups,
-            leaseGroupUnits = bundle.leaseGroupUnits,
-            personUnitRoles = bundle.personUnitRoles,
-            importedAttachments = bundle.importedAttachments,
-            importBatches = bundle.importBatches,
-            activeDrafts = bundle.activeDrafts,
-            legalActions = bundle.legalActions,
-            legalActionEvents = bundle.legalActionEvents,
+            pinOperationError = controls.pinOpError,
+            properties = inputs.properties,
+            units = inputs.units,
+            tenants = inputs.tenants,
+            customSchedules = inputs.customSchedules,
+            payments = inputs.payments,
+            expenses = inputs.expenses,
+            marketingOffers = nonFin.marketingOffers,
+            marketingLeads = nonFin.marketingLeads,
+            tasks = nonFin.tasks,
+            communicationTemplates = nonFin.communicationTemplates,
+            contactExportTemplates = nonFin.contactExportTemplates,
+            userAccounts = nonFin.userAccounts,
+            notificationLogs = emptyList(),
+            leaseGroups = nonFin.leaseGroups,
+            leaseGroupUnits = nonFin.leaseGroupUnits,
+            personUnitRoles = nonFin.personUnitRoles,
+            importedAttachments = nonFin.importedAttachments,
+            importBatches = nonFin.importBatches,
+            activeDrafts = nonFin.activeDrafts,
+            legalActions = inputs.legalActions,
+            legalActionEvents = nonFin.legalActionEvents,
             settings = settings,
-            metrics = metrics,
-            isExporting = exporting,
-            paymentSchedules = bundle.paymentSchedules,
-            scheduledInstallments = bundle.scheduledInstallments,
-            paymentCollectionTransactions = bundle.paymentCollectionTransactions,
-            contractScheduleAuditLogs = bundle.contractScheduleAuditLogs,
-            portfolioCollectionMetrics = portfolioCollectionMetrics,
-            installmentOperationState = installmentOpState,
-            paymentSequenceResolution = paymentSequenceResolution,
-            balanceResolution = balanceResolution
+            metrics = fin.baseMetrics.copy(notificationsBadgeCount = notificationsBadgeCount),
+            isExporting = controls.exporting,
+            paymentSchedules = inputs.paymentSchedules,
+            scheduledInstallments = inputs.scheduledInstallments,
+            paymentCollectionTransactions = inputs.paymentCollectionTransactions,
+            contractScheduleAuditLogs = inputs.contractScheduleAuditLogs,
+            portfolioCollectionMetrics = fin.portfolioCollectionMetrics,
+            installmentOperationState = controls.installmentOpState,
+            paymentSequenceResolution = fin.paymentSequenceResolution,
+            balanceResolution = fin.balanceResolution,
+            tenantScheduleProgressById = fin.tenantScheduleProgressById,
+            activeLegalCountByTenantId = fin.activeLegalCountByTenantId,
+            hasPrecomputedTenantProgress = true
         )
     }.distinctUntilChanged()
         .flowOn(Dispatchers.Default)
         .stateIn(
-            scope = viewModelScope,
+            scope = CoroutineScope(viewModelScope.coroutineContext + Dispatchers.Default),
             started = SharingStarted.Eagerly,
             initialValue = MainUiState()
         )
@@ -2098,17 +2332,38 @@ class MainViewModel private constructor(
     }
 
     // --- Payments & Receipts ---
-    fun savePayment(payment: PaymentEntity) {
+    fun savePayment(
+        payment: PaymentEntity,
+        onCompleted: (Long) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
-            repository.savePayment(payment)
-            val cancel = if (payment.id != 0L && payment.statusEnum == PaymentStatus.PAID) {
-                listOf("pay_upcoming_${payment.id}_", "pay_due_${payment.id}_", "pay_overdue_${payment.id}_")
-            } else emptyList()
-            triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "save_payment")
-            _toastMessage.emit(
-                if (payment.id == 0L) m("تم تسجيل السند بنجاح", "Receipt saved successfully")
-                else m("تم تحديث السند", "Receipt updated")
-            )
+            try {
+                val outcome = repository.savePaymentWithOutcome(payment)
+                val savedId = outcome.paymentId
+                val cancel = if (payment.id != 0L && payment.statusEnum == PaymentStatus.PAID) {
+                    listOf("pay_upcoming_${payment.id}_", "pay_due_${payment.id}_", "pay_overdue_${payment.id}_")
+                } else emptyList()
+                triggerNotificationResync(cancelPrefixes = cancel, triggerSource = "save_payment")
+                _toastMessage.emit(
+                    when {
+                        outcome.unallocatedNoScheduleRent -> m(
+                            "تم حفظ سند الإيجار (${outcome.receiptNumber}) كتحصيل غير مخصص للمراجعة لأن المستأجر لا يملك جدول أقساط معتمد لتوزيعه تلقائياً.",
+                            "Rent receipt (${outcome.receiptNumber}) saved as unallocated for review because the tenant has no confirmed installment schedule."
+                        )
+                        payment.id == 0L -> m("تم تسجيل السند بنجاح", "Receipt saved successfully")
+                        else -> m("تم تحديث السند", "Receipt updated")
+                    }
+                )
+                onCompleted(savedId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: m("تعذر حفظ السند المالي.", "Could not save financial receipt.")
+                _toastMessage.emit(msg)
+                onError(msg)
+            }
         }
     }
 
@@ -3143,7 +3398,9 @@ class MainViewModel private constructor(
             val summary = withContext(Dispatchers.IO) {
                 LocalNotificationScheduler.syncAndDispatch(
                     context = getApplication(),
-                    triggerSource = "manual_sync"
+                    triggerSource = "manual_sync",
+                    database = database,
+                    settingsStore = settingsStore
                 )
             }
             if (showFeedback) {
@@ -5048,7 +5305,8 @@ class MainViewModel private constructor(
                         scheduledInstallments = state.scheduledInstallments,
                         paymentCollections = state.paymentCollectionTransactions,
                         legalActions = state.legalActions,
-                        sequenceResolution = state.paymentSequenceResolution
+                        sequenceResolution = state.paymentSequenceResolution,
+                        precomputedBalanceResolution = state.balanceResolution
                     )
                 }
                 val file = ReportExporter.generateFinancialReportPdf(
@@ -5197,7 +5455,8 @@ class MainViewModel private constructor(
                         scheduledInstallments = state.scheduledInstallments,
                         paymentCollections = state.paymentCollectionTransactions,
                         legalActions = state.legalActions,
-                        sequenceResolution = state.paymentSequenceResolution
+                        sequenceResolution = state.paymentSequenceResolution,
+                        precomputedBalanceResolution = state.balanceResolution
                     )
                 }
                 val file = ReportExporter.generateExcelWorkbook(
@@ -5295,7 +5554,8 @@ class MainViewModel private constructor(
                         paymentCollections = state.paymentCollectionTransactions,
                         legalActions = state.legalActions,
                         sequenceResolution = state.paymentSequenceResolution,
-                        filter = filter
+                        filter = filter,
+                        precomputedBalanceResolution = state.balanceResolution
                     )
                 }
                 val file = ComprehensivePdfReportGenerator.generate(
@@ -5381,7 +5641,8 @@ class MainViewModel private constructor(
                         paymentCollections = state.paymentCollectionTransactions,
                         legalActions = state.legalActions,
                         sequenceResolution = state.paymentSequenceResolution,
-                        filter = filter
+                        filter = filter,
+                        precomputedBalanceResolution = state.balanceResolution
                     )
                 }
                 val file = ComprehensiveExcelReportGenerator.generate(
@@ -5734,30 +5995,66 @@ class MainViewModel private constructor(
     }
 }
 
-private data class CoreDataBundle(
+private data class PortfolioCoreBase(
+    val properties: List<PropertyEntity>,
+    val units: List<UnitEntity>,
+    val tenants: List<TenantEntity>,
+    val customSchedules: List<CustomScheduleItemEntity>,
+    val payments: List<PaymentEntity>,
+    val expenses: List<ExpenseEntity>
+)
+
+private data class FinancialInputsBundle(
     val properties: List<PropertyEntity>,
     val units: List<UnitEntity>,
     val tenants: List<TenantEntity>,
     val customSchedules: List<CustomScheduleItemEntity>,
     val payments: List<PaymentEntity>,
     val expenses: List<ExpenseEntity>,
+    val paymentSchedules: List<PaymentScheduleEntity>,
+    val scheduledInstallments: List<ScheduledInstallmentEntity>,
+    val paymentCollectionTransactions: List<PaymentCollectionTransactionEntity>,
+    val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity>,
+    val legalActions: List<LegalActionEntity>,
+    val dayClockKey: String
+)
+
+private data class FinancialComputedBundle(
+    val inputs: FinancialInputsBundle,
+    val nowMillis: Long,
+    val vacantUnits: Int,
+    val maintenanceUnits: Int,
+    val overdueCount: Int,
+    val expiringSoonCount: Int,
+    val pendingExpensesCount: Int,
+    val baseMetrics: DashboardMetrics,
+    val portfolioCollectionMetrics: PortfolioCollectionMetrics,
+    val paymentSequenceResolution: PaymentSequenceResolution,
+    val balanceResolution: BalanceResolutionResult,
+    val tenantScheduleProgressById: Map<Long, Pair<Int, Int>>,
+    val activeLegalCountByTenantId: Map<Long, Int>
+)
+
+private data class NonFinancialBaseTuple(
+    val tasks: List<TaskEventEntity>,
+    val templates: List<CommunicationTemplateEntity>,
+    val contactExportTemplates: List<ContactExportTemplateEntity>,
+    val users: List<UserAccountEntity>,
+    val marketingOffers: List<MarketingOfferEntity>
+)
+
+private data class NonFinancialBundle(
     val marketingOffers: List<MarketingOfferEntity>,
     val marketingLeads: List<MarketingLeadEntity>,
     val tasks: List<TaskEventEntity>,
     val communicationTemplates: List<CommunicationTemplateEntity>,
     val contactExportTemplates: List<ContactExportTemplateEntity>,
     val userAccounts: List<UserAccountEntity>,
-    val notificationLogs: List<NotificationLogEntity>,
     val leaseGroups: List<LeaseGroupEntity>,
     val leaseGroupUnits: List<LeaseGroupUnitCrossRef>,
     val personUnitRoles: List<PersonUnitRoleEntity>,
     val importedAttachments: List<ImportedAttachmentEntity>,
     val importBatches: List<ImportBatchEntity>,
     val activeDrafts: List<FormDraftEntity>,
-    val paymentSchedules: List<PaymentScheduleEntity>,
-    val scheduledInstallments: List<ScheduledInstallmentEntity>,
-    val paymentCollectionTransactions: List<PaymentCollectionTransactionEntity>,
-    val contractScheduleAuditLogs: List<ContractScheduleAuditLogEntity>,
-    val legalActions: List<LegalActionEntity>,
     val legalActionEvents: List<LegalActionEventEntity>
 )

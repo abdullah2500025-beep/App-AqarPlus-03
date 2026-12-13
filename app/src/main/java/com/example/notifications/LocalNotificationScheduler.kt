@@ -105,10 +105,8 @@ object LocalNotificationScheduler {
             }
             val existingLogs = database.notificationLogDao().getAllLogsOnce()
             for (log in existingLogs) {
-                val isRentReminder = !log.dedupKey.startsWith("test_notification_") &&
-                    log.category == NotificationCategory.RENT_PAYMENT.name &&
-                    log.dedupKey.startsWith("pay_")
-                if (isRentReminder) {
+                val isManagedReminder = !log.dedupKey.startsWith("test_notification_")
+                if (isManagedReminder) {
                     poster.cancelNotification(appContext, log.notificationId)
                     if (log.systemDelivered) {
                         database.notificationLogDao().resetSystemDeliveredByDedupKey(log.dedupKey)
@@ -156,8 +154,7 @@ object LocalNotificationScheduler {
         val activePlanKeys = plan.allItems.asSequence().map { it.dedupKey }.toHashSet()
         val existingLogs = logDao.getAllLogsOnce()
         for (log in existingLogs) {
-            if (log.category == NotificationCategory.RENT_PAYMENT.name &&
-                log.dedupKey.startsWith("pay_") &&
+            if (!log.dedupKey.startsWith("test_notification_") &&
                 log.dedupKey !in activePlanKeys
             ) {
                 poster.cancelNotification(appContext, log.notificationId)

@@ -266,6 +266,9 @@ object FifoCarryoverEngine {
             if (parentId in processedParents) continue
             if (sourceTx.allocationStatus != CollectionAllocationStatus.UNALLOCATED_HISTORICAL.name) continue
             if (sourceTx.installmentId != null) continue
+            if (parentPayment.categoryEnum == PaymentCategory.ADVANCE &&
+                !ReceiptProvenance.isConfirmedContractAdvance(parentPayment)
+            ) continue
 
             // Safety check against active/reversed sibling slices on the same root/parent
             val relatedSlices = dedupedTransactions.filter { candidate ->

@@ -338,6 +338,17 @@ object InstallmentStatusAutoUpdater {
         val installmentsById = distinctInstallments.associateBy { it.id }
         val paymentsById = distinctPayments.associateBy { it.id }
 
+        val unpaidPaymentsByInstId = HashMap<Long, MutableList<PaymentEntity>>()
+        val unpaidPaymentById = HashMap<Long, PaymentEntity>()
+        for (p in distinctPayments) {
+            if (p.isUnpaidOpen) {
+                p.installmentId?.let { instId ->
+                    unpaidPaymentsByInstId.getOrPut(instId) { ArrayList(2) }.add(p)
+                }
+                unpaidPaymentById[p.id] = p
+            }
+        }
+
         val coveredInstallmentIds = HashSet<Long>()
         val coveredPaymentIds = HashSet<Long>()
         val resultItems = ArrayList<TodaysDueItem>()
@@ -362,9 +373,13 @@ object InstallmentStatusAutoUpdater {
                 lp.id.takeIf { it > 0L }?.let { coveredPaymentIds += it }
             }
 
-            val linkedUnpaidPayments = distinctPayments.filter { p ->
-                p.isUnpaidOpen &&
-                    (p.installmentId == inst.id || (inst.legacyPaymentId != null && p.id == inst.legacyPaymentId))
+            val byInst = unpaidPaymentsByInstId[inst.id]
+            val byLegacy = inst.legacyPaymentId?.let { unpaidPaymentById[it] }
+            val linkedUnpaidPayments = when {
+                byInst.isNullOrEmpty() && byLegacy == null -> emptyList()
+                byInst.isNullOrEmpty() -> listOf(byLegacy!!)
+                byLegacy == null || byInst.any { it.id == byLegacy.id } -> byInst
+                else -> byInst + byLegacy
             }
             linkedUnpaidPayments.forEach { coveredPaymentIds += it.id }
 

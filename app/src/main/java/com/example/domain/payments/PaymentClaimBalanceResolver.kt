@@ -228,16 +228,41 @@ object PaymentClaimBalanceResolver {
             .associateBy { it.id }
 
         val representationByPaymentKey = LinkedHashMap<String, PaymentLedgerRepresentation>(dedupedPayments.size)
-        dedupedPayments.forEachIndexed { idx, p ->
-            val key = paymentIdentityKey(p, idx)
-            representationByPaymentKey[key] = CashCreditProofResolver.resolveLedgerRepresentation(p, dedupedTransactions)
+        val paymentIndicesByInstallmentId = HashMap<Long, MutableList<Int>>(dedupedPayments.size)
+        val paymentIdxById = HashMap<Long, Int>(dedupedPayments.size)
+        val eligibleFallbackPaymentsByKey = HashMap<Triple<Long, Long, AppLocalDate>, MutableList<Pair<Int, PaymentEntity>>>()
+
+        dedupedPayments.forEachIndexed { payIdx, p ->
+            val key = paymentIdentityKey(p, payIdx)
+            val rep = if (p.id > 0L) {
+                creditProofResult.paymentRepresentations[p.id] ?: CashCreditProofResolver.emptyLedgerRepresentation(p)
+            } else {
+                CashCreditProofResolver.emptyLedgerRepresentation(p)
+            }
+            representationByPaymentKey[key] = rep
+            if (p.id > 0L) {
+                paymentIdxById.putIfAbsent(p.id, payIdx)
+            }
+            val payInstId = p.installmentId
+            if (payInstId != null && payInstId > 0L) {
+                paymentIndicesByInstallmentId.getOrPut(payInstId) { mutableListOf() }.add(payIdx)
+            }
+            if (p.installmentId == null &&
+                p.statusEnum != PaymentStatus.REVERSED &&
+                p.tenantId != null &&
+                p.scheduleId != null &&
+                !isStandaloneFeeOrDeposit(p, installmentsById)
+            ) {
+                val fallbackKey = Triple(p.tenantId, p.scheduleId, AppLocalDate.fromEpochMillis(p.dueDateMillis))
+                eligibleFallbackPaymentsByKey.getOrPut(fallbackKey) { mutableListOf() }.add(payIdx to p)
+            }
         }
 
         // Link each PaymentEntity to at most one installment cleanly so no payment ever contributes twice.
         // Active (non-CANCELLED) installments always take priority (CONFIRMED before PENDING_REVIEW)
         // before any CANCELLED installment fallback runs.
         val paymentsByInstallmentIdx = LinkedHashMap<Int, MutableList<Pair<Int, PaymentEntity>>>()
-        val assignedPaymentIndices = HashSet<Int>()
+        val assignedPaymentIndices = HashSet<Int>(dedupedPayments.size)
 
         val activeInstIndicesOrdered = dedupedInstallments.indices
             .filter { dedupedInstallments[it].status != InstallmentStatus.CANCELLED.name }
@@ -251,12 +276,11 @@ object PaymentClaimBalanceResolver {
         activeInstIndicesOrdered.forEach { instIdx ->
             val inst = dedupedInstallments[instIdx]
             if (inst.id <= 0L) return@forEach
+            val matchingIndices = paymentIndicesByInstallmentId[inst.id] ?: return@forEach
             val bucket = paymentsByInstallmentIdx.getOrPut(instIdx) { mutableListOf() }
-            dedupedPayments.forEachIndexed { payIdx, pay ->
-                if (payIdx in assignedPaymentIndices) return@forEachIndexed
-                if (pay.installmentId != null && pay.installmentId == inst.id) {
-                    bucket += payIdx to pay
-                    assignedPaymentIndices += payIdx
+            for (payIdx in matchingIndices) {
+                if (assignedPaymentIndices.add(payIdx)) {
+                    bucket += payIdx to dedupedPayments[payIdx]
                 }
             }
         }
@@ -265,35 +289,34 @@ object PaymentClaimBalanceResolver {
         activeInstIndicesOrdered.forEach { instIdx ->
             val inst = dedupedInstallments[instIdx]
             val legacyId = inst.legacyPaymentId ?: return@forEach
-            val bucket = paymentsByInstallmentIdx.getOrPut(instIdx) { mutableListOf() }
-            dedupedPayments.forEachIndexed { payIdx, pay ->
-                if (payIdx in assignedPaymentIndices) return@forEachIndexed
-                if (pay.id > 0L && pay.id == legacyId) {
-                    bucket += payIdx to pay
-                    assignedPaymentIndices += payIdx
-                }
+            if (legacyId <= 0L) return@forEach
+            val payIdx = paymentIdxById[legacyId] ?: return@forEach
+            if (assignedPaymentIndices.add(payIdx)) {
+                paymentsByInstallmentIdx.getOrPut(instIdx) { mutableListOf() }
+                    .add(payIdx to dedupedPayments[payIdx])
             }
         }
 
         // Pass 2: Same-schedule + same-tenant + same-category + same-local-date (TimeZone.getDefault()) fallback for unlinked rent claims
         activeInstIndicesOrdered.forEach { instIdx ->
             val inst = dedupedInstallments[instIdx]
+            val instTenantId = inst.tenantId ?: return@forEach
+            val instScheduleId = inst.scheduleId ?: return@forEach
             val instDate = AppLocalDate.fromEpochMillis(inst.dueDateMillis)
-            val bucket = paymentsByInstallmentIdx.getOrPut(instIdx) { mutableListOf() }
-            dedupedPayments.forEachIndexed { payIdx, pay ->
-                if (payIdx in assignedPaymentIndices) return@forEachIndexed
-                if (pay.installmentId != null || pay.statusEnum == PaymentStatus.REVERSED) return@forEachIndexed
-                if (inst.tenantId == null || pay.tenantId != inst.tenantId) return@forEachIndexed
-                if (inst.scheduleId == null || pay.scheduleId != inst.scheduleId) return@forEachIndexed
+            val candidates = eligibleFallbackPaymentsByKey[Triple(instTenantId, instScheduleId, instDate)]
+                ?: return@forEach
+            var bucket: MutableList<Pair<Int, PaymentEntity>>? = null
+            for ((payIdx, pay) in candidates) {
+                if (payIdx in assignedPaymentIndices) continue
                 if (pay.categoryEnum.name != inst.category &&
                     !(inst.category == PaymentCategory.RENT.name && pay.categoryEnum == PaymentCategory.DEBT &&
                         PaymentBondClassifier.detectUnambiguousFeeCategoryFromNotes(pay.notes) == null)
                 ) {
-                    return@forEachIndexed
+                    continue
                 }
-                if (AppLocalDate.fromEpochMillis(pay.dueDateMillis) != instDate) return@forEachIndexed
-                if (isStandaloneFeeOrDeposit(pay, installmentsById)) return@forEachIndexed
-
+                if (bucket == null) {
+                    bucket = paymentsByInstallmentIdx.getOrPut(instIdx) { mutableListOf() }
+                }
                 bucket += payIdx to pay
                 assignedPaymentIndices += payIdx
             }
@@ -302,15 +325,56 @@ object PaymentClaimBalanceResolver {
         // Pass 1C: CANCELLED installments only receive payments not claimed by any active installment
         cancelledInstIndices.forEach { instIdx ->
             val inst = dedupedInstallments[instIdx]
-            val bucket = paymentsByInstallmentIdx.getOrPut(instIdx) { mutableListOf() }
-            dedupedPayments.forEachIndexed { payIdx, pay ->
-                if (payIdx in assignedPaymentIndices) return@forEachIndexed
-                val directInstMatch = pay.installmentId != null && inst.id > 0L && pay.installmentId == inst.id
-                val directLegacyMatch = inst.legacyPaymentId != null && pay.id > 0L && pay.id == inst.legacyPaymentId
-                if (directInstMatch || directLegacyMatch) {
-                    bucket += payIdx to pay
-                    assignedPaymentIndices += payIdx
+            val candidateIndices = ArrayList<Int>(2)
+            if (inst.id > 0L) {
+                paymentIndicesByInstallmentId[inst.id]?.forEach { idx ->
+                    if (idx !in assignedPaymentIndices) candidateIndices += idx
                 }
+            }
+            val legacyId = inst.legacyPaymentId
+            if (legacyId != null && legacyId > 0L) {
+                paymentIdxById[legacyId]?.let { idx ->
+                    if (idx !in assignedPaymentIndices && idx !in candidateIndices) {
+                        candidateIndices += idx
+                    }
+                }
+            }
+            if (candidateIndices.isNotEmpty()) {
+                candidateIndices.sort()
+                val bucket = paymentsByInstallmentIdx.getOrPut(instIdx) { mutableListOf() }
+                for (payIdx in candidateIndices) {
+                    if (assignedPaymentIndices.add(payIdx)) {
+                        bucket += payIdx to dedupedPayments[payIdx]
+                    }
+                }
+            }
+        }
+
+        // Single-pass index of transactions for O(1) lookup per installment & per unlinked payment
+        val txsByInstallmentId = HashMap<Long, MutableList<Pair<Int, PaymentCollectionTransactionEntity>>>(dedupedTransactions.size)
+        val txsByNullIdInstallmentKey = HashMap<String, MutableList<Pair<Int, PaymentCollectionTransactionEntity>>>()
+        val allocatedTxsByOwnerPaymentId = HashMap<Long, MutableList<Pair<Int, PaymentCollectionTransactionEntity>>>(dedupedTransactions.size)
+
+        dedupedTransactions.forEachIndexed { txIdx, tx ->
+            val txInstId = tx.installmentId
+            val txInstKey = tx.installmentKey
+            if (txInstId != null) {
+                txsByInstallmentId.getOrPut(txInstId) { mutableListOf() }.add(txIdx to tx)
+            } else if (!txInstKey.isNullOrBlank()) {
+                txsByNullIdInstallmentKey.getOrPut(txInstKey) { mutableListOf() }.add(txIdx to tx)
+            }
+            if (tx.allocationStatus == CollectionAllocationStatus.ALLOCATED.name && tx.amountHalalas > 0L) {
+                val ownerPaymentId = resolveAllocatedSliceOwnerPaymentId(tx)
+                if (ownerPaymentId != null && ownerPaymentId > 0L) {
+                    allocatedTxsByOwnerPaymentId.getOrPut(ownerPaymentId) { mutableListOf() }.add(txIdx to tx)
+                }
+            }
+        }
+
+        val installmentsByKey = HashMap<String, ScheduledInstallmentEntity>(dedupedInstallments.size)
+        for (inst in dedupedInstallments) {
+            if (inst.installmentKey.isNotBlank()) {
+                installmentsByKey.putIfAbsent(inst.installmentKey, inst)
             }
         }
 
@@ -340,10 +404,12 @@ object PaymentClaimBalanceResolver {
             }
 
             // Collect all transactions targeting this installment (by installmentId or installmentKey when un-ID'd)
-            val matchingTxsIndexed = dedupedTransactions.mapIndexedNotNull { txIdx, tx ->
-                val matches = (inst.id > 0L && tx.installmentId == inst.id) ||
-                    (tx.installmentId == null && inst.installmentKey.isNotBlank() && tx.installmentKey == inst.installmentKey)
-                if (matches) txIdx to tx else null
+            val idMatches = if (inst.id > 0L) txsByInstallmentId[inst.id].orEmpty() else emptyList()
+            val keyMatches = if (inst.installmentKey.isNotBlank()) txsByNullIdInstallmentKey[inst.installmentKey].orEmpty() else emptyList()
+            val matchingTxsIndexed = when {
+                idMatches.isEmpty() -> keyMatches
+                keyMatches.isEmpty() -> idMatches
+                else -> (idMatches + keyMatches).sortedBy { it.first }
             }
             val matchingTxs = matchingTxsIndexed.map { it.second }
             val hasReversedTx = matchingTxs.any { it.allocationStatus == CollectionAllocationStatus.REVERSED.name }
@@ -675,23 +741,17 @@ object PaymentClaimBalanceResolver {
             var unownedAllocatedTxSum = 0L
             var targetsCancelledInstallment = false
             if (pay.id > 0L) {
-                dedupedTransactions.forEachIndexed { txIdx, tx ->
-                    if (tx.allocationStatus == CollectionAllocationStatus.ALLOCATED.name &&
-                        tx.amountHalalas > 0L &&
-                        isAllocatedSliceBelongingToPayment(pay.id, tx)
-                    ) {
-                        val txKey = transactionIdentityKey(tx, txIdx)
-                        if (txKey in ownedInstallmentTxKeys) {
-                            ownedAllocatedTxSum = claimOverflow.add(ownedAllocatedTxSum, tx.amountHalalas)
-                        } else {
-                            unownedAllocatedTxSum = claimOverflow.add(unownedAllocatedTxSum, tx.amountHalalas)
-                            val linkedTargetInst = tx.installmentId?.let { installmentsById[it] }
-                                ?: tx.installmentKey?.takeIf { it.isNotBlank() }?.let { k ->
-                                    dedupedInstallments.firstOrNull { it.installmentKey == k }
-                                }
-                            if (linkedTargetInst?.status == InstallmentStatus.CANCELLED.name) {
-                                targetsCancelledInstallment = true
-                            }
+                val ownedCandidateSlices = allocatedTxsByOwnerPaymentId[pay.id].orEmpty()
+                for ((txIdx, tx) in ownedCandidateSlices) {
+                    val txKey = transactionIdentityKey(tx, txIdx)
+                    if (txKey in ownedInstallmentTxKeys) {
+                        ownedAllocatedTxSum = claimOverflow.add(ownedAllocatedTxSum, tx.amountHalalas)
+                    } else {
+                        unownedAllocatedTxSum = claimOverflow.add(unownedAllocatedTxSum, tx.amountHalalas)
+                        val linkedTargetInst = tx.installmentId?.let { installmentsById[it] }
+                            ?: tx.installmentKey?.takeIf { it.isNotBlank() }?.let { k -> installmentsByKey[k] }
+                        if (linkedTargetInst?.status == InstallmentStatus.CANCELLED.name) {
+                            targetsCancelledInstallment = true
                         }
                     }
                 }
@@ -969,30 +1029,28 @@ object PaymentClaimBalanceResolver {
             .thenBy { (idx, _) -> idx }
     }
 
-    private fun isAllocatedSliceBelongingToPayment(
-        paymentId: Long,
+    private fun resolveAllocatedSliceOwnerPaymentId(
         tx: PaymentCollectionTransactionEntity
-    ): Boolean {
-        if (paymentId <= 0L) return false
-        if (tx.legacyPaymentId != null) return tx.legacyPaymentId == paymentId
+    ): Long? {
+        if (tx.legacyPaymentId != null) return tx.legacyPaymentId.takeIf { it > 0L }
         val key = tx.transactionKey.trim()
         LEGACY_TX_KEY_REGEX.matchEntire(key)?.let {
-            return it.groupValues[1].toLongOrNull() == paymentId
+            return it.groupValues[1].toLongOrNull()?.takeIf { id -> id > 0L }
         }
         UNIFIED_TX_KEY_REGEX.matchEntire(key)?.let {
-            return it.groupValues[1].toLongOrNull() == paymentId
+            return it.groupValues[1].toLongOrNull()?.takeIf { id -> id > 0L }
         }
         CARRY_OR_REM_KEY_REGEX.matchEntire(key)?.let { match ->
             val root = match.groupValues[1].trim()
-            LEGACY_TX_KEY_REGEX.matchEntire(root)?.let { return it.groupValues[1].toLongOrNull() == paymentId }
-            UNIFIED_TX_KEY_REGEX.matchEntire(root)?.let { return it.groupValues[1].toLongOrNull() == paymentId }
+            LEGACY_TX_KEY_REGEX.matchEntire(root)?.let { return it.groupValues[1].toLongOrNull()?.takeIf { id -> id > 0L } }
+            UNIFIED_TX_KEY_REGEX.matchEntire(root)?.let { return it.groupValues[1].toLongOrNull()?.takeIf { id -> id > 0L } }
         }
         val tokenRoot = CREDIT_ROOT_TOKEN_REGEX.find(tx.notes)?.groupValues?.getOrNull(1)?.trim()
         if (!tokenRoot.isNullOrEmpty()) {
-            LEGACY_TX_KEY_REGEX.matchEntire(tokenRoot)?.let { return it.groupValues[1].toLongOrNull() == paymentId }
-            UNIFIED_TX_KEY_REGEX.matchEntire(tokenRoot)?.let { return it.groupValues[1].toLongOrNull() == paymentId }
+            LEGACY_TX_KEY_REGEX.matchEntire(tokenRoot)?.let { return it.groupValues[1].toLongOrNull()?.takeIf { id -> id > 0L } }
+            UNIFIED_TX_KEY_REGEX.matchEntire(tokenRoot)?.let { return it.groupValues[1].toLongOrNull()?.takeIf { id -> id > 0L } }
         }
-        return false
+        return null
     }
 
     private fun transactionIdentityKey(tx: PaymentCollectionTransactionEntity, idx: Int): String = when {

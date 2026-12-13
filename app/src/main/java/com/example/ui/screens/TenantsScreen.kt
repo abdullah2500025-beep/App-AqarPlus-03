@@ -76,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.PaymentCategory
 import com.example.data.local.PaymentEntity
 import com.example.data.local.PaymentStatus
@@ -88,6 +89,7 @@ import com.example.domain.payments.BalanceResolutionResult
 import com.example.domain.payments.ClaimObligationGroup
 import com.example.domain.payments.PaymentBondClassifier
 import com.example.domain.payments.PaymentClaimBalanceResolver
+import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.localization.formatUnitDisplayNumber
 import com.example.localization.lLang
 import com.example.localization.localizedLabel
@@ -152,16 +154,42 @@ fun TenantsScreen(
         }
     }
 
+    val timeRefreshSnapshot by TimeStatusRefreshHelper.refreshStateFlow.collectAsStateWithLifecycle()
     val unitsById = remember(uiState.units) { uiState.units.associateBy { it.id } }
     val propertiesById = remember(uiState.properties) { uiState.properties.associateBy { it.id } }
-    val installmentsByTenantId = remember(uiState.scheduledInstallments) {
-        uiState.scheduledInstallments.groupBy { it.tenantId }
+    val installmentsByTenantId = remember(uiState.hasPrecomputedTenantProgress, uiState.scheduledInstallments) {
+        if (uiState.hasPrecomputedTenantProgress) emptyMap()
+        else uiState.scheduledInstallments.groupBy { it.tenantId }
     }
-    val paymentsByTenantId = remember(uiState.payments) {
-        uiState.payments.groupBy { it.tenantId }
+    val paymentsByTenantId = remember(uiState.hasPrecomputedTenantProgress, uiState.payments) {
+        if (uiState.hasPrecomputedTenantProgress) emptyMap()
+        else uiState.payments.groupBy { it.tenantId }
+    }
+    val activeLegalCountByTenantId = remember(
+        uiState.hasPrecomputedTenantProgress,
+        uiState.activeLegalCountByTenantId,
+        uiState.legalActions
+    ) {
+        if (uiState.hasPrecomputedTenantProgress) {
+            uiState.activeLegalCountByTenantId
+        } else {
+            val counts = HashMap<Long, Int>()
+            for (action in uiState.legalActions) {
+                val tid = action.tenantId ?: continue
+                if (!action.isClosed) {
+                    counts[tid] = (counts[tid] ?: 0) + 1
+                }
+            }
+            counts
+        }
     }
 
-    val nowMillis = remember(uiState.tenants) { System.currentTimeMillis() }
+    val nowMillis = remember(
+        uiState.tenants,
+        timeRefreshSnapshot.sequence,
+        timeRefreshSnapshot.localDateIso,
+        timeRefreshSnapshot.timeZoneId
+    ) { System.currentTimeMillis() }
     val thirtyDaysMillis = 30L * 86_400_000L
 
     val filteredTenants = remember(
@@ -562,13 +590,17 @@ fun TenantsScreen(
                     val linkedUnits = tenant.allUnitIds.mapNotNull { uid -> unitsById[uid] }
                     val resolvedPropId = tenant.propertyId ?: linkedUnits.firstOrNull()?.propertyId
                     val property = resolvedPropId?.let { id -> propertiesById[id] }
-                    val progress = computeTenantScheduleProgress(
-                        tenantId = tenant.id,
-                        installments = installmentsByTenantId[tenant.id].orEmpty(),
-                        payments = paymentsByTenantId[tenant.id].orEmpty(),
-                        balanceResolution = uiState.balanceResolution
-                    )
-                    val activeLegalCount = uiState.legalActions.count { it.tenantId == tenant.id && !it.isClosed }
+                    val progress = if (uiState.hasPrecomputedTenantProgress) {
+                        uiState.tenantScheduleProgressById[tenant.id]
+                    } else {
+                        computeTenantScheduleProgress(
+                            tenantId = tenant.id,
+                            installments = installmentsByTenantId[tenant.id].orEmpty(),
+                            payments = paymentsByTenantId[tenant.id].orEmpty(),
+                            balanceResolution = uiState.balanceResolution
+                        )
+                    }
+                    val activeLegalCount = activeLegalCountByTenantId[tenant.id] ?: 0
                     TenantCard(
                         tenant = tenant,
                         linkedUnits = linkedUnits,

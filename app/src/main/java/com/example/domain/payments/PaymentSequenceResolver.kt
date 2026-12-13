@@ -206,24 +206,29 @@ object PaymentBondClassifier {
             )
             PaymentCategory.ADVANCE -> {
                 val hint = detectUnambiguousFeeCategoryFromNotes(payment.notes)
-                when (hint) {
-                    PaymentCategory.SECURITY_DEPOSIT -> BondClassification(
+                when {
+                    hint == PaymentCategory.SECURITY_DEPOSIT -> BondClassification(
                         bondType = FinancialBondType.SECURITY_DEPOSIT,
                         effectiveCategory = PaymentCategory.SECURITY_DEPOSIT,
                         isContractInstallment = false,
                         wasReclassifiedFromLegacy = true
                     )
-                    PaymentCategory.BROKERAGE_FEE -> BondClassification(
+                    hint == PaymentCategory.BROKERAGE_FEE -> BondClassification(
                         bondType = FinancialBondType.BROKERAGE_COMMISSION,
                         effectiveCategory = PaymentCategory.BROKERAGE_FEE,
                         isContractInstallment = false,
                         wasReclassifiedFromLegacy = true
                     )
-                    PaymentCategory.CANCELLATION_FEE -> BondClassification(
+                    hint == PaymentCategory.CANCELLATION_FEE -> BondClassification(
                         bondType = FinancialBondType.CANCELLATION_FEE,
                         effectiveCategory = PaymentCategory.CANCELLATION_FEE,
                         isContractInstallment = false,
                         wasReclassifiedFromLegacy = true
+                    )
+                    ReceiptProvenance.isConfirmedContractAdvance(payment) -> BondClassification(
+                        bondType = FinancialBondType.CONTRACT_INSTALLMENT,
+                        effectiveCategory = PaymentCategory.ADVANCE,
+                        isContractInstallment = true
                     )
                     else -> BondClassification(
                         bondType = FinancialBondType.OTHER_FEE,
@@ -439,7 +444,13 @@ object PaymentSequenceResolver {
             tx.legacyPaymentId?.let { legacyPayId ->
                 val cls = bondClassificationMap[legacyPayId]
                 if (cls == null || cls.isContractInstallment) {
-                    paymentSeqMap[legacyPayId] = info
+                    val existing = paymentSeqMap[legacyPayId]
+                    val shouldReplace = existing == null ||
+                        info.planSequence < existing.planSequence ||
+                        (info.planSequence == existing.planSequence && info.index < existing.index)
+                    if (shouldReplace) {
+                        paymentSeqMap[legacyPayId] = info
+                    }
                 }
             }
         }

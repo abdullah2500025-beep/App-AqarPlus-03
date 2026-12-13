@@ -113,6 +113,7 @@ import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.Villa
 import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material.icons.rounded.WarningAmber
+import com.example.data.local.NotificationLogEntity
 import com.example.data.local.PropertyType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Button
@@ -2207,7 +2208,8 @@ fun NotificationsSheet(
     onTestNotification: () -> Unit = {},
     onMarkNotificationRead: (Long) -> Unit = {},
     onMarkAllRead: () -> Unit = {},
-    onDismissLog: (Long) -> Unit = {}
+    onDismissLog: (Long) -> Unit = {},
+    notificationLogs: List<NotificationLogEntity> = uiState.notificationLogs
 ) {
     val lang = LocalAppLanguage.current
     val isEn = lang == "en"
@@ -2248,8 +2250,8 @@ fun NotificationsSheet(
     val maintenanceUnits = uiState.units.filter { it.statusEnum == UnitStatus.MAINTENANCE }
     val vacantUnits = uiState.units.filter { it.statusEnum == UnitStatus.VACANT }
 
-    val visibleLogs = remember(uiState.notificationLogs, selectedFilter) {
-        uiState.notificationLogs.filter { log ->
+    val visibleLogs = remember(notificationLogs, selectedFilter) {
+        notificationLogs.filter { log ->
             when (selectedFilter) {
                 NotificationSheetFilter.ALL -> true
                 NotificationSheetFilter.RENT -> log.categoryEnum == NotificationCategory.RENT_PAYMENT

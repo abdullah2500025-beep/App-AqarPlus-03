@@ -156,12 +156,11 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             applyNotificationIntent(intent)
         }
-        val isColdNormalLaunch = savedInstanceState == null && pendingNotificationRequest == null
         setContent {
             EmeraldEstateRoot(
                 pendingNotificationRequest = pendingNotificationRequest,
                 pendingNotificationEventId = pendingNotificationEventId,
-                minimumSplashMs = if (isColdNormalLaunch) 750L else 0L,
+                minimumSplashMs = 0L,
                 onConsumeNotificationRoute = {
                     pendingNotificationRequest = null
                 }
@@ -260,7 +259,7 @@ fun EmeraldEstateRoot(
     pendingNotificationDedupKey: String? = null,
     pendingNotificationRequest: NotificationDeepLinkRequest? = null,
     pendingNotificationEventId: Long = 0L,
-    minimumSplashMs: Long = 0L,
+    minimumSplashMs: Long = 1150L,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     if (viewModel != null) {
@@ -345,7 +344,7 @@ private fun EmeraldEstateThemedApp(
     pendingNotificationDedupKey: String? = null,
     pendingNotificationRequest: NotificationDeepLinkRequest? = null,
     pendingNotificationEventId: Long = 0L,
-    minimumSplashMs: Long = 0L,
+    minimumSplashMs: Long = 1150L,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     val appearance by viewModel.themeAppearanceState.collectAsStateWithLifecycle()
@@ -391,7 +390,7 @@ private fun EmeraldEstateApp(
     pendingNotificationDedupKey: String? = null,
     pendingNotificationRequest: NotificationDeepLinkRequest? = null,
     pendingNotificationEventId: Long = 0L,
-    minimumSplashMs: Long = 0L,
+    minimumSplashMs: Long = 1150L,
     onConsumeNotificationRoute: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -549,6 +548,8 @@ private fun EmeraldEstateApp(
 
     var preselectedTenantIdForPayment by remember { mutableStateOf<Long?>(null) }
     var showPaymentForm by remember { mutableStateOf(false) }
+    var isSavingPayment by remember { mutableStateOf(false) }
+    var paymentFormErrorEvent by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var pendingPaymentsForConfirmation by remember { mutableStateOf<List<PaymentEntity>>(emptyList()) }
     var confirmPaymentErrorEvent by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var preselectedUnitIdForExpense by remember { mutableStateOf<Long?>(null) }
@@ -1881,6 +1882,7 @@ private fun EmeraldEstateApp(
     }
 
     if (showNotificationsSheet) {
+        val notificationLogs by viewModel.notificationLogsState.collectAsStateWithLifecycle()
         NotificationsSheet(
             uiState = uiState,
             onDismiss = { showNotificationsSheet = false },
@@ -1903,7 +1905,8 @@ private fun EmeraldEstateApp(
             },
             onMarkNotificationRead = viewModel::markNotificationRead,
             onMarkAllRead = viewModel::markAllNotificationsRead,
-            onDismissLog = viewModel::dismissNotificationLog
+            onDismissLog = viewModel::dismissNotificationLog,
+            notificationLogs = notificationLogs
         )
     }
 
@@ -2079,14 +2082,39 @@ private fun EmeraldEstateApp(
             units = uiState.units,
             properties = uiState.properties,
             preselectedTenantId = preselectedTenantIdForPayment,
+            isSaving = isSavingPayment,
+            saveErrorEvent = paymentFormErrorEvent,
+            hasScheduleForSelectedTenant = { tid ->
+                uiState.scheduledInstallments.any { inst ->
+                    inst.tenantId == tid &&
+                        com.example.domain.payments.PaymentBondClassifier.isContractScheduleInstallment(inst) &&
+                        inst.approvalState == com.example.domain.payments.InstallmentApprovalState.CONFIRMED.name
+                }
+            },
             onDismiss = {
-                showPaymentForm = false
-                preselectedTenantIdForPayment = null
+                if (!isSavingPayment) {
+                    showPaymentForm = false
+                    preselectedTenantIdForPayment = null
+                    paymentFormErrorEvent = null
+                }
             },
             onSave = { payment ->
-                viewModel.savePayment(payment)
-                showPaymentForm = false
-                preselectedTenantIdForPayment = null
+                if (isSavingPayment) return@PaymentFormSheet
+                isSavingPayment = true
+                paymentFormErrorEvent = null
+                viewModel.savePayment(
+                    payment = payment,
+                    onCompleted = {
+                        isSavingPayment = false
+                        showPaymentForm = false
+                        preselectedTenantIdForPayment = null
+                        paymentFormErrorEvent = null
+                    },
+                    onError = { errMsg ->
+                        isSavingPayment = false
+                        paymentFormErrorEvent = System.currentTimeMillis() to errMsg
+                    }
+                )
             }
         )
     }

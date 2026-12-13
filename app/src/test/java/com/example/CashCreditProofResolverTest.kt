@@ -15,6 +15,7 @@ import com.example.domain.payments.CreditRejectionReason
 import com.example.domain.payments.InstallmentApprovalState
 import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.LedgerRepresentationState
+import com.example.domain.payments.ReceiptProvenance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -98,23 +99,43 @@ class CashCreditProofResolverTest {
     }
 
     @Test
-    fun `valid unallocated historical clean advance receipt classifies as ELIGIBLE_CASH_CREDIT`() {
-        val parent = payment(
+    fun `valid unallocated historical confirmed contract advance classifies as ELIGIBLE_CASH_CREDIT while legacy unknown advance is isolated`() {
+        val confirmedParent = payment(
             id = 102L,
             amount = 2500.0,
             category = PaymentCategory.ADVANCE,
-            notes = "دفعة مقدمة عن تجديد العقد"
+            notes = "دفعة مقدمة عن تجديد العقد",
+            sourceSystem = ReceiptProvenance.SOURCE_ADVANCE_RENT_CREDIT
         )
-        val creditTx = tx(id = 2L, key = "LEGACY_TX_102", legacyPaymentId = 102L, amountHalalas = 250_000L)
+        val confirmedTx = tx(id = 2L, key = "LEGACY_TX_102", legacyPaymentId = 102L, amountHalalas = 250_000L)
 
-        val assessment = CashCreditProofResolver.classifyTransaction(
-            transaction = creditTx,
-            allTransactions = listOf(creditTx),
-            payments = listOf(parent)
+        val confirmedAssessment = CashCreditProofResolver.classifyTransaction(
+            transaction = confirmedTx,
+            allTransactions = listOf(confirmedTx),
+            payments = listOf(confirmedParent)
         )
 
-        assertEquals(CreditEligibilityStatus.ELIGIBLE_CASH_CREDIT, assessment.status)
-        assertEquals(250_000L, assessment.eligibleHalalas)
+        assertEquals(CreditEligibilityStatus.ELIGIBLE_CASH_CREDIT, confirmedAssessment.status)
+        assertEquals(250_000L, confirmedAssessment.eligibleHalalas)
+
+        val legacyUnknownParent = payment(
+            id = 1020L,
+            amount = 2500.0,
+            category = PaymentCategory.ADVANCE,
+            notes = "دفعة مقدمة عن تجديد العقد",
+            sourceSystem = ""
+        )
+        val legacyUnknownTx = tx(id = 20L, key = "LEGACY_TX_1020", legacyPaymentId = 1020L, amountHalalas = 250_000L)
+
+        val legacyAssessment = CashCreditProofResolver.classifyTransaction(
+            transaction = legacyUnknownTx,
+            allTransactions = listOf(legacyUnknownTx),
+            payments = listOf(legacyUnknownParent)
+        )
+
+        assertEquals(CreditEligibilityStatus.NEEDS_MANUAL_REVIEW, legacyAssessment.status)
+        assertTrue(legacyAssessment.reasons.contains(CreditRejectionReason.UNSUPPORTED_FEE_CATEGORY))
+        assertEquals(0L, legacyAssessment.eligibleHalalas)
     }
 
     @Test

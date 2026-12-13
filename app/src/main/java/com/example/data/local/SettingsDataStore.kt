@@ -1209,7 +1209,7 @@ class SettingsDataStore(
 
     suspend fun updateDashboardQuickShortcuts(shortcutKeys: List<String>) {
         val normalized = DashboardQuickShortcut.normalize(shortcutKeys).joinToString(",") { it.name }
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.DASHBOARD_QUICK_SHORTCUTS] = normalized
         }
     }
@@ -1224,7 +1224,7 @@ class SettingsDataStore(
         contractReminderDaysBefore: Int,
         reminderHourOfDay: Int
     ) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.NOTIFICATIONS_ENABLED] = notificationsEnabled
             prefs[Keys.NOTIFY_RENT_DUE] = notifyRentDue
             prefs[Keys.NOTIFY_CONTRACT_EXPIRY] = notifyContractExpiry
@@ -1241,7 +1241,7 @@ class SettingsDataStore(
         customFontPath: String? = null,
         customFontName: String? = null
     ) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.APP_FONT_KEY] = appFontKey
             if (customFontPath != null) prefs[Keys.CUSTOM_FONT_PATH] = customFontPath
             if (customFontName != null) prefs[Keys.CUSTOM_FONT_NAME] = customFontName
@@ -1250,7 +1250,7 @@ class SettingsDataStore(
 
     suspend fun updateFontScale(fontScale: Float) {
         val normalized = normalizeAppFontScale(fontScale)
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.APP_FONT_SCALE] = normalized
         }
     }
@@ -1266,7 +1266,7 @@ class SettingsDataStore(
         reportShowExpensesSection: Boolean,
         reportShowContractsSection: Boolean
     ) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.RECEIPT_TEMPLATE_STYLE] = receiptTemplateStyle
             prefs[Keys.RECEIPT_SHOW_LOGO] = receiptShowLogo
             prefs[Keys.RECEIPT_SHOW_TAX_INFO] = receiptShowTaxInfo
@@ -1280,7 +1280,7 @@ class SettingsDataStore(
     }
 
     suspend fun saveFullReceiptCustomization(settings: CompanySettings) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.RECEIPT_TEMPLATE_STYLE] = settings.receiptTemplateStyle
             prefs[Keys.RECEIPT_SHOW_LOGO] = settings.receiptShowLogo
             prefs[Keys.RECEIPT_SHOW_TAX_INFO] = settings.receiptShowTaxInfo
@@ -1320,7 +1320,7 @@ class SettingsDataStore(
         autoOptimizeMediaOnImport: Boolean,
         compressBeforeEncryptLocal: Boolean
     ) {
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.AUTO_OPTIMIZE_MEDIA] = autoOptimizeMediaOnImport
             prefs[Keys.COMPRESS_BEFORE_ENCRYPT_LOCAL] = compressBeforeEncryptLocal
         }
@@ -1328,7 +1328,7 @@ class SettingsDataStore(
 
     suspend fun restoreDefaultReceiptSettings() {
         val defaults = CompanySettings()
-        context.settingsDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.RECEIPT_TEMPLATE_STYLE] = "MODERN_FINANCIAL"
             prefs[Keys.RECEIPT_SHOW_LOGO] = defaults.receiptShowLogo
             prefs[Keys.RECEIPT_SHOW_TAX_INFO] = defaults.receiptShowTaxInfo

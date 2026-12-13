@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -109,6 +110,7 @@ import com.example.domain.payments.InstallmentApprovalState
 import com.example.domain.payments.InstallmentStatus
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.PaymentClaimBalanceResolver
+import com.example.domain.payments.ReceiptProvenance
 import com.example.ui.MainUiState
 import com.example.ui.components.CompactExpandableNavChip
 import com.example.ui.components.EmeraldDatePickerDialog
@@ -141,6 +143,7 @@ import com.example.domain.receipts.ReceiptDocumentBuilder
 import com.example.domain.receipts.ReceiptTemplateType
 import com.example.notifications.NotificationPlanner
 import com.example.ui.theme.LocalAppLanguage
+import java.util.UUID
 import com.example.ui.theme.AppColors
 import com.example.utils.Formatters
 import androidx.compose.material.icons.rounded.Image
@@ -2067,7 +2070,11 @@ fun PaymentFormSheet(
     properties: List<PropertyEntity>,
     preselectedTenantId: Long? = null,
     onDismiss: () -> Unit,
-    onSave: (PaymentEntity) -> Unit
+    onSave: (PaymentEntity) -> Unit,
+    isSaving: Boolean = false,
+    saveErrorEvent: Pair<Long, String>? = null,
+    hasScheduleForSelectedTenant: ((Long) -> Boolean)? = null,
+    saveSuccessEvent: Long? = null
 ) {
     val colors = AppColors.current
     val lang = LocalAppLanguage.current
@@ -2078,6 +2085,7 @@ fun PaymentFormSheet(
     var selectedTenant by remember { mutableStateOf<TenantEntity?>(initialTenant) }
     var manualTenantName by remember { mutableStateOf(initialTenant?.fullName ?: "") }
     var category by remember { mutableStateOf(PaymentCategory.RENT) }
+    var advanceAsRentCredit by remember(initialTenant?.id) { mutableStateOf(initialTenant != null) }
     var amountText by remember {
         mutableStateOf(initialTenant?.rentAmount?.toInt()?.toString() ?: "")
     }
@@ -2087,12 +2095,28 @@ fun PaymentFormSheet(
     var notes by remember { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var submissionSourceKey by remember { mutableStateOf(UUID.randomUUID().toString()) }
     val manualNameFocus = remember { FocusRequester() }
     val amountFocus = remember { FocusRequester() }
     val notesFocus = remember { FocusRequester() }
 
+    LaunchedEffect(saveErrorEvent) {
+        saveErrorEvent?.let { (_, msg) ->
+            errorMsg = msg
+        }
+    }
+
+    LaunchedEffect(saveSuccessEvent) {
+        if (saveSuccessEvent != null) {
+            submissionSourceKey = UUID.randomUUID().toString()
+        }
+    }
+
     EmeraldFormBottomSheet(
-        onDismiss = onDismiss,
+        onDismiss = {
+            submissionSourceKey = UUID.randomUUID().toString()
+            onDismiss()
+        },
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -2106,8 +2130,10 @@ fun PaymentFormSheet(
                     optionLabel = { it?.fullName ?: lLang(lang, "إدخال اسم يدوياً", "Enter Name Manually") },
                     onSelect = { chosen ->
                         selectedTenant = chosen
+                        errorMsg = null
                         if (chosen != null) {
                             manualTenantName = chosen.fullName
+                            advanceAsRentCredit = true
                             if (category == PaymentCategory.RENT) {
                                 amountText = chosen.rentAmount.toInt().toString()
                             } else if (category == PaymentCategory.BROKERAGE_FEE) {
@@ -2119,6 +2145,7 @@ fun PaymentFormSheet(
                             }
                         } else {
                             manualTenantName = ""
+                            advanceAsRentCredit = false
                         }
                     },
                     leadingIcon = Icons.Rounded.Person
@@ -2147,18 +2174,146 @@ fun PaymentFormSheet(
                 optionLabel = { it.localizedLabel(lang) },
                 onSelect = { newCat ->
                     category = newCat
+                    errorMsg = null
                     selectedTenant?.let { t ->
                         when (newCat) {
                             PaymentCategory.RENT -> amountText = t.rentAmount.toInt().toString()
+                            PaymentCategory.ADVANCE -> advanceAsRentCredit = true
                             PaymentCategory.BROKERAGE_FEE -> if (t.brokerageFee > 0) amountText = t.brokerageFee.toInt().toString()
                             PaymentCategory.SECURITY_DEPOSIT -> if (t.securityDeposit > 0) amountText = t.securityDeposit.toInt().toString()
                             PaymentCategory.CANCELLATION_FEE -> if (t.earlyCancellationFee > 0) amountText = t.earlyCancellationFee.toInt().toString()
                             else -> {}
                         }
                     }
+                    if (newCat == PaymentCategory.ADVANCE && selectedTenant == null) {
+                        advanceAsRentCredit = false
+                    }
                 },
-                leadingIcon = Icons.Rounded.ReceiptLong
+                leadingIcon = Icons.Rounded.ReceiptLong,
+                testTag = "payment_category_selector"
             )
+
+            if (category == PaymentCategory.ADVANCE) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = tr("تصنيف الدفعة المقدمة", "Advance Classification"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textMuted
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val rentSelected = advanceAsRentCredit
+                        Surface(
+                            onClick = {
+                                advanceAsRentCredit = true
+                                errorMsg = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (rentSelected) colors.primary.copy(alpha = 0.12f) else colors.surface,
+                            border = BorderStroke(1.dp, if (rentSelected) colors.primary else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("payment_advance_purpose_rent_credit")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = tr("دفعة مقدمة للإيجار", "Contract Rent Advance"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (rentSelected) colors.primary else colors.textPrimary,
+                                    fontWeight = if (rentSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                        val additionalSelected = !advanceAsRentCredit
+                        Surface(
+                            onClick = {
+                                advanceAsRentCredit = false
+                                errorMsg = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (additionalSelected) colors.primary.copy(alpha = 0.12f) else colors.surface,
+                            border = BorderStroke(1.dp, if (additionalSelected) colors.primary else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("payment_advance_purpose_additional")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = tr("عربون / مبلغ إضافي خارج الإيجار", "Earnest / Additional Non-Rent"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (additionalSelected) colors.primary else colors.textPrimary,
+                                    fontWeight = if (additionalSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val currentTenantId = selectedTenant?.id
+            val tenantHasSchedule = when {
+                currentTenantId == null -> false
+                hasScheduleForSelectedTenant != null -> hasScheduleForSelectedTenant(currentTenantId)
+                else -> true
+            }
+            if (status == PaymentStatus.PAID &&
+                (category == PaymentCategory.RENT || (category == PaymentCategory.ADVANCE && advanceAsRentCredit))
+            ) {
+                if (selectedTenant != null && tenantHasSchedule) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.primary.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("payment_fifo_hint")
+                    ) {
+                        Text(
+                            text = tr(
+                                "سيتم توزيع السند تلقائياً (FIFO) على أقدم الأقساط المستحقة أولاً، وحفظ أي فائض كرصيد إيجار للمستأجر.",
+                                "This receipt will auto-allocate FIFO to the oldest open installments, keeping any surplus as rent credit."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                } else if (category == PaymentCategory.RENT && hasScheduleForSelectedTenant != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("payment_no_schedule_hint")
+                    ) {
+                        Text(
+                            text = tr(
+                                "لا يوجد جدول أقساط معتمد لهذا المستأجر؛ سيتم حفظ السند مع مصدره الصحيح كتحصيل إيجار غير مخصص للمراجعة دون توزيع تلقائي.",
+                                "No confirmed installment schedule exists for this tenant; this rent receipt will be saved for review preserving its source without FIFO allocation."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
 
             EmeraldTextField(
                 value = amountText,
@@ -2180,7 +2335,7 @@ fun PaymentFormSheet(
                     selectedText = status.localizedLabel(lang),
                     options = PaymentStatus.entries.filter { it != PaymentStatus.REVERSED },
                     optionLabel = { it.localizedLabel(lang) },
-                    onSelect = { status = it },
+                    onSelect = { status = it; errorMsg = null },
                     modifier = Modifier.weight(1f)
                 )
                 EmeraldDropdownSelector(
@@ -2188,7 +2343,7 @@ fun PaymentFormSheet(
                     selectedText = method.localizedLabel(lang),
                     options = PaymentMethod.entries,
                     optionLabel = { it.localizedLabel(lang) },
-                    onSelect = { method = it },
+                    onSelect = { method = it; errorMsg = null },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -2201,7 +2356,7 @@ fun PaymentFormSheet(
 
             EmeraldTextField(
                 value = notes,
-                onValueChange = { notes = it },
+                onValueChange = { notes = it; errorMsg = null },
                 label = tr("ملاحظات", "Notes"),
                 placeholder = tr("تفاصيل إضافية (اختياري)", "Additional details (optional)"),
                 imeAction = ImeAction.Done,
@@ -2210,38 +2365,71 @@ fun PaymentFormSheet(
             )
 
             if (errorMsg != null) {
-                Text(errorMsg!!, color = colors.error, style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = errorMsg!!,
+                    color = colors.error,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.testTag("payment_form_error_text")
+                )
             }
 
             Button(
                 onClick = {
-                    val amount = amountText.toDoubleOrNull()
+                    val parsedHalalas = MoneyHalala.parseMajorInputToHalalas(amountText)
+                    val amount = parsedHalalas?.takeIf { it > 0L }?.let { MoneyHalala.toDisplayDouble(it) }
                     val nameSnapshot = selectedTenant?.fullName ?: manualTenantName.trim()
-                    if (nameSnapshot.isBlank() || amount == null || amount <= 0.0) {
-                        errorMsg = lLang(lang, "يرجى تحديد المستأجر وإدخال مبلغ صحيح", "Please select a tenant and enter a valid amount")
-                    } else {
-                        val unit = selectedTenant?.unitId?.let { uid -> units.find { it.id == uid } }
-                        val prop = (unit?.propertyId ?: selectedTenant?.propertyId)?.let { pid -> properties.find { it.id == pid } }
-                        onSave(
-                            PaymentEntity(
-                                receiptNumber = "",
-                                tenantId = selectedTenant?.id,
-                                tenantNameSnapshot = nameSnapshot,
-                                propertyId = prop?.id,
-                                propertyNameSnapshot = prop?.name ?: "",
-                                unitId = unit?.id,
-                                unitNumberSnapshot = unit?.unitNumber ?: "",
-                                category = category.name,
-                                amount = amount,
-                                dueDateMillis = dueDateMillis,
-                                paidDateMillis = if (status == PaymentStatus.PAID) System.currentTimeMillis() else null,
-                                status = status.name,
-                                paymentMethod = method.name,
-                                notes = notes.trim()
+                    val trimmedNotes = notes.trim()
+                    when {
+                        nameSnapshot.isBlank() || amount == null || amount <= 0.0 -> {
+                            errorMsg = lLang(lang, "يرجى تحديد المستأجر وإدخال مبلغ صحيح", "Please select a tenant and enter a valid amount")
+                        }
+                        category == PaymentCategory.ADVANCE && advanceAsRentCredit && selectedTenant == null -> {
+                            errorMsg = lLang(
+                                lang,
+                                "لا يمكن تسجيل دفعة مقدمة للإيجار بدون تحديد مستأجر نشط.",
+                                "Cannot record a contract rent advance without selecting an active tenant."
                             )
-                        )
+                        }
+                        category == PaymentCategory.ADVANCE && advanceAsRentCredit && ReceiptProvenance.containsEarnestKeyword(trimmedNotes) -> {
+                            errorMsg = lLang(
+                                lang,
+                                "العربون والمبالغ غير الإيجارية تُسجّل كـ \"عربون / مبلغ إضافي خارج الإيجار\".",
+                                "Earnest money must be recorded under Earnest / Additional Non-Rent."
+                            )
+                        }
+                        else -> {
+                            val unit = selectedTenant?.unitId?.let { uid -> units.find { it.id == uid } }
+                            val prop = (unit?.propertyId ?: selectedTenant?.propertyId)?.let { pid -> properties.find { it.id == pid } }
+                            val resolvedSourceSystem = when {
+                                category == PaymentCategory.RENT -> ReceiptProvenance.SOURCE_DIRECT_RENT_RECEIPT
+                                category == PaymentCategory.ADVANCE && advanceAsRentCredit -> ReceiptProvenance.SOURCE_ADVANCE_RENT_CREDIT
+                                category == PaymentCategory.ADVANCE -> ReceiptProvenance.SOURCE_DIRECT_ADDITIONAL_RECEIPT
+                                else -> ReceiptProvenance.SOURCE_PAYMENT_FORM
+                            }
+                            onSave(
+                                PaymentEntity(
+                                    receiptNumber = "",
+                                    tenantId = selectedTenant?.id,
+                                    tenantNameSnapshot = nameSnapshot,
+                                    propertyId = prop?.id,
+                                    propertyNameSnapshot = prop?.name ?: "",
+                                    unitId = unit?.id,
+                                    unitNumberSnapshot = unit?.unitNumber ?: "",
+                                    category = category.name,
+                                    amount = amount,
+                                    dueDateMillis = dueDateMillis,
+                                    paidDateMillis = if (status == PaymentStatus.PAID) System.currentTimeMillis() else null,
+                                    status = status.name,
+                                    paymentMethod = method.name,
+                                    notes = trimmedNotes,
+                                    sourceSystem = resolvedSourceSystem,
+                                    sourceKey = submissionSourceKey
+                                )
+                            )
+                        }
                     }
                 },
+                enabled = !isSaving,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                 modifier = Modifier
@@ -2249,6 +2437,14 @@ fun PaymentFormSheet(
                     .height(52.dp)
                     .testTag("save_payment_button")
             ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 Text(tr("حفظ السند", "Save Receipt"), color = colors.onPrimary, style = MaterialTheme.typography.titleMedium)
             }
     }

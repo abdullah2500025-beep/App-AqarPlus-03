@@ -147,7 +147,7 @@ fun ReportsScreen(
         uiState.units.size +
         uiState.scheduledInstallments.size +
         uiState.paymentCollectionTransactions.size
-    val isHeavyAnalyticsDataset = totalAnalyticsRecords > 150
+    val isHeavyAnalyticsDataset = totalAnalyticsRecords > 120
 
     var lastSnapshot by remember { mutableStateOf<ReportsAnalyticsSnapshot?>(null) }
     val syncSnapshot = remember(
@@ -162,6 +162,7 @@ fun ReportsScreen(
         uiState.paymentCollectionTransactions,
         uiState.legalActions,
         uiState.paymentSequenceResolution,
+        uiState.balanceResolution,
         filter
     ) {
         if (isHeavyAnalyticsDataset) {
@@ -178,7 +179,8 @@ fun ReportsScreen(
                 paymentCollections = uiState.paymentCollectionTransactions,
                 legalActions = uiState.legalActions,
                 sequenceResolution = uiState.paymentSequenceResolution,
-                filter = filter
+                filter = filter,
+                precomputedBalanceResolution = uiState.balanceResolution
             ).also { lastSnapshot = it }
         }
     }
@@ -196,6 +198,7 @@ fun ReportsScreen(
         uiState.paymentCollectionTransactions,
         uiState.legalActions,
         uiState.paymentSequenceResolution,
+        uiState.balanceResolution,
         filter
     ) {
         if (!isHeavyAnalyticsDataset) {
@@ -214,7 +217,8 @@ fun ReportsScreen(
                 paymentCollections = uiState.paymentCollectionTransactions,
                 legalActions = uiState.legalActions,
                 sequenceResolution = uiState.paymentSequenceResolution,
-                filter = filter
+                filter = filter,
+                precomputedBalanceResolution = uiState.balanceResolution
             )
         }
         lastSnapshot = built

@@ -125,6 +125,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.local.DelimitedPathCodec
 import com.example.data.local.LegalActionEntity
@@ -147,6 +148,7 @@ import com.example.domain.payments.InstallmentStatusAutoUpdater
 import com.example.domain.payments.MoneyHalala
 import com.example.domain.payments.PaymentBondClassifier
 import com.example.domain.payments.RiyadhDate
+import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.ui.MainUiState
 import com.example.ui.components.CompactExpandableNavChip
 import com.example.ui.components.DetailTopBar
@@ -354,6 +356,7 @@ fun TenantDetailScreen(
         )
     }
 
+    val timeRefreshSnapshot by TimeStatusRefreshHelper.refreshStateFlow.collectAsStateWithLifecycle()
     val now = System.currentTimeMillis()
     val thirtyDays = 30L * 86_400_000L
     val isExpired = !tenant.isActive || tenant.leaseEndMillis < now
@@ -1013,12 +1016,16 @@ fun TenantDetailScreen(
                     }
 
                     // Ejar Contract Number & Payment Schedule Progress Banner
-                    val detailScheduleProgress = computeTenantScheduleProgress(
-                        tenantId = tenant.id,
-                        installments = uiState.scheduledInstallments,
-                        payments = tenantPayments,
-                        balanceResolution = uiState.balanceResolution
-                    )
+                    val detailScheduleProgress = if (uiState.hasPrecomputedTenantProgress) {
+                        uiState.tenantScheduleProgressById[tenant.id]
+                    } else {
+                        computeTenantScheduleProgress(
+                            tenantId = tenant.id,
+                            installments = uiState.scheduledInstallments,
+                            payments = tenantPayments,
+                            balanceResolution = uiState.balanceResolution
+                        )
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.primaryAccent.copy(alpha = 0.08f),
@@ -1920,29 +1927,41 @@ fun TenantDetailScreen(
         // 4B. Collapsible Contract Payment Installments Schedule (تقسيم دفعات العقد - قابلة للطي فوق المبالغ الإضافية)
         if (sortedContractInstallments.isNotEmpty()) {
             item(key = "tenant_contract_installments_card") {
-                val todayRiyadh = remember { RiyadhDate.today() }
-                val activeInstallments = sortedContractInstallments.filter { inst ->
-                    val domainInst = inst.toDomain()
-                    val ib = uiState.balanceResolution?.installmentBalanceFor(inst.id)
-                    val isCancelled = ib?.isCancelled ?: (domainInst.status == InstallmentStatus.CANCELLED)
-                    val isPendingReview = ib?.isPendingReview ?: (domainInst.approvalState == InstallmentApprovalState.PENDING_REVIEW)
-                    !isCancelled && !isPendingReview
+                val todayRiyadh = remember(
+                    timeRefreshSnapshot.sequence,
+                    timeRefreshSnapshot.localDateIso,
+                    timeRefreshSnapshot.timeZoneId
+                ) { RiyadhDate.today() }
+                val activeInstallments = remember(sortedContractInstallments, uiState.balanceResolution) {
+                    sortedContractInstallments.filter { inst ->
+                        val domainInst = inst.toDomain()
+                        val ib = uiState.balanceResolution?.installmentBalanceFor(inst.id)
+                        val isCancelled = ib?.isCancelled ?: (domainInst.status == InstallmentStatus.CANCELLED)
+                        val isPendingReview = ib?.isPendingReview ?: (domainInst.approvalState == InstallmentApprovalState.PENDING_REVIEW)
+                        !isCancelled && !isPendingReview
+                    }
                 }
-                val totalExpected = activeInstallments.sumOf { inst ->
-                    uiState.balanceResolution?.installmentBalanceFor(inst.id)?.expectedHalalas ?: inst.expectedHalalas
-                } / 100.0
-                val totalCollected = activeInstallments.sumOf { inst ->
-                    uiState.balanceResolution?.installmentBalanceFor(inst.id)?.effectiveCollectedHalalas ?: inst.collectedHalalas
-                } / 100.0
-                val paidCount = activeInstallments.count { inst ->
-                    val ib = uiState.balanceResolution?.installmentBalanceFor(inst.id)
-                    val effCollected = ib?.effectiveCollectedHalalas ?: inst.collectedHalalas
-                    val effExpected = ib?.expectedHalalas ?: inst.expectedHalalas
-                    val domainInst = inst.toDomain().copy(
-                        expectedHalalas = effExpected,
-                        collectedHalalas = effCollected
-                    )
-                    InstallmentStatusAutoUpdater.resolveStatus(domainInst, todayRiyadh) == InstallmentStatus.PAID
+                val totalExpected = remember(activeInstallments, uiState.balanceResolution) {
+                    activeInstallments.sumOf { inst ->
+                        uiState.balanceResolution?.installmentBalanceFor(inst.id)?.expectedHalalas ?: inst.expectedHalalas
+                    } / 100.0
+                }
+                val totalCollected = remember(activeInstallments, uiState.balanceResolution) {
+                    activeInstallments.sumOf { inst ->
+                        uiState.balanceResolution?.installmentBalanceFor(inst.id)?.effectiveCollectedHalalas ?: inst.collectedHalalas
+                    } / 100.0
+                }
+                val paidCount = remember(activeInstallments, uiState.balanceResolution, todayRiyadh) {
+                    activeInstallments.count { inst ->
+                        val ib = uiState.balanceResolution?.installmentBalanceFor(inst.id)
+                        val effCollected = ib?.effectiveCollectedHalalas ?: inst.collectedHalalas
+                        val effExpected = ib?.expectedHalalas ?: inst.expectedHalalas
+                        val domainInst = inst.toDomain().copy(
+                            expectedHalalas = effExpected,
+                            collectedHalalas = effCollected
+                        )
+                        InstallmentStatusAutoUpdater.resolveStatus(domainInst, todayRiyadh) == InstallmentStatus.PAID
+                    }
                 }
                 val progressRatio = if (totalExpected > 0.0) (totalCollected / totalExpected).toFloat().coerceIn(0f, 1f) else 0f
 

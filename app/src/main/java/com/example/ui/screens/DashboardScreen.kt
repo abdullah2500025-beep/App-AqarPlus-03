@@ -125,6 +125,7 @@ import com.example.data.local.TenantEntity
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitStatus
 import com.example.domain.payments.BalanceResolutionResult
+import com.example.domain.payments.RiyadhDate
 import com.example.domain.payments.TimeStatusRefreshHelper
 import com.example.localization.formatUnitDisplayNumber
 import com.example.localization.localizedLabel
@@ -1370,7 +1371,25 @@ internal fun HeroFinancialOverviewCard(
         val yearLabel = Formatters.formatDisplayDigits(currentYear.toString())
 
         val hasRealRecords = payments.isNotEmpty() || collections.isNotEmpty()
-        val computedStats = HeroDashboardStatsCalculator.computePeriodStats(
+        val effectiveDateIso = if (referenceTimeMillis == null) {
+            RiyadhDate.fromEpochMillis(effectiveNowMillis).toIsoDate()
+        } else {
+            ""
+        }
+        val precomputedStats = if (
+            referenceTimeMillis == null &&
+            metrics.heroStatsLocalDateIso == effectiveDateIso &&
+            metrics.heroStatsTimeZoneId == timeZone.id
+        ) {
+            when (selectedPeriod) {
+                HeroIncomePeriod.WEEKLY -> metrics.heroWeekStats
+                HeroIncomePeriod.MONTHLY -> metrics.heroMonthStats
+                HeroIncomePeriod.YEARLY -> metrics.heroYearStats
+            }
+        } else {
+            null
+        }
+        val computedStats = precomputedStats ?: HeroDashboardStatsCalculator.computePeriodStats(
             period = selectedPeriod.toDomainPeriod(),
             payments = payments,
             collections = collections,

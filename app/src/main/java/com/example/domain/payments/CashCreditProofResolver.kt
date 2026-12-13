@@ -169,6 +169,32 @@ object CashCreditProofResolver {
 
         val dedupedTxs = deduplicateTransactions(transactions)
         val matchingSlices = dedupedTxs.filter { tx -> isAnyLedgerSliceForPayment(payment.id, tx) }
+        return computeLedgerRepresentationFromSlices(
+            payment = payment,
+            parentAmountHalalas = parentAmountHalalas,
+            matchingSlices = matchingSlices
+        )
+    }
+
+    internal fun emptyLedgerRepresentation(payment: PaymentEntity): PaymentLedgerRepresentation =
+        PaymentLedgerRepresentation(
+            paymentId = payment.id,
+            state = LedgerRepresentationState.NONE,
+            isRepresentedInLedger = false,
+            activeLedgerHalalas = 0L,
+            reversedLedgerHalalas = 0L,
+            parentAmountHalalas = toValidPositiveHalalasOrNull(payment.amount),
+            amountMatchesParent = false,
+            hasReversedSlice = false,
+            hasUnallocatedReviewSlice = false,
+            activeSliceKeys = emptyList()
+        )
+
+    private fun computeLedgerRepresentationFromSlices(
+        payment: PaymentEntity,
+        parentAmountHalalas: Long?,
+        matchingSlices: List<PaymentCollectionTransactionEntity>
+    ): PaymentLedgerRepresentation {
         if (matchingSlices.isEmpty()) {
             return PaymentLedgerRepresentation(
                 paymentId = payment.id,
@@ -267,6 +293,35 @@ object CashCreditProofResolver {
         val paymentsById = payments.filter { it.id > 0L }.associateBy { it.id }
         val installmentsById = installments.filter { it.id > 0L }.associateBy { it.id }
 
+        // Single-pass index of slices by candidate paymentId, rootKey, and transactionKey to avoid O(P*T) and O(U*T)
+        val slicesByPaymentId = HashMap<Long, MutableList<PaymentCollectionTransactionEntity>>(dedupedTransactions.size)
+        val slicesByRootKey = HashMap<String, MutableList<PaymentCollectionTransactionEntity>>(dedupedTransactions.size)
+        val slicesByTxKey = HashMap<String, MutableList<PaymentCollectionTransactionEntity>>(dedupedTransactions.size)
+        val txRootKeys = ArrayList<String>(dedupedTransactions.size)
+
+        dedupedTransactions.forEach { tx ->
+            val rk = extractCreditRootKey(tx)
+            txRootKeys += rk
+            if (rk.isNotBlank()) {
+                slicesByRootKey.getOrPut(rk) { mutableListOf() }.add(tx)
+            }
+            if (tx.transactionKey.isNotBlank()) {
+                slicesByTxKey.getOrPut(tx.transactionKey) { mutableListOf() }.add(tx)
+            }
+            val legacyId = tx.legacyPaymentId?.takeIf { it > 0L }
+            val keyPaymentId = extractLegacyPaymentIdFromTransactionKey(tx.transactionKey)?.takeIf { it > 0L }
+            val rootPaymentId = extractLegacyPaymentIdFromRootKey(rk)?.takeIf { it > 0L }
+            if (legacyId != null) {
+                slicesByPaymentId.getOrPut(legacyId) { mutableListOf() }.add(tx)
+            }
+            if (keyPaymentId != null && keyPaymentId != legacyId) {
+                slicesByPaymentId.getOrPut(keyPaymentId) { mutableListOf() }.add(tx)
+            }
+            if (rootPaymentId != null && rootPaymentId != legacyId && rootPaymentId != keyPaymentId) {
+                slicesByPaymentId.getOrPut(rootPaymentId) { mutableListOf() }.add(tx)
+            }
+        }
+
         val unallocatedTxs = dedupedTransactions.filter { tx ->
             tx.allocationStatus == CollectionAllocationStatus.UNALLOCATED_HISTORICAL.name ||
                 tx.allocationStatus == CollectionAllocationStatus.UNALLOCATED_REVIEW.name
@@ -281,15 +336,35 @@ object CashCreditProofResolver {
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, list) -> list.size }
 
+        val pendingReviewInstallments = installments.filter {
+            it.status != InstallmentStatus.CANCELLED.name &&
+                it.approvalState == InstallmentApprovalState.PENDING_REVIEW.name
+        }
+        val openLegalActions = legalActions.filter { !it.isClosed }
+        val cashConfirmedAudits = auditLogs.filter { it.actionType == "CASH_RECEIPT_CONFIRMED" }
+
         val assessments = unallocatedTxs.map { tx ->
+            val txRoot = extractCreditRootKey(tx)
+            val txParentId = resolveEffectiveParentId(tx)
+            val relatedCandidateSet = LinkedHashSet<PaymentCollectionTransactionEntity>()
+            if (txParentId != null) {
+                slicesByPaymentId[txParentId]?.let { relatedCandidateSet.addAll(it) }
+            }
+            if (txRoot.isNotBlank()) {
+                slicesByRootKey[txRoot]?.let { relatedCandidateSet.addAll(it) }
+            }
+            if (tx.transactionKey.isNotBlank()) {
+                slicesByTxKey[tx.transactionKey]?.let { relatedCandidateSet.addAll(it) }
+            }
+            val candidateTransactions = relatedCandidateSet.toList()
             assessSingleTransaction(
                 tx = tx,
-                allTransactions = dedupedTransactions,
+                allTransactions = candidateTransactions,
                 paymentsById = paymentsById,
-                installments = installments,
+                installments = pendingReviewInstallments,
                 installmentsById = installmentsById,
-                legalActions = legalActions,
-                auditLogs = auditLogs,
+                legalActions = openLegalActions,
+                auditLogs = cashConfirmedAudits,
                 tenantNotesById = tenantNotesById,
                 tenantSourceSystemsById = tenantSourceSystemsById,
                 consumedRootKeys = consumedRootKeys,
@@ -301,11 +376,17 @@ object CashCreditProofResolver {
 
         val eligible = assessments.filter { it.isEligible }
         val manualReview = assessments.filter { !it.isEligible }
-        val paymentRepresentations = payments
-            .filter { it.id > 0L }
-            .associate { payment ->
-                payment.id to resolveLedgerRepresentation(payment, dedupedTransactions)
-            }
+        val paymentRepresentations = HashMap<Long, PaymentLedgerRepresentation>(payments.size)
+        for (payment in payments) {
+            if (payment.id <= 0L || payment.id in paymentRepresentations) continue
+            val parentAmountHalalas = toValidPositiveHalalasOrNull(payment.amount)
+            val matchingSlices = slicesByPaymentId[payment.id].orEmpty()
+            paymentRepresentations[payment.id] = computeLedgerRepresentationFromSlices(
+                payment = payment,
+                parentAmountHalalas = parentAmountHalalas,
+                matchingSlices = matchingSlices
+            )
+        }
 
         return CreditProofPortfolioResult(
             assessments = assessments,
@@ -759,9 +840,24 @@ object CashCreditProofResolver {
         installmentsById: Map<Long, ScheduledInstallmentEntity>
     ): Boolean {
         if (parent.categoryEnum in NON_CASH_FEE_CATEGORIES) return true
+        if (ReceiptProvenance.isExplicitAdditionalReceipt(parent)) return true
+        if (ReceiptProvenance.containsEarnestKeyword(parent.notes) ||
+            ReceiptProvenance.containsEarnestKeyword(tx.notes)
+        ) {
+            return true
+        }
         if (containsAnyFeeOrUtilityNote(parent.notes) || containsAnyFeeOrUtilityNote(tx.notes)) return true
         if (PaymentBondClassifier.detectUnambiguousFeeCategoryFromNotes(parent.notes) != null) return true
         if (PaymentBondClassifier.detectUnambiguousFeeCategoryFromNotes(tx.notes) != null) return true
+        if (ReceiptProvenance.containsExplicitNonRentFeeOrEarnest(parent.notes) ||
+            ReceiptProvenance.containsExplicitNonRentFeeOrEarnest(tx.notes)
+        ) {
+            return true
+        }
+
+        if (parent.categoryEnum == PaymentCategory.ADVANCE) {
+            return !ReceiptProvenance.isConfirmedContractAdvance(parent)
+        }
 
         if (parent.categoryEnum == PaymentCategory.DEBT) {
             val linkedInst = parent.installmentId?.let { installmentsById[it] } ?: return true
@@ -777,7 +873,8 @@ object CashCreditProofResolver {
 
         val classification = PaymentBondClassifier.classifyPayment(parent, installmentsById)
         return when (classification.effectiveCategory) {
-            PaymentCategory.RENT, PaymentCategory.ADVANCE -> false
+            PaymentCategory.RENT -> false
+            PaymentCategory.ADVANCE -> !ReceiptProvenance.isConfirmedContractAdvance(parent)
             else -> true
         }
     }

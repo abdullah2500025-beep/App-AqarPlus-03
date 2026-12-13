@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Notes
+import androidx.compose.material.icons.rounded.Percent
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Phone
@@ -107,6 +108,7 @@ import com.example.data.local.PropertyEntity
 import com.example.data.local.ResponsiblePersonDraft
 import com.example.data.local.TenantEntity
 import com.example.data.local.TenantType
+import com.example.data.local.TenantVatMode
 import com.example.data.local.UnitEntity
 import com.example.data.local.UnitPersonRole
 import com.example.data.local.UnitStatus
@@ -127,9 +129,11 @@ import com.example.ui.components.emeraldSwitchColors
 import com.example.ui.components.safeRequestFocus
 import com.example.ui.theme.AppColors
 import com.example.ui.theme.LocalAppLanguage
+import com.example.utils.Formatters
 import java.io.File
 import java.util.Calendar
 import kotlin.math.abs
+import kotlin.math.round
 
 private enum class LeaseDurationPreset(val arabicLabel: String, val englishLabel: String, val months: Int) {
     THREE_MONTHS("3 أشهر", "3 Months", 3),
@@ -145,6 +149,7 @@ private sealed interface ContactPickTarget {
     data object Primary : ContactPickTarget
     data class Extra(val index: Int) : ContactPickTarget
     data class Responsible(val index: Int) : ContactPickTarget
+    data class ResponsibleExtra(val responsibleIndex: Int, val phoneIndex: Int) : ContactPickTarget
 }
 
 private fun addMonthsToTenantFormMillis(startMillis: Long, months: Int): Long {
@@ -203,7 +208,9 @@ fun TenantFormSheet(
     onSaveWithFirstDue: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?) -> Unit)? = null,
     existingResponsiblePersons: List<PersonUnitRoleEntity> = emptyList(),
     onSaveFull: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?, List<ResponsiblePersonDraft>) -> Unit)? = null,
-    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null
+    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null,
+    companyTaxRatePercent: Double = 0.0,
+    currencySymbol: String = com.example.ui.theme.SaudiRiyalFontSupport.FALLBACK_SYMBOL
 ) {
     TenantFormScreen(
         existing = existing,
@@ -218,7 +225,9 @@ fun TenantFormSheet(
         onSaveWithFirstDue = onSaveWithFirstDue,
         existingResponsiblePersons = existingResponsiblePersons,
         onSaveFull = onSaveFull,
-        onCopyDocumentUrisOrdered = onCopyDocumentUrisOrdered
+        onCopyDocumentUrisOrdered = onCopyDocumentUrisOrdered,
+        companyTaxRatePercent = companyTaxRatePercent,
+        currencySymbol = currencySymbol
     )
 }
 
@@ -237,7 +246,9 @@ fun TenantFormScreen(
     onSaveWithFirstDue: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?) -> Unit)? = null,
     existingResponsiblePersons: List<PersonUnitRoleEntity> = emptyList(),
     onSaveFull: ((TenantEntity, List<CustomScheduleDraft>, Boolean, Long?, List<ResponsiblePersonDraft>) -> Unit)? = null,
-    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null
+    onCopyDocumentUrisOrdered: ((List<Uri>, String, (List<Pair<String, String>>) -> Unit) -> Unit)? = null,
+    companyTaxRatePercent: Double = 0.0,
+    currencySymbol: String = com.example.ui.theme.SaudiRiyalFontSupport.FALLBACK_SYMBOL
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -261,14 +272,15 @@ fun TenantFormScreen(
     }
 
     val defaultFirstInstallmentLabel = tr("الدفعة الأولى", "Installment 1")
-    val defaults = remember(existingId, preselectedUnitId, existingFirstDueDateMillis) {
+    val defaults = remember(existingId, preselectedUnitId, existingFirstDueDateMillis, companyTaxRatePercent) {
         resolveTenantFormDefaults(
             existing = existing,
             preselectedUnitId = preselectedUnitId,
             availableUnits = availableUnits,
             existingCustomItems = existingCustomItems,
             existingFirstDueDateMillis = existingFirstDueDateMillis,
-            defaultFirstInstallmentLabel = defaultFirstInstallmentLabel
+            defaultFirstInstallmentLabel = defaultFirstInstallmentLabel,
+            companyTaxRatePercent = companyTaxRatePercent
         )
     }
 
@@ -290,11 +302,13 @@ fun TenantFormScreen(
             existingResponsiblePersons
                 .filter { it.roleEnum != UnitPersonRole.TENANT }
                 .forEach { roleEntity ->
+                    val decodedPhones = roleEntity.allOverridePhones
                     add(
                         ResponsiblePersonDraft(
                             id = roleEntity.id,
                             name = roleEntity.personName.ifBlank { roleEntity.notes.substringBefore("•").trim() },
-                            phone = roleEntity.phoneOverride,
+                            phone = decodedPhones.firstOrNull().orEmpty(),
+                            extraPhones = decodedPhones.drop(1),
                             role = roleEntity.roleEnum,
                             notes = roleEntity.notes
                         )
@@ -324,6 +338,9 @@ fun TenantFormScreen(
 
     var rentAmountText by remember(existingId) { mutableStateOf(defaults.rentAmountText) }
     var paymentCycle by remember(existingId) { mutableStateOf(defaults.paymentCycle) }
+    var vatEnabled by remember(existingId) { mutableStateOf(defaults.vatEnabled) }
+    var vatRateText by remember(existingId) { mutableStateOf(defaults.vatRateText) }
+    var vatAddOnTop by remember(existingId) { mutableStateOf(false) }
     var brokerageFeeText by remember(existingId) { mutableStateOf(defaults.brokerageFeeText) }
     var earlyCancelFeeText by remember(existingId) { mutableStateOf(defaults.earlyCancelFeeText) }
     var securityDepositText by remember(existingId) { mutableStateOf(defaults.securityDepositText) }
@@ -376,6 +393,17 @@ fun TenantFormScreen(
                                 phone = pickedPhone.ifBlank { current.phone },
                                 name = if (current.name.isBlank() && pickedName.isNotBlank()) pickedName else current.name
                             )
+                        }
+                    }
+                    is ContactPickTarget.ResponsibleExtra -> {
+                        if (target.responsibleIndex in responsiblePersons.indices && pickedPhone.isNotBlank()) {
+                            val current = responsiblePersons[target.responsibleIndex]
+                            if (target.phoneIndex in current.extraPhones.indices) {
+                                val updatedExtra = current.extraPhones.toMutableList().apply {
+                                    this[target.phoneIndex] = pickedPhone
+                                }
+                                responsiblePersons[target.responsibleIndex] = current.copy(extraPhones = updatedExtra)
+                            }
                         }
                     }
                 }
@@ -788,7 +816,9 @@ fun TenantFormScreen(
 
                                         EmeraldTextField(
                                             value = resp.name,
-                                            onValueChange = { responsiblePersons[idx] = resp.copy(name = it) },
+                                            onValueChange = { newName ->
+                                                responsiblePersons[idx] = responsiblePersons[idx].copy(name = newName)
+                                            },
                                             label = tr("اسم المسؤول", "Responsible Name"),
                                             placeholder = tr("الاسم أو الصفة", "Name or title"),
                                             leadingIcon = Icons.Rounded.Person,
@@ -803,7 +833,9 @@ fun TenantFormScreen(
                                         ) {
                                             EmeraldTextField(
                                                 value = resp.phone,
-                                                onValueChange = { responsiblePersons[idx] = resp.copy(phone = it) },
+                                                onValueChange = { newPhone ->
+                                                    responsiblePersons[idx] = responsiblePersons[idx].copy(phone = newPhone)
+                                                },
                                                 label = tr("رقم الجوال", "Phone"),
                                                 placeholder = "05XXXXXXXX",
                                                 keyboardType = KeyboardType.Phone,
@@ -828,6 +860,102 @@ fun TenantFormScreen(
                                                         imageVector = Icons.Rounded.Contacts,
                                                         contentDescription = tr("استيراد من جهات الاتصال", "Import from Contacts"),
                                                         tint = colors.primaryAccent
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = colors.primaryAccent.copy(alpha = 0.12f),
+                                                border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.35f)),
+                                                modifier = Modifier.size(52.dp)
+                                            ) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val current = responsiblePersons[idx]
+                                                        responsiblePersons[idx] = current.copy(extraPhones = current.extraPhones + "")
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .testTag("tenant_responsible_add_phone_$idx")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Add,
+                                                        contentDescription = tr("إضافة رقم جوال آخر", "Add another phone"),
+                                                        tint = colors.primaryAccent
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        resp.extraPhones.forEachIndexed { phoneIdx, extraPhoneVal ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.Bottom,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                EmeraldTextField(
+                                                    value = extraPhoneVal,
+                                                    onValueChange = { newExtraPhone ->
+                                                        val current = responsiblePersons[idx]
+                                                        if (phoneIdx in current.extraPhones.indices) {
+                                                            val updatedList = current.extraPhones.toMutableList().apply {
+                                                                this[phoneIdx] = newExtraPhone
+                                                            }
+                                                            responsiblePersons[idx] = current.copy(extraPhones = updatedList)
+                                                        }
+                                                    },
+                                                    label = if (lang == "en") "Additional Phone #${phoneIdx + 1}" else "جوال إضافي #${phoneIdx + 1}",
+                                                    placeholder = "05XXXXXXXX",
+                                                    keyboardType = KeyboardType.Phone,
+                                                    leadingIcon = Icons.Rounded.Phone,
+                                                    imeAction = ImeAction.Next,
+                                                    modifier = Modifier.weight(1f),
+                                                    testTag = "tenant_responsible_extra_phone_${idx}_$phoneIdx"
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = colors.primaryAccent.copy(alpha = 0.08f),
+                                                    border = BorderStroke(1.dp, colors.border),
+                                                    modifier = Modifier.size(52.dp)
+                                                ) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            launchContactPicker(
+                                                                ContactPickTarget.ResponsibleExtra(
+                                                                    responsibleIndex = idx,
+                                                                    phoneIndex = phoneIdx
+                                                                )
+                                                            )
+                                                        },
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .testTag("tenant_responsible_pick_contact_extra_${idx}_$phoneIdx")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Contacts,
+                                                            contentDescription = tr("استيراد من جهات الاتصال", "Import from Contacts"),
+                                                            tint = colors.primaryAccent
+                                                        )
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        val current = responsiblePersons[idx]
+                                                        if (phoneIdx in current.extraPhones.indices) {
+                                                            val updatedList = current.extraPhones.toMutableList().apply {
+                                                                removeAt(phoneIdx)
+                                                            }
+                                                            responsiblePersons[idx] = current.copy(extraPhones = updatedList)
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("tenant_responsible_remove_phone_${idx}_$phoneIdx")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = tr("حذف الرقم", "Remove phone"),
+                                                        tint = colors.error
                                                     )
                                                 }
                                             }
@@ -1370,6 +1498,199 @@ fun TenantFormScreen(
                         }
                     }
 
+                    // 10B. Value Added Tax (VAT) Option
+                    val parsedVatRate = (vatRateText.trim().replace(',', '.').toDoubleOrNull()
+                        ?: (if (companyTaxRatePercent > 0.0) companyTaxRatePercent else 15.0))
+                        .coerceIn(0.0, 100.0)
+                    val formattedVatRate = if (parsedVatRate % 1.0 == 0.0) {
+                        parsedVatRate.toInt().toString()
+                    } else {
+                        String.format(java.util.Locale.US, "%.2f", parsedVatRate).trimEnd('0').trimEnd('.')
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, if (vatEnabled) colors.primaryAccent.copy(alpha = 0.4f) else colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TenantFormToggleRow(
+                                icon = Icons.Rounded.Percent,
+                                title = tr("تفعيل ضريبة القيمة المضافة", "Enable Value Added Tax (VAT)"),
+                                subtitle = if (vatEnabled) {
+                                    if (lang == "en") {
+                                        "VAT enabled for this lease ($formattedVatRate%)"
+                                    } else {
+                                        "الضريبة مفعلة على هذا العقد ($formattedVatRate%)"
+                                    }
+                                } else {
+                                    tr("الضريبة غير مفعلة لهذا العقد (بدون ضريبة)", "VAT disabled for this lease (exempt / 0%)")
+                                },
+                                checked = vatEnabled,
+                                onCheckedChange = { enabled ->
+                                    vatEnabled = enabled
+                                    if (enabled && (vatRateText.isBlank() || (vatRateText.toDoubleOrNull() ?: 0.0) <= 0.0)) {
+                                        val fallbackRate = if (companyTaxRatePercent > 0.0) companyTaxRatePercent else 15.0
+                                        vatRateText = if (fallbackRate % 1.0 == 0.0) fallbackRate.toInt().toString() else fallbackRate.toString()
+                                    }
+                                },
+                                testTag = "tenant_vat_enabled_switch"
+                            )
+
+                            AnimatedVisibility(visible = vatEnabled) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    HorizontalDivider(color = colors.border)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Bottom,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        EmeraldTextField(
+                                            value = vatRateText,
+                                            onValueChange = { vatRateText = it },
+                                            label = tr("نسبة الضريبة (%)", "VAT Rate (%)"),
+                                            placeholder = "15",
+                                            keyboardType = KeyboardType.Decimal,
+                                            leadingIcon = Icons.Rounded.Percent,
+                                            imeAction = ImeAction.Next,
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "tenant_vat_rate_input"
+                                        )
+                                        FilterChip(
+                                            selected = abs(parsedVatRate - 15.0) < 0.01,
+                                            onClick = { vatRateText = "15" },
+                                            label = { Text("15%", style = MaterialTheme.typography.labelMedium) },
+                                            colors = emeraldFilterChipColors(),
+                                            border = emeraldFilterChipBorder(abs(parsedVatRate - 15.0) < 0.01),
+                                            modifier = Modifier.testTag("tenant_vat_rate_chip_15")
+                                        )
+                                        FilterChip(
+                                            selected = abs(parsedVatRate - 5.0) < 0.01,
+                                            onClick = { vatRateText = "5" },
+                                            label = { Text("5%", style = MaterialTheme.typography.labelMedium) },
+                                            colors = emeraldFilterChipColors(),
+                                            border = emeraldFilterChipBorder(abs(parsedVatRate - 5.0) < 0.01),
+                                            modifier = Modifier.testTag("tenant_vat_rate_chip_5")
+                                        )
+                                    }
+
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = !vatAddOnTop,
+                                            onClick = { vatAddOnTop = false },
+                                            label = {
+                                                Text(
+                                                    tr("المبلغ شامل الضريبة", "Rent Includes VAT"),
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                            },
+                                            colors = emeraldFilterChipColors(),
+                                            border = emeraldFilterChipBorder(!vatAddOnTop),
+                                            modifier = Modifier.testTag("tenant_vat_mode_inclusive")
+                                        )
+                                        FilterChip(
+                                            selected = vatAddOnTop,
+                                            onClick = { vatAddOnTop = true },
+                                            label = {
+                                                Text(
+                                                    tr("إضافة الضريبة على الإيجار", "Add VAT to Rent"),
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                            },
+                                            colors = emeraldFilterChipColors(),
+                                            border = emeraldFilterChipBorder(vatAddOnTop),
+                                            modifier = Modifier.testTag("tenant_vat_mode_exclusive")
+                                        )
+                                    }
+
+                                    val enteredRentVal = if (paymentCycle == PaymentCycle.CUSTOM) {
+                                        rentAmountText.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 }
+                                            ?: customDrafts.sumOf { it.amount }
+                                    } else {
+                                        rentAmountText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                                    }
+                                    if (enteredRentVal > 0.0 && parsedVatRate > 0.0) {
+                                        val rateRatio = parsedVatRate / 100.0
+                                        val (subtotalAmt, vatAmt, totalAmt) = if (vatAddOnTop) {
+                                            val vat = round(enteredRentVal * rateRatio * 100.0) / 100.0
+                                            val tot = round((enteredRentVal + vat) * 100.0) / 100.0
+                                            Triple(enteredRentVal, vat, tot)
+                                        } else {
+                                            val sub = round((enteredRentVal / (1.0 + rateRatio)) * 100.0) / 100.0
+                                            val vat = round((enteredRentVal - sub) * 100.0) / 100.0
+                                            Triple(sub, vat, enteredRentVal)
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = colors.canvasBg,
+                                            border = BorderStroke(1.dp, colors.border),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("tenant_vat_preview_box")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        tr("المبلغ قبل الضريبة", "Subtotal (Excl. VAT)"),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.textMuted
+                                                    )
+                                                    Text(
+                                                        Formatters.formatAmount(subtotalAmt, currencySymbol),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.textPrimary
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        if (lang == "en") "VAT ($formattedVatRate%)" else "الضريبة المضافة ($formattedVatRate%)",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.textMuted
+                                                    )
+                                                    Text(
+                                                        Formatters.formatAmount(vatAmt, currencySymbol),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.primaryAccent
+                                                    )
+                                                }
+                                                HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        tr("الإجمالي شامل الضريبة", "Total (Incl. VAT)"),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.textPrimary
+                                                    )
+                                                    Text(
+                                                        Formatters.formatAmount(totalAmt, currencySymbol),
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.primaryAccent
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 11. Contract Fees & Security Deposit
                     Text(tr("الرسوم والعمولات والتأمين المرتبطة بالعقد", "Contract Fees, Commissions & Deposit"), style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1567,13 +1888,32 @@ fun TenantFormScreen(
                             } else if (paymentCycle != PaymentCycle.CUSTOM && rent <= 0.0) {
                                 errorMsg = lLang(lang, "يرجى إدخال قيمة الإيجار", "Please enter the rent amount")
                             } else {
-                                val effectiveRent = if (paymentCycle == PaymentCycle.CUSTOM && rent <= 0.0) {
+                                val effectiveVatRate = (vatRateText.trim().replace(',', '.').toDoubleOrNull()
+                                    ?: (if (companyTaxRatePercent > 0.0) companyTaxRatePercent else 15.0))
+                                    .coerceIn(0.0, 100.0)
+                                val vatMultiplier = if (vatEnabled && vatAddOnTop && effectiveVatRate > 0.0) {
+                                    1.0 + (effectiveVatRate / 100.0)
+                                } else {
+                                    1.0
+                                }
+                                val rawEffectiveRent = if (paymentCycle == PaymentCycle.CUSTOM && rent <= 0.0) {
                                     customDrafts.sumOf { it.amount }
                                 } else {
                                     rent
                                 }
+                                val effectiveRent = if (vatMultiplier != 1.0) {
+                                    round(rawEffectiveRent * vatMultiplier * 100.0) / 100.0
+                                } else {
+                                    rawEffectiveRent
+                                }
                                 val draftsToSave = if (paymentCycle == PaymentCycle.CUSTOM) {
-                                    customDrafts.sortedBy { it.dueDateMillis }
+                                    customDrafts.sortedBy { it.dueDateMillis }.map { d ->
+                                        if (vatMultiplier != 1.0 && d.amount > 0.0) {
+                                            d.copy(amount = round(d.amount * vatMultiplier * 100.0) / 100.0)
+                                        } else {
+                                            d
+                                        }
+                                    }
                                 } else {
                                     emptyList()
                                 }
@@ -1599,8 +1939,18 @@ fun TenantFormScreen(
                                 val cleanedContractDocs = contractDocs.filter { it.first.isNotBlank() }.distinctBy { it.first }
                                 val cleanedCommercialRegDocs = commercialRegDocs.filter { it.first.isNotBlank() }.distinctBy { it.first }
                                 val cleanedResponsibles = responsiblePersons
-                                    .map { it.copy(name = it.name.trim(), phone = it.phone.trim(), notes = it.notes.trim()) }
-                                    .filter { it.name.isNotBlank() || it.phone.isNotBlank() }
+                                    .map { draft ->
+                                        val mergedPhones = LeadAndTenantDedupHelper.mergeExtraPhones(
+                                            listOf(draft.phone) + draft.extraPhones
+                                        )
+                                        draft.copy(
+                                            name = draft.name.trim(),
+                                            phone = mergedPhones.firstOrNull().orEmpty(),
+                                            extraPhones = mergedPhones.drop(1),
+                                            notes = draft.notes.trim()
+                                        )
+                                    }
+                                    .filter { it.name.isNotBlank() || it.phone.isNotBlank() || it.extraPhones.isNotEmpty() }
 
                                 val scheduleChanged = existing == null ||
                                     leaseStartMillis != existing.leaseStartMillis ||
@@ -1610,6 +1960,9 @@ fun TenantFormScreen(
                                     abs(brokerageVal - existing.brokerageFee) > 0.01 ||
                                     firstDueManuallyEdited ||
                                     customChanged
+
+                                val vatModeToSave = if (vatEnabled) TenantVatMode.ENABLED else TenantVatMode.DISABLED
+                                val vatRateToSave = if (vatEnabled && effectiveVatRate > 0.0) effectiveVatRate else null
 
                                 val savedEntity = buildSavedTenantEntity(
                                     existing = existing,
@@ -1638,7 +1991,9 @@ fun TenantFormScreen(
                                     cleanedCommercialRegDocs = cleanedCommercialRegDocs,
                                     notes = notes.trim(),
                                     tenantType = tenantType,
-                                    resolvedUnitIds = resolvedUnitIds
+                                    resolvedUnitIds = resolvedUnitIds,
+                                    vatMode = vatModeToSave,
+                                    vatRatePercent = vatRateToSave
                                 )
 
                                 when {
@@ -2048,6 +2403,8 @@ private data class TenantFormDefaults(
     val waterMeterNumber: String,
     val rentAmountText: String,
     val paymentCycle: PaymentCycle,
+    val vatEnabled: Boolean,
+    val vatRateText: String,
     val brokerageFeeText: String,
     val earlyCancelFeeText: String,
     val securityDepositText: String,
@@ -2065,7 +2422,8 @@ private fun resolveTenantFormDefaults(
     availableUnits: List<UnitEntity>,
     existingCustomItems: List<CustomScheduleItemEntity>,
     existingFirstDueDateMillis: Long?,
-    defaultFirstInstallmentLabel: String
+    defaultFirstInstallmentLabel: String,
+    companyTaxRatePercent: Double = 0.0
 ): TenantFormDefaults {
     val selectedUnits: List<Long?> = if (existing != null && existing.allUnitIds.isNotEmpty()) {
         existing.allUnitIds
@@ -2094,6 +2452,16 @@ private fun resolveTenantFormDefaults(
         existing != null &&
         RiyadhDate.fromEpochMillis(existingFirstDueDateMillis) != RiyadhDate.fromEpochMillis(existing.leaseStartMillis)
 
+    val initialVatEnabled = existing?.isVatEnabled ?: false
+    val initialVatRate = existing?.customVatRatePercent
+        ?: companyTaxRatePercent.takeIf { it > 0.0 }
+        ?: 15.0
+    val initialVatRateText = if (initialVatRate % 1.0 == 0.0) {
+        initialVatRate.toInt().toString()
+    } else {
+        initialVatRate.toString()
+    }
+
     return TenantFormDefaults(
         tenantType = if (existing != null) existing.tenantTypeEnum else TenantType.INDIVIDUAL,
         fullName = if (existing != null) existing.fullName else "",
@@ -2115,6 +2483,8 @@ private fun resolveTenantFormDefaults(
         waterMeterNumber = if (existing != null) existing.waterMeterNumber else "",
         rentAmountText = formatInitialMoneyText(initialRent),
         paymentCycle = if (existing != null) existing.cycleEnum else PaymentCycle.MONTHLY,
+        vatEnabled = initialVatEnabled,
+        vatRateText = initialVatRateText,
         brokerageFeeText = formatInitialMoneyText(if (existing != null) existing.brokerageFee else null),
         earlyCancelFeeText = formatInitialMoneyText(if (existing != null) existing.earlyCancellationFee else null),
         securityDepositText = formatInitialMoneyText(if (existing != null) existing.securityDeposit else null),
@@ -2159,7 +2529,9 @@ private fun buildSavedTenantEntity(
     cleanedCommercialRegDocs: List<Pair<String, String>>,
     notes: String,
     tenantType: TenantType,
-    resolvedUnitIds: List<Long>
+    resolvedUnitIds: List<Long>,
+    vatMode: TenantVatMode,
+    vatRatePercent: Double?
 ): TenantEntity {
     val firstContractDoc = cleanedContractDocs.firstOrNull()
     val nowMillis = System.currentTimeMillis()
@@ -2203,7 +2575,11 @@ private fun buildSavedTenantEntity(
         isManuallyEdited = if (existing != null) existing.isManuallyEdited else false,
         tenantType = tenantType.name,
         additionalPhonesJoined = LeadAndTenantDedupHelper.encodeExtraPhones(cleanedExtraPhones),
-        linkedUnitIdsJoined = resolvedUnitIds.joinToString(","),
+        linkedUnitIdsJoined = TenantEntity.encodeLinkedUnitIds(
+            unitIds = resolvedUnitIds,
+            vatMode = vatMode,
+            vatRatePercent = vatRatePercent
+        ),
         idDocumentPathsJoined = DelimitedPathCodec.encodePaths(cleanedIdPaths),
         contractDocumentPathsJoined = DelimitedPathCodec.encodePathMimePairs(cleanedContractDocs),
         commercialRegistrationPathsJoined = DelimitedPathCodec.encodePathMimePairs(cleanedCommercialRegDocs)

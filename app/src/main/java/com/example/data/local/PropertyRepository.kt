@@ -490,7 +490,11 @@ class PropertyRepository(
                         tenant.copy(
                             unitId = nextPrimary.id,
                             propertyId = nextPrimary.propertyId,
-                            linkedUnitIdsJoined = survivingUnits.joinToString(",") { it.id.toString() }
+                            linkedUnitIdsJoined = TenantEntity.encodeLinkedUnitIds(
+                                unitIds = survivingUnits.map { it.id },
+                                vatMode = tenant.vatMode,
+                                vatRatePercent = tenant.customVatRatePercent
+                            )
                         )
                     )
                 } else {
@@ -500,7 +504,11 @@ class PropertyRepository(
                         tenant.copy(
                             propertyId = null,
                             unitId = null,
-                            linkedUnitIdsJoined = "",
+                            linkedUnitIdsJoined = TenantEntity.encodeLinkedUnitIds(
+                                unitIds = emptyList(),
+                                vatMode = tenant.vatMode,
+                                vatRatePercent = tenant.customVatRatePercent
+                            ),
                             isActive = false
                         )
                     )
@@ -647,7 +655,11 @@ class PropertyRepository(
                         tenant.copy(
                             unitId = nextPrimaryId,
                             propertyId = nextPrimaryUnit?.propertyId ?: tenant.propertyId,
-                            linkedUnitIdsJoined = remainingUnitIds.joinToString(",")
+                            linkedUnitIdsJoined = TenantEntity.encodeLinkedUnitIds(
+                                unitIds = remainingUnitIds,
+                                vatMode = tenant.vatMode,
+                                vatRatePercent = tenant.customVatRatePercent
+                            )
                         )
                     )
                 } else {
@@ -656,7 +668,11 @@ class PropertyRepository(
                     tenantDao.updateTenant(
                         tenant.copy(
                             unitId = null,
-                            linkedUnitIdsJoined = "",
+                            linkedUnitIdsJoined = TenantEntity.encodeLinkedUnitIds(
+                                unitIds = emptyList(),
+                                vatMode = tenant.vatMode,
+                                vatRatePercent = tenant.customVatRatePercent
+                            ),
                             isActive = false
                         )
                     )
@@ -779,7 +795,11 @@ class PropertyRepository(
             val primaryUnitId = resolvedUnitIds.firstOrNull()
             val primaryUnit = primaryUnitId?.let { unitDao.getUnitById(it) }
             val resolvedPropId = tenant.propertyId ?: primaryUnit?.propertyId
-            val normalizedLinkedUnits = resolvedUnitIds.joinToString(",")
+            val normalizedLinkedUnits = TenantEntity.encodeLinkedUnitIds(
+                unitIds = resolvedUnitIds,
+                vatMode = tenant.vatMode,
+                vatRatePercent = tenant.customVatRatePercent
+            )
             val normalizedExtraPhones = tenant.extraPhones
             val effectiveSecondaryPhone = normalizedExtraPhones.firstOrNull().orEmpty()
             val normalizedIdDocs = tenant.allIdDocumentPaths
@@ -886,14 +906,17 @@ class PropertyRepository(
             if (syncResponsiblePersons) {
                 personUnitRoleDao.deleteSecondaryRolesForTenant(savedId)
                 val cleanedRoles = responsiblePersons
-                    .filter { it.name.isNotBlank() || it.phone.isNotBlank() }
+                    .filter { it.name.isNotBlank() || it.phone.isNotBlank() || it.extraPhones.any { p -> p.isNotBlank() } }
                     .mapIndexed { idx, draft ->
+                        val encodedPhones = LeadAndTenantDedupHelper.encodeExtraPhones(
+                            listOf(draft.phone) + draft.extraPhones
+                        )
                         PersonUnitRoleEntity(
                             tenantId = savedId,
                             unitId = primaryUnitId,
                             role = draft.role.name,
                             isPrimaryContact = false,
-                            phoneOverride = draft.phone.trim(),
+                            phoneOverride = encodedPhones,
                             notes = draft.notes.trim(),
                             sourceSystem = "LOCAL_TENANT_FORM",
                             sourceKey = "TENANT_${savedId}_ROLE_${idx}_${UUID.randomUUID()}",
@@ -944,14 +967,17 @@ class PropertyRepository(
         unitId: Long?,
         draft: ResponsiblePersonDraft
     ): Long {
-        if (draft.name.isBlank() && draft.phone.isBlank()) return 0L
+        if (draft.name.isBlank() && draft.phone.isBlank() && draft.extraPhones.none { it.isNotBlank() }) return 0L
+        val encodedPhones = LeadAndTenantDedupHelper.encodeExtraPhones(
+            listOf(draft.phone) + draft.extraPhones
+        )
         return personUnitRoleDao.insertRole(
             PersonUnitRoleEntity(
                 tenantId = tenantId,
                 unitId = unitId,
                 role = draft.role.name,
                 isPrimaryContact = false,
-                phoneOverride = draft.phone.trim(),
+                phoneOverride = encodedPhones,
                 notes = draft.notes.trim(),
                 sourceSystem = "LOCAL_TENANT_FORM",
                 sourceKey = "TENANT_${tenantId}_ROLE_${UUID.randomUUID()}",

@@ -1134,6 +1134,46 @@ fun TenantDetailScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    if (tenant.vatMode != com.example.data.local.TenantVatMode.INHERIT) {
+                        val effectiveVatRate = tenant.effectiveVatRatePercent(uiState.settings.taxRatePercent)
+                        val vatRateLabel = if (effectiveVatRate % 1.0 == 0.0) {
+                            effectiveVatRate.toInt().toString()
+                        } else {
+                            effectiveVatRate.toString()
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (tenant.isVatEnabled) colors.successBg else colors.canvasBg,
+                            border = BorderStroke(
+                                1.dp,
+                                if (tenant.isVatEnabled) colors.successBorder else colors.border
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tenant_detail_vat_status_row")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = tr("ضريبة القيمة المضافة", "Value Added Tax (VAT)"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textMuted
+                                )
+                                StatusPill(
+                                    text = if (tenant.isVatEnabled) {
+                                        if (lang == "en") "Enabled ($vatRateLabel%)" else "مفعلة ($vatRateLabel%)"
+                                    } else {
+                                        tr("غير مفعلة / معفى", "Disabled / Exempt")
+                                    },
+                                    containerColor = if (tenant.isVatEnabled) colors.primaryAccent.copy(alpha = 0.14f) else colors.surfaceSubtle,
+                                    contentColor = if (tenant.isVatEnabled) colors.primaryAccent else colors.textMuted
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1196,6 +1236,8 @@ fun TenantDetailScreen(
                                     tr("جهة تواصل", "Contact")
                                 }
                             }
+                            val primaryRolePhone = roleEntry.primaryPhoneOverride
+                            val extraRolePhones = roleEntry.extraPhoneOverrides
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = colors.canvasBg,
@@ -1204,55 +1246,89 @@ fun TenantDetailScreen(
                                     .fillMaxWidth()
                                     .testTag("tenant_role_card_${roleEntry.id}")
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(primaryTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                                        if (roleEntry.phoneOverride.isNotBlank()) {
-                                            Text(roleEntry.phoneOverride, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(primaryTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                            if (primaryRolePhone.isNotBlank()) {
+                                                Text(primaryRolePhone, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                                            }
+                                            if (roleEntry.notes.isNotBlank()) {
+                                                Text(roleEntry.notes, style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
                                         }
-                                        if (roleEntry.notes.isNotBlank()) {
-                                            Text(roleEntry.notes, style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (primaryRolePhone.isNotBlank()) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$primaryRolePhone"))
+                                                        context.startActivity(dial)
+                                                    },
+                                                    modifier = Modifier.size(34.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        ReportExporter.shareTextToWhatsApp(
+                                                            context = context,
+                                                            message = "",
+                                                            targetPhone = primaryRolePhone
+                                                        )
+                                                    },
+                                                    modifier = Modifier.size(34.dp)
+                                                ) {
+                                                    WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(17.dp))
+                                                }
+                                            }
+                                            StatusPill(
+                                                text = roleEntry.roleEnum.localizedLabel(lang),
+                                                containerColor = colors.primaryAccent.copy(alpha = 0.14f),
+                                                contentColor = colors.primaryAccent
+                                            )
+                                            if (onDeletePersonRole != null && roleEntry.roleEnum != UnitPersonRole.TENANT) {
+                                                IconButton(
+                                                    onClick = { onDeletePersonRole(roleEntry) },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error, modifier = Modifier.size(17.dp))
+                                                }
+                                            }
                                         }
                                     }
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (roleEntry.phoneOverride.isNotBlank()) {
-                                            IconButton(
-                                                onClick = {
-                                                    val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${roleEntry.phoneOverride}"))
-                                                    context.startActivity(dial)
-                                                },
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.Call, contentDescription = tr("اتصال", "Call"), tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    ReportExporter.shareTextToWhatsApp(
-                                                        context = context,
-                                                        message = "",
-                                                        targetPhone = roleEntry.phoneOverride
-                                                    )
-                                                },
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                WhatsAppIcon(contentDescription = tr("واتساب", "WhatsApp"), tint = colors.secondaryAccent, modifier = Modifier.size(17.dp))
-                                            }
-                                        }
-                                        StatusPill(
-                                            text = roleEntry.roleEnum.localizedLabel(lang),
-                                            containerColor = colors.primaryAccent.copy(alpha = 0.14f),
-                                            contentColor = colors.primaryAccent
-                                        )
-                                        if (onDeletePersonRole != null && roleEntry.roleEnum != UnitPersonRole.TENANT) {
-                                            IconButton(
-                                                onClick = { onDeletePersonRole(roleEntry) },
-                                                modifier = Modifier.size(32.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = tr("حذف", "Delete"), tint = colors.error, modifier = Modifier.size(17.dp))
+                                    if (extraRolePhones.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            extraRolePhones.forEach { extraPhone ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = colors.surface,
+                                                    border = BorderStroke(1.dp, colors.border),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$extraPhone"))
+                                                            context.startActivity(dial)
+                                                        }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.Phone, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(13.dp))
+                                                        Text(extraPhone, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                                                    }
+                                                }
                                             }
                                         }
                                     }

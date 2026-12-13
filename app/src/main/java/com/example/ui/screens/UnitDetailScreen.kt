@@ -1023,7 +1023,7 @@ fun UnitDetailScreen(
                             val displayName = roleEntry.personName.ifBlank {
                                 person?.fullName ?: tr("مسؤول", "Contact")
                             }
-                            val phoneToUse = roleEntry.phoneOverride.ifBlank { person?.primaryPhone.orEmpty() }
+                            val phoneToUse = roleEntry.primaryPhoneOverride.ifBlank { person?.primaryPhone.orEmpty() }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = colors.canvasBg,

@@ -465,10 +465,20 @@ object ReceiptDocumentBuilder {
         }
 
         // VAT must NEVER be added or calculated automatically unless explicitly enabled and rate > 0.
-        // Refundable security deposits are VAT-exempt.
-        val taxRate = settings.taxRatePercent.coerceIn(0.0, 100.0)
+        // Refundable security deposits are always VAT-exempt, and per-tenant VAT overrides global defaults.
+        val tenantVatMode = tenant?.vatMode ?: com.example.data.local.TenantVatMode.INHERIT
+        val taxRate = when (tenantVatMode) {
+            com.example.data.local.TenantVatMode.DISABLED -> 0.0
+            com.example.data.local.TenantVatMode.ENABLED -> tenant?.effectiveVatRatePercent(settings.taxRatePercent) ?: 0.0
+            com.example.data.local.TenantVatMode.INHERIT -> settings.taxRatePercent.coerceIn(0.0, 100.0)
+        }
+        val isVatActiveForReceipt = when (tenantVatMode) {
+            com.example.data.local.TenantVatMode.DISABLED -> false
+            com.example.data.local.TenantVatMode.ENABLED -> taxRate > 0.0
+            com.example.data.local.TenantVatMode.INHERIT -> settings.receiptShowVatBreakdown && taxRate > 0.0
+        }
         val isVatExempt = payment.categoryEnum == PaymentCategory.SECURITY_DEPOSIT
-        val vatBreakdown = if (settings.receiptShowVatBreakdown && taxRate > 0.0 && !isVatExempt) {
+        val vatBreakdown = if (isVatActiveForReceipt && !isVatExempt) {
             val divisor = 1.0 + (taxRate / 100.0)
             val subtotal = round2(amount / divisor)
             val vatAmt = round2(amount - subtotal)

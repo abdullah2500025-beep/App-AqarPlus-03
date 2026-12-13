@@ -2056,6 +2056,8 @@ private fun EmeraldEstateApp(
                 )
             },
             existingResponsiblePersons = existingRoles,
+            companyTaxRatePercent = uiState.settings.taxRatePercent,
+            currencySymbol = uiState.settings.currencySymbol,
             onSaveFull = { tenant, customDrafts, generateInitial, firstDue, responsibleDrafts ->
                 viewModel.saveTenant(
                     tenant = tenant,

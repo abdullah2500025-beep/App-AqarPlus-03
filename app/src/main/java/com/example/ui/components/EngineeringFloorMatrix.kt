@@ -479,7 +479,7 @@ object FloorMatrixHelper {
             rolesList.forEach { role ->
                 val linkedTenant = tenantsById[role.tenantId]
                 val name = role.personName.ifBlank { linkedTenant?.fullName.orEmpty() }.trim()
-                val phone = role.phoneOverride.ifBlank { linkedTenant?.primaryPhone.orEmpty() }.trim()
+                val phone = role.primaryPhoneOverride.ifBlank { linkedTenant?.primaryPhone.orEmpty() }.trim()
                 if (name.isNotBlank()) {
                     val key = if (role.personName.isBlank()) "T_${role.tenantId}" else "R_${role.tenantId}_${name.lowercase()}_${role.roleEnum.name}"
                     if (seenKeys.add(key)) {

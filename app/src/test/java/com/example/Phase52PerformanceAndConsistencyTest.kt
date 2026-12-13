@@ -77,6 +77,7 @@ import com.example.ui.screens.TenantsScreen
 import com.example.ui.theme.EmeraldEstateTheme
 import com.example.utils.Formatters
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -101,6 +102,7 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.measureNanoTime
 
 @RunWith(RobolectricTestRunner::class)
@@ -482,14 +484,60 @@ class Phase52PerformanceAndConsistencyTest {
         awaitCondition { vm.uiState.value.isReady && vm.uiState.value.isUnlocked }
         val bootMs = (System.nanoTime() - bootStartNs) / 1_000_000.0
 
-        // Measure uiState emissions when notification_logs changes vs non-financial form draft changes
-        val uiEmissionsOnNotif = AtomicInteger(0)
-        val notifJob = CoroutineScope(Dispatchers.Main.immediate).launch {
-            var skipFirst = true
-            vm.uiState.collect {
-                if (skipFirst) skipFirst = false else uiEmissionsOnNotif.incrementAndGet()
+        // Subscribe to notificationLogsState and wait for full MainViewModel.init completion
+        // (status refresh, default templates, contact export template, initial syncAndDispatch)
+        val observedNotifLogs = AtomicReference<List<NotificationLogEntity>>(emptyList())
+        val notifLogsJob = CoroutineScope(Dispatchers.Main.immediate).launch(
+            start = CoroutineStart.UNDISPATCHED
+        ) {
+            vm.notificationLogsState.collect { logs ->
+                observedNotifLogs.set(logs)
             }
         }
+        awaitCondition {
+            val st = vm.uiState.value
+            st.communicationTemplates.isNotEmpty() &&
+                st.contactExportTemplates.isNotEmpty() &&
+                TimeStatusRefreshHelper.refreshStateFlow.value.lastRefreshedAtMillis > 0L &&
+                observedNotifLogs.get().isNotEmpty()
+        }
+        // Wait until startup financialComputedFlow and uiState pipelines settle completely
+        var stablePasses = 0
+        var lastRecomputeSeen = vm.financialRecomputeCountForTest.get()
+        var lastUiStateSeen = vm.uiState.value
+        while (stablePasses < 2) {
+            Thread.sleep(75L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val curRecompute = vm.financialRecomputeCountForTest.get()
+            val curUiState = vm.uiState.value
+            if (curRecompute == lastRecomputeSeen && curUiState == lastUiStateSeen) {
+                stablePasses++
+            } else {
+                lastRecomputeSeen = curRecompute
+                lastUiStateSeen = curUiState
+                stablePasses = 0
+            }
+        }
+
+        // Start measuring uiState emissions ONLY after skipping the immediate StateFlow replay
+        val uiEmissionsCounter = AtomicInteger(0)
+        val initialReplaySkipped = AtomicBoolean(false)
+        val baselineFinancialRecompute = vm.financialRecomputeCountForTest.get()
+        assertTrue("Expected at least one startup financial computation", baselineFinancialRecompute >= 1)
+        val notifJob = CoroutineScope(Dispatchers.Main.immediate).launch(
+            start = CoroutineStart.UNDISPATCHED
+        ) {
+            var skipFirst = true
+            vm.uiState.collect {
+                if (skipFirst) {
+                    skipFirst = false
+                    initialReplaySkipped.set(true)
+                } else {
+                    uiEmissionsCounter.incrementAndGet()
+                }
+            }
+        }
+        awaitCondition { initialReplaySkipped.get() }
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         val notifStartNs = System.nanoTime()
@@ -509,12 +557,50 @@ class Phase52PerformanceAndConsistencyTest {
                 )
             }
         }
-        Thread.sleep(250L)
+        awaitCondition {
+            val logs = observedNotifLogs.get()
+            (1..5).all { i -> logs.any { it.dedupKey == "bench_notif_$i" && !it.isRead } }
+        }
+
+        runBlocking {
+            db.notificationLogDao().markReadByDedupKey("bench_notif_1")
+            db.notificationLogDao().updateContentAndResetDelivery(
+                dedupKey = "bench_notif_2",
+                title = "Updated Reminder 2",
+                body = "Updated Body 2",
+                targetRoute = NavRoutes.DASHBOARD,
+                targetEntityId = null,
+                triggerAtMillis = 1_750_000_100_000L,
+                deliveredAt = 1_750_000_100_000L
+            )
+        }
+        awaitCondition {
+            val logs = observedNotifLogs.get()
+            logs.any { it.dedupKey == "bench_notif_1" && it.isRead } &&
+                logs.any { it.dedupKey == "bench_notif_2" && it.title == "Updated Reminder 2" }
+        }
+
+        runBlocking {
+            db.notificationLogDao().deleteByDedupKey("bench_notif_1")
+            db.notificationLogDao().deleteByDedupPrefix("bench_notif_")
+        }
+        awaitCondition {
+            observedNotifLogs.get().none { it.dedupKey.startsWith("bench_notif_") }
+        }
+
+        Thread.sleep(150L)
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         val notifElapsedMs = (System.nanoTime() - notifStartNs) / 1_000_000.0
-        notifJob.cancel()
+        val uiEmissionsOnNotif = uiEmissionsCounter.get()
+        assertEquals(0, uiEmissionsOnNotif)
+        assertEquals(
+            "Notification log mutations must never trigger financial recomputations",
+            baselineFinancialRecompute,
+            vm.financialRecomputeCountForTest.get()
+        )
 
         // Measure immediate UI reflection on FIFO 3000 SAR rent receipt against 2400 SAR installment
+        // Keep the same uiState collector attached to prove real financial mutations ARE still observed.
         val targetTenant = data.tenants.first()
         val openInstallmentsBefore = data.installments
             .filter { it.tenantId == targetTenant.id && it.collectedHalalas == 0L }
@@ -523,7 +609,7 @@ class Phase52PerformanceAndConsistencyTest {
         val secondOpenInst = openInstallmentsBefore[1]
         val initialCollected = vm.uiState.value.metrics.totalCollected
 
-        val saveDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        val saveDone = AtomicBoolean(false)
         val mutStartNs = System.nanoTime()
         vm.savePayment(
             PaymentEntity(
@@ -550,9 +636,15 @@ class Phase52PerformanceAndConsistencyTest {
                 i1.status == InstallmentStatus.PAID.name &&
                 i2?.collectedHalalas == 60_000L &&
                 i2.status == InstallmentStatus.PARTIALLY_PAID.name &&
-                st.metrics.totalCollected > initialCollected + 2999.0
+                st.metrics.totalCollected > initialCollected + 2999.0 &&
+                uiEmissionsCounter.get() > 0 &&
+                vm.financialRecomputeCountForTest.get() > baselineFinancialRecompute
         }
         val mutMs = (System.nanoTime() - mutStartNs) / 1_000_000.0
+        val uiEmissionsAfterFinancialMutation = uiEmissionsCounter.get()
+        val financialRecomputesAfterMutation = vm.financialRecomputeCountForTest.get() - baselineFinancialRecompute
+        notifJob.cancel()
+        notifLogsJob.cancel()
 
         println(
             "PHASE52_METRIC " +
@@ -561,7 +653,10 @@ class Phase52PerformanceAndConsistencyTest {
                 "heroSummaryAvgMs=${"%.2f".format(heroNs / 5_000_000.0)} " +
                 "seqResolveAvgMs=${"%.2f".format(seqNs / 5_000_000.0)} " +
                 "reportsBuildAvgMs=${"%.2f".format(reportsNs / 5_000_000.0)} " +
-                "uiEmissionsOnNotif=${uiEmissionsOnNotif.get()} " +
+                "uiEmissionsOnNotif=$uiEmissionsOnNotif " +
+                "uiEmissionsAfterFinMut=$uiEmissionsAfterFinancialMutation " +
+                "finRecomputeDeltaOnNotif=0 " +
+                "finRecomputeDeltaOnFinMut=$financialRecomputesAfterMutation " +
                 "notifElapsedMs=${"%.2f".format(notifElapsedMs)} " +
                 "fifoMutToUiMs=${"%.2f".format(mutMs)}"
         )

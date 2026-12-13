@@ -64,10 +64,17 @@ enum class TenantType(val arabicLabel: String, val englishLabel: String) {
     COMPANY("شركة", "Company")
 }
 
+enum class TenantVatMode {
+    INHERIT,
+    ENABLED,
+    DISABLED
+}
+
 data class ResponsiblePersonDraft(
     val id: Long = 0L,
     val name: String = "",
     val phone: String = "",
+    val extraPhones: List<String> = emptyList(),
     val role: UnitPersonRole = UnitPersonRole.CONTACT_PERSON,
     val notes: String = ""
 )
@@ -763,6 +770,67 @@ data class TenantEntity(
         propertyId?.let { ids.add(it) }
         allUnitIds.forEach { uid -> unitsById[uid]?.propertyId?.let { ids.add(it) } }
         return ids
+    }
+
+    val vatMode: TenantVatMode
+        get() {
+            val tokens = linkedUnitIdsJoined.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            return when {
+                tokens.any { it == VAT_OFF_MARKER } -> TenantVatMode.DISABLED
+                tokens.any { it == VAT_ON_MARKER || it.startsWith("$VAT_ON_MARKER:") } -> TenantVatMode.ENABLED
+                else -> TenantVatMode.INHERIT
+            }
+        }
+
+    val isVatEnabled: Boolean
+        get() = vatMode == TenantVatMode.ENABLED
+
+    val isVatExplicitlyDisabled: Boolean
+        get() = vatMode == TenantVatMode.DISABLED
+
+    val customVatRatePercent: Double?
+        get() {
+            val token = linkedUnitIdsJoined
+                .split(",")
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("$VAT_ON_MARKER:") }
+                ?: return null
+            return token.removePrefix("$VAT_ON_MARKER:")
+                .toDoubleOrNull()
+                ?.takeIf { it > 0.0 && it <= 100.0 }
+        }
+
+    fun effectiveVatRatePercent(companyTaxRatePercent: Double): Double = when (vatMode) {
+        TenantVatMode.DISABLED -> 0.0
+        TenantVatMode.ENABLED -> customVatRatePercent ?: companyTaxRatePercent.takeIf { it > 0.0 } ?: 15.0
+        TenantVatMode.INHERIT -> companyTaxRatePercent.coerceIn(0.0, 100.0)
+    }
+
+    companion object {
+        private const val VAT_ON_MARKER = "VAT:ON"
+        private const val VAT_OFF_MARKER = "VAT:OFF"
+
+        fun encodeLinkedUnitIds(
+            unitIds: List<Long>,
+            vatMode: TenantVatMode = TenantVatMode.INHERIT,
+            vatRatePercent: Double? = null
+        ): String {
+            val tokens = unitIds.distinct().map { it.toString() }.toMutableList()
+            when (vatMode) {
+                TenantVatMode.ENABLED -> {
+                    val cleanRate = vatRatePercent?.takeIf { it > 0.0 && it <= 100.0 }
+                    if (cleanRate != null) {
+                        val rateText = if (cleanRate % 1.0 == 0.0) cleanRate.toInt().toString() else cleanRate.toString()
+                        tokens.add("$VAT_ON_MARKER:$rateText")
+                    } else {
+                        tokens.add(VAT_ON_MARKER)
+                    }
+                }
+                TenantVatMode.DISABLED -> tokens.add(VAT_OFF_MARKER)
+                TenantVatMode.INHERIT -> Unit
+            }
+            return tokens.joinToString(",")
+        }
     }
 }
 
@@ -1492,6 +1560,15 @@ data class PersonUnitRoleEntity(
 ) {
     val roleEnum: UnitPersonRole
         get() = UnitPersonRole.fromKey(role)
+
+    val allOverridePhones: List<String>
+        get() = LeadAndTenantDedupHelper.decodeExtraPhones(phoneOverride)
+
+    val primaryPhoneOverride: String
+        get() = allOverridePhones.firstOrNull().orEmpty()
+
+    val extraPhoneOverrides: List<String>
+        get() = allOverridePhones.drop(1)
 }
 
 @Entity(

@@ -196,19 +196,20 @@ class DashboardStatisticsCardAuditRobolectricTest {
         // Wait for number animations to settle
         composeTestRule.mainClock.advanceTimeBy(1_000L)
         composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("hero_operating_revenue_breakdown").fetchSemanticsNodes().size)
         composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("10,000")
         composeTestRule.onNodeWithTag("hero_collected_submetric_value").assertTextEquals("10,000")
         composeTestRule.onNodeWithTag("hero_pending_submetric_value").assertTextEquals("3,000")
 
-        // Roll forward to Nov 1 00:05 without restarting or deleting October payments
+        // Roll forward to Nov 1 00:05: cumulative total stays 10,000 while November Monthly resets to 0
         referenceMillis = nov01Start
         composeTestRule.mainClock.advanceTimeBy(1_000L)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("0")
+        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("10,000")
         composeTestRule.onNodeWithTag("hero_collected_submetric_value").assertTextEquals("0")
         composeTestRule.onNodeWithTag("hero_pending_submetric_value").assertTextEquals("0")
 
-        // New November collection adds ONLY to November Monthly (2,500), never carrying October (10,000) into headline
+        // New November collection adds ONLY to November Monthly (2,500) while cumulative reaches 12,500
         val novPaid = PaymentEntity(
             id = 3L,
             receiptNumber = "REC-NOV-1",
@@ -223,14 +224,15 @@ class DashboardStatisticsCardAuditRobolectricTest {
         referenceMillis = nov05
         composeTestRule.mainClock.advanceTimeBy(1_000L)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("2,500")
+        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("12,500")
         composeTestRule.onNodeWithTag("hero_collected_submetric_value").assertTextEquals("2,500")
 
-        // Switch to Yearly: full year retains Oct (10,000) + Nov (2,500) = 12,500
+        // Switch to Yearly: full year retains Oct (10,000) + Nov (2,500) = 12,500 alongside cumulative
         composeTestRule.onNodeWithTag("hero_period_yearly").performClick()
         composeTestRule.mainClock.advanceTimeBy(1_000L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("12,500")
+        composeTestRule.onNodeWithTag("hero_collected_submetric_value").assertTextEquals("12,500")
     }
 
     @Test
@@ -388,19 +390,25 @@ class DashboardStatisticsCardAuditRobolectricTest {
         }
         composeTestRule.mainClock.advanceTimeBy(1_000L)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("6,200")
+        // Cumulative all-time = 10,200 (2025) + 9,999 (Dec 2024) = 20,199; period submetric = 6,200 (Monthly)
+        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("20,199")
+        composeTestRule.onNodeWithTag("hero_collected_submetric_value").assertTextEquals("6,200")
         assertEquals(0, composeTestRule.onAllNodesWithTag("hero_rent_fees_breakdown").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("hero_operating_revenue_breakdown").fetchSemanticsNodes().size)
 
         composeTestRule.onNodeWithTag("hero_period_weekly").performClick()
         composeTestRule.mainClock.advanceTimeBy(1_000L)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("4,700")
+        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("20,199")
+        composeTestRule.onNodeWithTag("hero_collected_submetric_value").assertTextEquals("4,700")
         assertEquals(0, composeTestRule.onAllNodesWithTag("hero_rent_fees_breakdown").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("hero_operating_revenue_breakdown").fetchSemanticsNodes().size)
 
         composeTestRule.onNodeWithTag("hero_period_yearly").performClick()
         composeTestRule.mainClock.advanceTimeBy(1_000L)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("10,200")
+        composeTestRule.onNodeWithTag("hero_main_amount").assertTextEquals("20,199")
+        composeTestRule.onNodeWithTag("hero_collected_submetric_value").assertTextEquals("10,200")
     }
 
     @Test
@@ -559,6 +567,7 @@ class DashboardStatisticsCardAuditRobolectricTest {
         composeTestRule.waitForIdle()
 
         assertEquals(0, composeTestRule.onAllNodesWithTag("hero_rent_fees_breakdown").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("hero_operating_revenue_breakdown").fetchSemanticsNodes().size)
         assertEquals(0, composeTestRule.onAllNodesWithTag("hero_point_detail_banner").fetchSemanticsNodes().size)
 
         composeTestRule.onNodeWithTag("hero_view_financials").performClick()
@@ -600,15 +609,34 @@ class DashboardStatisticsCardAuditRobolectricTest {
                 assertEquals(rtlLayout.points[i].collectedOffset.y, ltrLayout.points[i].collectedOffset.y, 0.01f)
             }
 
-            // All chart points and radar nodes stay strictly inside plot bounds without overflow/clipping
+            // All chart points, secondary pending curve points, and 360-degree radar nodes stay strictly inside plot bounds
             listOf(rtlLayout, ltrLayout).forEach { layout ->
                 layout.points.forEach { pt ->
                     assertTrue(pt.collectedOffset.x in layout.plotLeft..layout.plotRight)
                     assertTrue(pt.collectedOffset.y in layout.plotTop..layout.plotBottom)
+                    assertTrue(pt.pendingOffset.x in layout.plotLeft..layout.plotRight)
+                    assertTrue(pt.pendingOffset.y in layout.plotTop..layout.plotBottom)
                 }
+                val pendingSegments = HeroChartGeometry.computeMonotoneCubicSegments(
+                    points = layout.points.map { it.pendingOffset },
+                    minY = layout.plotTop,
+                    maxY = layout.plotBottom
+                )
+                pendingSegments.forEach { seg ->
+                    assertTrue(seg.cp1.y in layout.plotTop..layout.plotBottom)
+                    assertTrue(seg.cp2.y in layout.plotTop..layout.plotBottom)
+                }
+                assertEquals(5, layout.radarNodes.size)
                 layout.radarNodes.forEach { node ->
                     assertTrue(node.center.x in layout.plotLeft..layout.plotRight)
                     assertTrue(node.center.y in layout.plotTop..layout.plotBottom)
+                    assertTrue(kotlin.math.hypot(node.center.x - layout.radarCenter.x, node.center.y - layout.radarCenter.y) > 1f)
+                }
+                val sortedAngles = layout.radarNodes.map { it.angleDeg }.sorted()
+                for (idx in sortedAngles.indices) {
+                    val next = if (idx == sortedAngles.lastIndex) sortedAngles.first() + 360f else sortedAngles[idx + 1]
+                    val gap = next - sortedAngles[idx]
+                    assertTrue("Radar angular gap should be balanced around 72 deg, got $gap for w=$w h=$h", gap in 60f..84f)
                 }
             }
         }
